@@ -1,0 +1,90 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  * {
+    box-sizing: border-box;
+  }
+
+  html,
+  body,
+  #root {
+    height: 100%;
+    width: 100%;
+    margin: 0;
+    padding: 0;
+    background-color: #0a0a0c;
+    color: #f4f4f5;
+    user-select: none;
+  }
+
+  /* Custom sleek dark-orange scrollbar */
+  ::-webkit-scrollbar {
+    width: 7px;
+    height: 7px;
+  }
+
+  ::-webkit-scrollbar-track {
+    background: #101014;
+  }
+
+  ::-webkit-scrollbar-thumb {
+    background: #2b2b36;
+    border-radius: 9999px;
+  }
+
+  ::-webkit-scrollbar-thumb:hover {
+    background: #f95d16;
+  }
+}
+
+/* Frameless window drag regions */
+.titlebar-drag {
+  -webkit-app-region: drag;
+}
+
+.titlebar-no-drag {
+  -webkit-app-region: no-drag;
+}
+
+/* Custom range slider */
+input[type='range'].ember-slider {
+  -webkit-appearance: none;
+  appearance: none;
+  background: transparent;
+  cursor: pointer;
+}
+
+input[type='range'].ember-slider::-webkit-slider-runnable-track {
+  height: 4px;
+  border-radius: 9999px;
+  background: rgba(255, 255, 255, 0.18);
+}
+
+input[type='range'].ember-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 13px;
+  height: 13px;
+  border-radius: 9999px;
+  background: #f95d16;
+  margin-top: -4.5px;
+  box-shadow: 0 0 8px rgba(249, 93, 22, 0.65);
+  transition: transform 0.12s ease;
+}
+
+input[type='range'].ember-slider::-webkit-slider-thumb:hover {
+  transform: scale(1.2);
+}
+
+/* Subtitle cue styling */
+video::cue {
+  background-color: rgba(10, 10, 12, 0.78);
+  color: #ffffff;
+  font-family: 'Segoe UI', Inter, sans-serif;
+  font-size: 1.05em;
+  text-shadow: 0 1px 4px rgba(0, 0, 0, 0.9);
+  padding: 2px 6px;
+  border-radius: 4px;
+}

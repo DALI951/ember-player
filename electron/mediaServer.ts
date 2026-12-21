@@ -1,0 +1,329 @@
+import http from 'http';
+import fs from 'fs';
+import path from 'path';
+import { spawn, ChildProcess } from 'child_process';
+import { getFfmpegPath } from './binaries';
+
+const MIME_MAP: Record<string, string> = {
+  '.mp4': 'video/mp4',
+  '.m4v': 'video/mp4',
+  '.webm': 'video/webm',
+  '.mov': 'video/quicktime',
+  '.mkv': 'video/x-matroska',
+  '.avi': 'video/x-msvideo',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.png': 'image/png',
+  '.webp': 'image/webp',
+};
+
+export class MediaServer {
+  private server: http.Server;
+  private port = 0;
+  private activeStreams = new Set<ChildProcess>();
+
+  constructor() {
+    this.server = http.createServer((req, res) => this.handleRequest(req, res));
+  }
+
+  public start(): Promise<number> {
+    return new Promise((resolve, reject) => {
+      this.server.on('error', reject);
+      this.server.listen(0, '127.0.0.1', () => {
+        const addr = this.server.address();
+        if (addr && typeof addr === 'object') {
+          this.port = addr.port;
+          resolve(this.port);
+        } else {
+          reject(new Error('Failed to bind local media server'));
+        }
+      });
+    });
+  }
+
+  public getPort(): number {
+    return this.port;
+  }
+
+  public stop(): void {
+    for (const proc of this.activeStreams) {
+      try {
+        proc.kill('SIGKILL');
+      } catch {
+        // ignore
+      }
+    }
+    this.activeStreams.clear();
+    this.server.close();
+  }
+
+  private handleRequest(req: http.IncomingMessage, res: http.ServerResponse): void {
+    res.setHeader('Access-Control-Allow-Origin', '*');
+    res.setHeader('Access-Control-Allow-Methods', 'GET, HEAD, OPTIONS');
+
+    if (req.method === 'OPTIONS') {
+      res.writeHead(204);
+      res.end();
+      return;
+    }
+
+    const urlObj = new URL(req.url || '/', `http://127.0.0.1:${this.port}`);
+    const pathname = urlObj.pathname;
+
+    if (pathname === '/video') {
+      this.serveDirectFile(req, res, urlObj);
+      return;
+    }
+
+    if (pathname === '/stream') {
+      this.serveFfmpegStream(req, res, urlObj);
+      return;
+    }
+
+    if (pathname === '/subtitles') {
+      this.serveSubtitleTrack(req, res, urlObj);
+      return;
+    }
+
+    if (pathname === '/external-sub') {
+      this.serveExternalSubtitle(req, res, urlObj);
+      return;
+    }
+
+    if (pathname === '/thumb') {
+      this.serveThumb(res, urlObj);
+      return;
+    }
+
+    res.writeHead(404);
+    res.end('Not found');
+  }
+
+  private serveDirectFile(
+    req: http.IncomingMessage,
+    res: http.ServerResponse,
+    urlObj: URL
+  ): void {
+    const filePath = urlObj.searchParams.get('path');
+    if (!filePath || !fs.existsSync(filePath)) {
+      res.writeHead(404);
+      res.end('File not found');
+      return;
+    }
+
+    const stat = fs.statSync(filePath);
+    const totalSize = stat.size;
+    const ext = path.extname(filePath).toLowerCase();
+    const contentType = MIME_MAP[ext] || 'application/octet-stream';
+    const range = req.headers.range;
+
+    if (range) {
+      const parts = range.replace(/bytes=/, '').split('-');
+      const start = parseInt(parts[0], 10);
+      const end = parts[1] ? parseInt(parts[1], 10) : Math.min(start + 4 * 1024 * 1024, totalSize - 1);
+      const chunkSize = end - start + 1;
+
+      res.writeHead(206, {
+        'Content-Range': `bytes ${start}-${end}/${totalSize}`,
+        'Accept-Ranges': 'bytes',
+        'Content-Length': chunkSize,
+        'Content-Type': contentType,
+      });
+
+      const stream = fs.createReadStream(filePath, { start, end });
+      stream.pipe(res);
+      stream.on('error', () => res.end());
+    } else {
+      res.writeHead(200, {
+        'Content-Length': totalSize,
+        'Content-Type': contentType,
+        'Accept-Ranges': 'bytes',
+      });
+      const stream = fs.createReadStream(filePath);
+      stream.pipe(res);
+      stream.on('error', () => res.end());
+    }
+  }
+
+  private serveFfmpegStream(
+    req: http.IncomingMessage,
+    res: http.ServerResponse,
+    urlObj: URL
+  ): void {
+    const filePath = urlObj.searchParams.get('path');
+    if (!filePath || !fs.existsSync(filePath)) {
+      res.writeHead(404);
+      res.end('File not found');
+      return;
+    }
+
+    const start = parseFloat(urlObj.searchParams.get('start') || '0') || 0;
+    const audioTrack = parseInt(urlObj.searchParams.get('audioTrack') || '0', 10) || 0;
+    const transcodeVideo = urlObj.searchParams.get('transcode') === '1';
+
+    const ffmpeg = getFfmpegPath();
+    const args: string[] = ['-hide_banner', '-loglevel', 'error'];
+
+    if (start > 0.1) {
+      args.push('-ss', start.toFixed(3));
+    }
+
+    args.push('-i', filePath);
+    args.push('-map', '0:v:0');
+    args.push('-map', `0:a:${audioTrack}?`);
+
+    if (transcodeVideo) {
+      args.push(
+        '-c:v',
+        'libx264',
+        '-preset',
+        'ultrafast',
+        '-crf',
+        '21',
+        '-pix_fmt',
+        'yuv420p',
+        '-g',
+        '48'
+      );
+    } else {
+      args.push('-c:v', 'copy');
+    }
+
+    args.push(
+      '-c:a',
+      'aac',
+      '-ac',
+      '2',
+      '-b:a',
+      '192k',
+      '-movflags',
+      'frag_keyframe+empty_moov+default_base_moof+faststart',
+      '-f',
+      'mp4',
+      'pipe:1'
+    );
+
+    res.writeHead(200, {
+      'Content-Type': 'video/mp4',
+      'Cache-Control': 'no-cache',
+    });
+
+    const proc = spawn(ffmpeg, args, { windowsHide: true });
+    this.activeStreams.add(proc);
+
+    proc.stdout.pipe(res);
+
+    const cleanup = () => {
+      this.activeStreams.delete(proc);
+      if (!proc.killed) {
+        try {
+          proc.kill('SIGKILL');
+        } catch {
+          // ignore
+        }
+      }
+    };
+
+    req.on('close', cleanup);
+    proc.on('close', () => {
+      this.activeStreams.delete(proc);
+      if (!res.writableEnded) res.end();
+    });
+    proc.on('error', () => {
+      cleanup();
+      if (!res.writableEnded) res.end();
+    });
+  }
+
+  private serveSubtitleTrack(
+    _req: http.IncomingMessage,
+    res: http.ServerResponse,
+    urlObj: URL
+  ): void {
+    const filePath = urlObj.searchParams.get('path');
+    const track = parseInt(urlObj.searchParams.get('track') || '0', 10) || 0;
+    const offset = parseFloat(urlObj.searchParams.get('offset') || '0') || 0;
+
+    if (!filePath || !fs.existsSync(filePath)) {
+      res.writeHead(404);
+      res.end('File not found');
+      return;
+    }
+
+    const ffmpeg = getFfmpegPath();
+    const args: string[] = ['-hide_banner', '-loglevel', 'error'];
+    if (offset > 0.1) {
+      args.push('-ss', offset.toFixed(3));
+    }
+    args.push('-i', filePath, '-map', `0:s:${track}`, '-f', 'webvtt', 'pipe:1');
+
+    const proc = spawn(ffmpeg, args, { windowsHide: true });
+    let vtt = '';
+    proc.stdout.on('data', (chunk) => {
+      vtt += chunk.toString('utf-8');
+    });
+    proc.on('close', (code) => {
+      if (code === 0 && vtt.trim()) {
+        res.writeHead(200, {
+          'Content-Type': 'text/vtt; charset=utf-8',
+          'Cache-Control': 'no-cache',
+        });
+        res.end(vtt);
+      } else {
+        res.writeHead(200, { 'Content-Type': 'text/vtt; charset=utf-8' });
+        res.end('WEBVTT\n\n');
+      }
+    });
+    proc.on('error', () => {
+      res.writeHead(200, { 'Content-Type': 'text/vtt; charset=utf-8' });
+      res.end('WEBVTT\n\n');
+    });
+  }
+
+  private serveExternalSubtitle(
+    _req: http.IncomingMessage,
+    res: http.ServerResponse,
+    urlObj: URL
+  ): void {
+    const filePath = urlObj.searchParams.get('path');
+    if (!filePath || !fs.existsSync(filePath)) {
+      res.writeHead(404);
+      res.end('Not found');
+      return;
+    }
+    const ext = path.extname(filePath).toLowerCase();
+    if (ext === '.vtt') {
+      res.writeHead(200, { 'Content-Type': 'text/vtt; charset=utf-8' });
+      fs.createReadStream(filePath).pipe(res);
+      return;
+    }
+
+    const ffmpeg = getFfmpegPath();
+    const proc = spawn(
+      ffmpeg,
+      ['-hide_banner', '-loglevel', 'error', '-i', filePath, '-f', 'webvtt', 'pipe:1'],
+      { windowsHide: true }
+    );
+    let vtt = '';
+    proc.stdout.on('data', (c) => (vtt += c.toString('utf-8')));
+    proc.on('close', () => {
+      res.writeHead(200, { 'Content-Type': 'text/vtt; charset=utf-8' });
+      res.end(vtt || 'WEBVTT\n\n');
+    });
+  }
+
+  private serveThumb(res: http.ServerResponse, urlObj: URL): void {
+    const filePath = urlObj.searchParams.get('path');
+    if (!filePath || !fs.existsSync(filePath)) {
+      res.writeHead(404);
+      res.end();
+      return;
+    }
+    const ext = path.extname(filePath).toLowerCase();
+    res.writeHead(200, {
+      'Content-Type': MIME_MAP[ext] || 'image/jpeg',
+      'Cache-Control': 'public, max-age=86400',
+    });
+    fs.createReadStream(filePath).pipe(res);
+  }
+}
