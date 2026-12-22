@@ -1,11 +1,19 @@
-import React, { useEffect, useState } from 'react';
-import { AppSettings, Episode, Series, TaskProgress, UpdateInfo } from './types';
+import React, { useCallback, useEffect, useState } from 'react';
+import {
+  AppSettings,
+  Episode,
+  Series,
+  SeriesFileHealth,
+  TaskProgress,
+  UpdateInfo,
+} from './types';
 import { TitleBar } from './components/TitleBar';
 import { LibraryView } from './components/LibraryView';
 import { SeriesDetailView } from './components/SeriesDetailView';
 import { PlayerView } from './components/PlayerView';
 import { AddSeriesModal } from './components/AddSeriesModal';
 import { SettingsModal } from './components/SettingsModal';
+import { SeriesSettingsModal } from './components/SeriesSettingsModal';
 
 type ViewState =
   | { kind: 'library' }
@@ -23,35 +31,63 @@ const FALLBACK_SETTINGS: AppSettings = {
 
 export const App: React.FC = () => {
   const [serverPort, setServerPort] = useState(0);
-  const [appVersion, setAppVersion] = useState('1.1.0');
+  const [appVersion, setAppVersion] = useState('1.2.0');
   const [seriesList, setSeriesList] = useState<Series[]>([]);
+  const [fileHealth, setFileHealth] = useState<Record<string, SeriesFileHealth>>({});
   const [settings, setSettings] = useState<AppSettings>(FALLBACK_SETTINGS);
   const [view, setView] = useState<ViewState>({ kind: 'library' });
   const [showAddModal, setShowAddModal] = useState(false);
   const [showSettings, setShowSettings] = useState(false);
+  const [settingsSeriesId, setSettingsSeriesId] = useState<string | null>(null);
   const [activeTask, setActiveTask] = useState<TaskProgress | null>(null);
   const [toast, setToast] = useState<string | null>(null);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [updateInfo, setUpdateInfo] = useState<UpdateInfo | null>(null);
 
-  const showToast = (msg: string) => {
+  const showToast = useCallback((msg: string) => {
     setToast(msg);
     window.setTimeout(() => {
       setToast((prev) => (prev === msg ? null : prev));
-    }, 4000);
-  };
+    }, 4500);
+  }, []);
+
+  const refreshFileHealth = useCallback(async () => {
+    try {
+      const health = await window.emberAPI.checkLibraryHealth();
+      setFileHealth(health);
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  const reloadLibrary = useCallback(async () => {
+    const [lib, health] = await Promise.all([
+      window.emberAPI.getLibrary(),
+      window.emberAPI.checkLibraryHealth(),
+    ]);
+    setSeriesList(lib.series);
+    setSettings(lib.settings);
+    setFileHealth(health);
+  }, []);
 
   useEffect(() => {
     Promise.all([
       window.emberAPI.getServerPort(),
       window.emberAPI.getLibrary(),
       window.emberAPI.getAppVersion(),
-    ]).then(([port, lib, ver]) => {
+      window.emberAPI.checkLibraryHealth(),
+    ]).then(([port, lib, ver, health]) => {
       setServerPort(port);
       setSeriesList(lib.series);
       setSettings(lib.settings);
       setAppVersion(ver);
+      setFileHealth(health);
     });
+
+    const handleWindowFocus = () => {
+      refreshFileHealth();
+    };
+    window.addEventListener('focus', handleWindowFocus);
 
     const unsubProgress = window.emberAPI.onTaskProgress((progress) => {
       setActiveTask(progress);
@@ -86,19 +122,20 @@ export const App: React.FC = () => {
     }, 3000);
 
     return () => {
+      window.removeEventListener('focus', handleWindowFocus);
       unsubProgress();
       unsubFs();
       window.clearTimeout(updateTimer);
     };
-  }, []);
+  }, [refreshFileHealth, showToast]);
 
-  const replaceSeriesInState = (updated: Series) => {
+  const replaceSeriesInState = useCallback((updated: Series) => {
     setSeriesList((prev) => {
       const exists = prev.some((s) => s.id === updated.id);
       if (!exists) return [updated, ...prev];
       return prev.map((s) => (s.id === updated.id ? updated : s));
     });
-  };
+  }, []);
 
   const handleCheckUpdates = async (): Promise<UpdateInfo | null> => {
     try {
@@ -126,15 +163,18 @@ export const App: React.FC = () => {
   const handleCreateSeries = async (payload: {
     title: string;
     type: 'anime' | 'series';
-    filePaths: string[];
+    files: Array<{ filePath: string; relativePath?: string; season?: string }>;
+    rootFolder?: string;
     autoScanIntros: boolean;
   }) => {
     const created = await window.emberAPI.createSeries({
       title: payload.title,
       type: payload.type,
-      filePaths: payload.filePaths,
+      files: payload.files,
+      rootFolder: payload.rootFolder,
     });
     replaceSeriesInState(created);
+    await refreshFileHealth();
     setView({ kind: 'series', seriesId: created.id });
 
     if (payload.autoScanIntros && created.episodes.length >= 2) {
@@ -150,18 +190,88 @@ export const App: React.FC = () => {
     if (view.kind !== 'library' && view.seriesId === seriesId) {
       setView({ kind: 'library' });
     }
+    await refreshFileHealth();
+  };
+
+  const handleRenameSeries = async (
+    seriesId: string,
+    title: string,
+    type: 'anime' | 'series'
+  ) => {
+    const updated = await window.emberAPI.renameSeries(seriesId, title, type);
+    if (updated) {
+      replaceSeriesInState(updated);
+      showToast('Series updated');
+    }
+  };
+
+  const handleRelocateSeries = async (seriesId: string, includeNewFiles = true) => {
+    const res = await window.emberAPI.relocateSeries(seriesId, includeNewFiles);
+    if (!res) return;
+    replaceSeriesInState(res.series);
+    await refreshFileHealth();
+    const parts = [`Relocated ${res.relocatedCount} files`];
+    if (res.addedCount > 0) parts.push(`added ${res.addedCount} new`);
+    if (res.stillMissingCount > 0) parts.push(`${res.stillMissingCount} still missing`);
+    showToast(parts.join(' • '));
+  };
+
+  const handleRescanFolder = async (seriesId: string) => {
+    const res = await window.emberAPI.rescanSeriesFolder(seriesId);
+    if (!res) {
+      showToast('Folder not found — use Relocate Folder instead');
+      return;
+    }
+    replaceSeriesInState(res.series);
+    await refreshFileHealth();
+    showToast(
+      res.addedCount > 0
+        ? `Added ${res.addedCount} new episode${res.addedCount > 1 ? 's' : ''}`
+        : 'Folder is up to date — no new videos found'
+    );
+  };
+
+  const handleRemoveMissing = async (seriesId: string, episodeIds: string[]) => {
+    const updated = await window.emberAPI.removeMissingEpisodes(seriesId, episodeIds);
+    if (updated) {
+      replaceSeriesInState(updated);
+      await refreshFileHealth();
+      showToast(`Removed ${episodeIds.length} missing episode${episodeIds.length > 1 ? 's' : ''}`);
+    }
   };
 
   const handleAddEpisodes = async (seriesId: string) => {
     const picked = await window.emberAPI.pickVideoFiles();
     if (picked.filePaths.length === 0) return;
     const updated = await window.emberAPI.addEpisodes(seriesId, picked.filePaths);
-    if (updated) replaceSeriesInState(updated);
+    if (updated) {
+      replaceSeriesInState(updated);
+      await refreshFileHealth();
+    }
+  };
+
+  const handleAddFolder = async (seriesId: string) => {
+    const scan = await window.emberAPI.pickFolder();
+    if (!scan || scan.files.length === 0) return;
+    const updated = await window.emberAPI.addEpisodes(
+      seriesId,
+      undefined,
+      scan.files,
+      scan.folderPath
+    );
+    if (updated) {
+      replaceSeriesInState(updated);
+      await refreshFileHealth();
+      showToast(`Imported folder (${scan.files.length} videos)`);
+    }
   };
 
   const handleRemoveEpisode = async (seriesId: string, episodeId: string) => {
     const updated = await window.emberAPI.removeEpisode(seriesId, episodeId);
-    if (updated) replaceSeriesInState(updated);
+    if (updated) {
+      replaceSeriesInState(updated);
+      await refreshFileHealth();
+    }
   };
 
   const handleScanIntros = async (seriesId: string) => {
@@ -171,8 +281,13 @@ export const App: React.FC = () => {
 
   const handleDetectWatermarksForSeries = async (series: Series) => {
     if (series.episodes.length === 0) return;
-    // Pass up to 3 episodes so shared & moving corner watermarks are detected accurately
-    const samplePaths = series.episodes.slice(0, 3).map((e) => e.filePath);
+    const missingSet = new Set(fileHealth[series.id]?.missingEpisodeIds || []);
+    const available = series.episodes.filter((e) => !missingSet.has(e.id));
+    if (available.length === 0) {
+      showToast('No available files — relocate folder first');
+      return;
+    }
+    const samplePaths = available.slice(0, 3).map((e) => e.filePath);
     const detected = await window.emberAPI.detectWatermarks(samplePaths);
     if (detected.length > 0) {
       const updated = await window.emberAPI.updateWatermarks(
@@ -185,14 +300,31 @@ export const App: React.FC = () => {
     }
   };
 
+  const handleCinemaCleanAll = async (
+    seriesId: string,
+    replaceOriginal = true,
+    forceReclean = false
+  ) => {
+    const res = await window.emberAPI.cinemaCleanSeries(
+      seriesId,
+      replaceOriginal,
+      forceReclean
+    );
+    if (res) {
+      replaceSeriesInState(res.series);
+      await refreshFileHealth();
+    }
+  };
+
   const handleQuickPlay = (series: Series) => {
+    const missingSet = new Set(fileHealth[series.id]?.missingEpisodeIds || []);
     const lastEp = series.lastWatchedEpisodeId
       ? series.episodes.find((e) => e.id === series.lastWatchedEpisodeId)
       : undefined;
     const targetEp =
-      (lastEp && !lastEp.watched ? lastEp : undefined) ||
-      series.episodes.find((e) => !e.watched) ||
-      lastEp ||
+      (lastEp && !lastEp.watched && !missingSet.has(lastEp.id) ? lastEp : undefined) ||
+      series.episodes.find((e) => !e.watched && !missingSet.has(e.id)) ||
+      series.episodes.find((e) => !missingSet.has(e.id)) ||
       series.episodes[0];
     if (targetEp) {
       setView({ kind: 'player', seriesId: series.id, episodeId: targetEp.id });
@@ -214,6 +346,15 @@ export const App: React.FC = () => {
     view.kind === 'player' && activeSeries
       ? activeSeries.episodes.find((e) => e.id === view.episodeId)
       : undefined;
+
+  const settingsSeries = settingsSeriesId
+    ? seriesList.find((s) => s.id === settingsSeriesId)
+    : undefined;
+
+  const activeEpisodeMissing =
+    activeSeries && activeEpisode
+      ? Boolean(fileHealth[activeSeries.id]?.missingEpisodeIds.includes(activeEpisode.id))
+      : false;
 
   return (
     <div className="h-screen w-screen flex flex-col bg-surface-950 text-zinc-100 overflow-hidden">
@@ -237,10 +378,12 @@ export const App: React.FC = () => {
       {view.kind === 'library' && (
         <LibraryView
           seriesList={seriesList}
+          fileHealth={fileHealth}
           serverPort={serverPort}
           onOpenAddModal={() => setShowAddModal(true)}
           onSelectSeries={(s) => setView({ kind: 'series', seriesId: s.id })}
           onQuickPlay={handleQuickPlay}
+          onOpenSeriesSettings={(s) => setSettingsSeriesId(s.id)}
           onDeleteSeries={handleDeleteSeries}
         />
       )}
@@ -248,14 +391,21 @@ export const App: React.FC = () => {
       {view.kind === 'series' && activeSeries && (
         <SeriesDetailView
           series={activeSeries}
+          health={fileHealth[activeSeries.id]}
           serverPort={serverPort}
           onPlayEpisode={(s, ep) =>
             setView({ kind: 'player', seriesId: s.id, episodeId: ep.id })
           }
           onAddEpisodes={handleAddEpisodes}
+          onAddFolder={handleAddFolder}
           onRemoveEpisode={handleRemoveEpisode}
+          onRemoveMissing={handleRemoveMissing}
+          onRelocateSeries={handleRelocateSeries}
+          onDeleteSeries={handleDeleteSeries}
+          onOpenSeriesSettings={(s) => setSettingsSeriesId(s.id)}
           onScanIntros={handleScanIntros}
           onDetectWatermarks={handleDetectWatermarksForSeries}
+          onCinemaCleanAll={(id) => handleCinemaCleanAll(id, true, false)}
         />
       )}
 
@@ -265,12 +415,14 @@ export const App: React.FC = () => {
           episode={activeEpisode}
           settings={settings}
           serverPort={serverPort}
+          isFileMissing={activeEpisodeMissing}
           onBack={() => setView({ kind: 'series', seriesId: activeSeries.id })}
           onSelectEpisode={(ep: Episode) =>
             setView({ kind: 'player', seriesId: activeSeries.id, episodeId: ep.id })
           }
           onSeriesUpdated={replaceSeriesInState}
           onOpenSettings={() => setShowSettings(true)}
+          onRelocateSeries={(id) => handleRelocateSeries(id, true)}
         />
       )}
 
@@ -281,6 +433,20 @@ export const App: React.FC = () => {
         />
       )}
 
+      {settingsSeries && (
+        <SeriesSettingsModal
+          series={settingsSeries}
+          health={fileHealth[settingsSeries.id]}
+          onClose={() => setSettingsSeriesId(null)}
+          onRename={handleRenameSeries}
+          onRelocate={handleRelocateSeries}
+          onRescanFolder={handleRescanFolder}
+          onRemoveMissing={handleRemoveMissing}
+          onCinemaCleanAll={handleCinemaCleanAll}
+          onDelete={handleDeleteSeries}
+        />
+      )}
+
       {showSettings && (
         <SettingsModal
           settings={settings}
@@ -288,6 +454,7 @@ export const App: React.FC = () => {
           updateInfo={updateInfo}
           onCheckUpdates={handleCheckUpdates}
           onInstallUpdate={handleInstallUpdate}
+          onLibraryRestored={reloadLibrary}
           onClose={() => setShowSettings(false)}
           onSave={handleSaveSettings}
         />

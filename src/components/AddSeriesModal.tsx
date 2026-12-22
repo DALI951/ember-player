@@ -1,12 +1,19 @@
-import React, { useState } from 'react';
-import { FolderOpen, Film, Tv, X, Sparkles, Loader2, Trash2 } from 'lucide-react';
+import React, { useMemo, useState } from 'react';
+import { FolderOpen, FolderInput, Film, Tv, X, Sparkles, Loader2, Trash2, Layers } from 'lucide-react';
+
+interface SelectedFileItem {
+  filePath: string;
+  relativePath?: string;
+  season?: string;
+}
 
 interface AddSeriesModalProps {
   onClose: () => void;
   onCreate: (payload: {
     title: string;
     type: 'anime' | 'series';
-    filePaths: string[];
+    files: SelectedFileItem[];
+    rootFolder?: string;
     autoScanIntros: boolean;
   }) => Promise<void>;
 }
@@ -14,16 +21,44 @@ interface AddSeriesModalProps {
 export const AddSeriesModal: React.FC<AddSeriesModalProps> = ({ onClose, onCreate }) => {
   const [title, setTitle] = useState('');
   const [type, setType] = useState<'anime' | 'series'>('anime');
-  const [filePaths, setFilePaths] = useState<string[]>([]);
+  const [files, setFiles] = useState<SelectedFileItem[]>([]);
+  const [rootFolder, setRootFolder] = useState<string | undefined>(undefined);
   const [autoScanIntros, setAutoScanIntros] = useState(true);
   const [loading, setLoading] = useState(false);
+
+  const seasonsSummary = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const f of files) {
+      if (f.season) {
+        counts.set(f.season, (counts.get(f.season) || 0) + 1);
+      }
+    }
+    return Array.from(counts.entries());
+  }, [files]);
+
+  const handlePickFolder = async () => {
+    const scan = await window.emberAPI.pickFolder();
+    if (!scan) return;
+    if (scan.files.length === 0) {
+      alert('No video files were found inside the selected folder.');
+      return;
+    }
+    setRootFolder(scan.folderPath);
+    setFiles(scan.files);
+    if (!title.trim() && scan.suggestedName) {
+      setTitle(scan.suggestedName);
+    }
+  };
 
   const handlePickFiles = async () => {
     const res = await window.emberAPI.pickVideoFiles();
     if (res.filePaths.length > 0) {
-      setFilePaths((prev) => {
-        const merged = Array.from(new Set([...prev, ...res.filePaths]));
-        return merged;
+      setFiles((prev) => {
+        const seen = new Set(prev.map((p) => p.filePath.toLowerCase()));
+        const additions = res.filePaths
+          .filter((fp) => !seen.has(fp.toLowerCase()))
+          .map((fp) => ({ filePath: fp }));
+        return [...prev, ...additions];
       });
       if (!title.trim() && res.suggestedName) {
         setTitle(res.suggestedName);
@@ -32,19 +67,20 @@ export const AddSeriesModal: React.FC<AddSeriesModalProps> = ({ onClose, onCreat
   };
 
   const removeFile = (target: string) => {
-    setFilePaths((prev) => prev.filter((p) => p !== target));
+    setFiles((prev) => prev.filter((p) => p.filePath !== target));
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (filePaths.length === 0) return;
+    if (files.length === 0) return;
     setLoading(true);
     try {
       await onCreate({
         title: title.trim() || 'Untitled Series',
         type,
-        filePaths,
-        autoScanIntros: autoScanIntros && filePaths.length >= 2,
+        files,
+        rootFolder,
+        autoScanIntros: autoScanIntros && files.length >= 2,
       });
       onClose();
     } finally {
@@ -59,7 +95,7 @@ export const AddSeriesModal: React.FC<AddSeriesModalProps> = ({ onClose, onCreat
           <div>
             <h2 className="text-lg font-semibold text-white">Add Anime or Series</h2>
             <p className="text-xs text-zinc-400 mt-0.5">
-              Select video files from your PC — files stay in place with zero extra disk usage.
+              Select a folder (auto-imports all videos & season subfolders) or pick individual files.
             </p>
           </div>
           <button
@@ -114,64 +150,109 @@ export const AddSeriesModal: React.FC<AddSeriesModalProps> = ({ onClose, onCreat
             />
           </div>
 
-          {/* Video picker */}
+          {/* Folder / Video picker */}
           <div>
-            <div className="flex items-center justify-between mb-1.5">
+            <div className="flex items-center justify-between mb-2">
               <label className="text-xs font-medium text-zinc-400">
-                Episodes ({filePaths.length} selected)
+                Episodes ({files.length} selected
+                {seasonsSummary.length > 0 ? ` • ${seasonsSummary.length} seasons` : ''})
               </label>
-              <button
-                type="button"
-                onClick={handlePickFiles}
-                className="inline-flex items-center gap-1.5 text-xs font-medium text-ember-400 hover:text-ember-300 transition-colors"
-              >
-                <FolderOpen className="w-3.5 h-3.5" />
-                {filePaths.length > 0 ? 'Add More Videos' : 'Select Videos from PC'}
-              </button>
+              <div className="flex items-center gap-3">
+                <button
+                  type="button"
+                  onClick={handlePickFolder}
+                  className="inline-flex items-center gap-1.5 text-xs font-medium text-ember-400 hover:text-ember-300 transition-colors"
+                >
+                  <FolderInput className="w-3.5 h-3.5" />
+                  Select Folder
+                </button>
+                <button
+                  type="button"
+                  onClick={handlePickFiles}
+                  className="inline-flex items-center gap-1.5 text-xs font-medium text-zinc-400 hover:text-white transition-colors"
+                >
+                  <FolderOpen className="w-3.5 h-3.5" />
+                  Pick Files
+                </button>
+              </div>
             </div>
 
-            {filePaths.length === 0 ? (
-              <button
-                type="button"
-                onClick={handlePickFiles}
-                className="w-full py-8 rounded-xl border-2 border-dashed border-white/10 hover:border-ember-500/60 bg-surface-850/60 hover:bg-ember-500/5 transition-all flex flex-col items-center justify-center gap-2 text-zinc-400 hover:text-ember-300"
-              >
-                <FolderOpen className="w-8 h-8 text-ember-500" />
-                <span className="text-sm font-medium">
-                  Click to choose video files (MKV, MP4, AVI, WebM...)
-                </span>
-                <span className="text-xs text-zinc-500">
-                  Select multiple episodes at once — they will be sorted automatically
-                </span>
-              </button>
+            {files.length === 0 ? (
+              <div className="grid grid-cols-2 gap-3">
+                <button
+                  type="button"
+                  onClick={handlePickFolder}
+                  className="py-7 px-4 rounded-xl border-2 border-dashed border-ember-500/40 hover:border-ember-400 bg-ember-500/5 hover:bg-ember-500/10 transition-all flex flex-col items-center justify-center gap-2 text-ember-200"
+                >
+                  <FolderInput className="w-7 h-7 text-ember-400" />
+                  <span className="text-sm font-semibold">Select Folder</span>
+                  <span className="text-[11px] text-zinc-400 text-center">
+                    Auto-imports all videos & detects Season subfolders
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  onClick={handlePickFiles}
+                  className="py-7 px-4 rounded-xl border-2 border-dashed border-white/10 hover:border-ember-500/50 bg-surface-850/60 hover:bg-white/[0.04] transition-all flex flex-col items-center justify-center gap-2 text-zinc-300 hover:text-white"
+                >
+                  <FolderOpen className="w-7 h-7 text-zinc-400" />
+                  <span className="text-sm font-medium">Select Video Files</span>
+                  <span className="text-[11px] text-zinc-500 text-center">
+                    Choose individual MKV, MP4, AVI, WebM files
+                  </span>
+                </button>
+              </div>
             ) : (
-              <div className="max-h-44 overflow-y-auto rounded-xl bg-surface-850 border border-white/10 divide-y divide-white/[0.05]">
-                {filePaths.map((fp) => {
-                  const name = fp.split(/[\\/]/).pop() || fp;
-                  return (
-                    <div
-                      key={fp}
-                      className="flex items-center justify-between px-3 py-2 text-xs text-zinc-300 hover:bg-white/[0.03]"
-                    >
-                      <span className="truncate pr-3" title={fp}>
-                        {name}
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() => removeFile(fp)}
-                        className="text-zinc-500 hover:text-red-400 shrink-0"
+              <div className="space-y-2">
+                {seasonsSummary.length > 0 && (
+                  <div className="flex items-center gap-1.5 flex-wrap">
+                    <Layers className="w-3.5 h-3.5 text-ember-400 shrink-0" />
+                    {seasonsSummary.map(([seasonName, count]) => (
+                      <span
+                        key={seasonName}
+                        className="px-2 py-0.5 rounded-md bg-ember-500/15 border border-ember-500/30 text-[11px] text-ember-200 font-medium"
                       >
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </button>
-                    </div>
-                  );
-                })}
+                        {seasonName} ({count})
+                      </span>
+                    ))}
+                  </div>
+                )}
+
+                <div className="max-h-44 overflow-y-auto rounded-xl bg-surface-850 border border-white/10 divide-y divide-white/[0.05]">
+                  {files.map((item) => {
+                    const name = item.filePath.split(/[\\/]/).pop() || item.filePath;
+                    return (
+                      <div
+                        key={item.filePath}
+                        className="flex items-center justify-between px-3 py-2 text-xs text-zinc-300 hover:bg-white/[0.03] gap-2"
+                      >
+                        <div className="flex items-center gap-2 min-w-0">
+                          {item.season && (
+                            <span className="px-1.5 py-0.5 rounded bg-surface-800 text-[10px] text-ember-300 shrink-0">
+                              {item.season}
+                            </span>
+                          )}
+                          <span className="truncate" title={item.filePath}>
+                            {name}
+                          </span>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => removeFile(item.filePath)}
+                          className="text-zinc-500 hover:text-red-400 shrink-0"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
               </div>
             )}
           </div>
 
           {/* Auto intro scan toggle */}
-          {filePaths.length >= 2 && (
+          {files.length >= 2 && (
             <label className="flex items-center justify-between p-3 rounded-xl bg-ember-500/10 border border-ember-500/25 cursor-pointer">
               <div className="flex items-center gap-2.5">
                 <Sparkles className="w-4 h-4 text-ember-400 shrink-0" />
@@ -205,7 +286,7 @@ export const AddSeriesModal: React.FC<AddSeriesModalProps> = ({ onClose, onCreat
             </button>
             <button
               type="submit"
-              disabled={loading || filePaths.length === 0}
+              disabled={loading || files.length === 0}
               className="inline-flex items-center gap-2 px-5 py-2 rounded-xl bg-gradient-to-r from-ember-500 to-ember-600 hover:from-ember-400 hover:to-ember-500 disabled:opacity-40 disabled:pointer-events-none text-white text-sm font-medium shadow-lg shadow-ember-600/25 transition-all"
             >
               {loading && <Loader2 className="w-4 h-4 animate-spin" />}

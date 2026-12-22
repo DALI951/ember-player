@@ -9,25 +9,32 @@ import {
   Eraser,
   Trash2,
   FolderPlus,
+  Settings,
+  AlertTriangle,
+  Layers,
 } from 'lucide-react';
-import { Series } from '../types';
+import { Series, SeriesFileHealth } from '../types';
 import { getThumbUrl } from '../utils/format';
 
 interface LibraryViewProps {
   seriesList: Series[];
+  fileHealth: Record<string, SeriesFileHealth>;
   serverPort: number;
   onOpenAddModal: () => void;
   onSelectSeries: (series: Series) => void;
   onQuickPlay: (series: Series) => void;
+  onOpenSeriesSettings: (series: Series) => void;
   onDeleteSeries: (seriesId: string) => void;
 }
 
 export const LibraryView: React.FC<LibraryViewProps> = ({
   seriesList,
+  fileHealth,
   serverPort,
   onOpenAddModal,
   onSelectSeries,
   onQuickPlay,
+  onOpenSeriesSettings,
   onDeleteSeries,
 }) => {
   const [search, setSearch] = useState('');
@@ -43,17 +50,23 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
     });
   }, [seriesList, search, filter]);
 
+  const dislocatedSeriesCount = useMemo(
+    () =>
+      seriesList.filter((s) => (fileHealth[s.id]?.missingCount || 0) > 0).length,
+    [seriesList, fileHealth]
+  );
+
   return (
     <div className="flex-1 overflow-y-auto px-7 py-6">
       {/* Top Header */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 mb-7">
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 mb-6">
         <div>
           <h1 className="text-2xl font-bold tracking-tight text-white">
             Your Library
           </h1>
           <p className="text-xs text-zinc-400 mt-1">
             {seriesList.length === 0
-              ? 'Add your anime or series to watch with AI watermark removal and auto intro skip.'
+              ? 'Add your anime or series folders to watch with Cinema watermark removal and auto intro skip.'
               : `${seriesList.length} ${seriesList.length === 1 ? 'title' : 'titles'} ready to watch`}
           </p>
         </div>
@@ -81,6 +94,20 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
           </button>
         </div>
       </div>
+
+      {/* Dislocated files summary banner */}
+      {dislocatedSeriesCount > 0 && (
+        <div className="mb-5 px-4 py-3 rounded-2xl bg-red-500/10 border border-red-500/30 flex items-center gap-3 text-xs text-red-200">
+          <AlertTriangle className="w-4 h-4 text-red-400 shrink-0" />
+          <span>
+            <strong>
+              {dislocatedSeriesCount}{' '}
+              {dislocatedSeriesCount === 1 ? 'series has' : 'series have'} dislocated files.
+            </strong>{' '}
+            Click the gear icon on a card or open the series to relocate the folder or remove it.
+          </span>
+        </div>
+      )}
 
       {/* Filter pills */}
       {seriesList.length > 0 && (
@@ -117,9 +144,9 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
             Start Your Anime & Series Library
           </h2>
           <p className="text-sm text-zinc-400 mt-2 leading-relaxed">
-            Pick video files from your PC to import them instantly. Ember Player
-            removes watermarks live with AI or manual selection, and scans episodes
-            to skip repeated intros automatically.
+            Pick a folder from your PC to import all videos and season subfolders
+            instantly. Ember Player removes static & moving watermarks and skips
+            repeated intros automatically.
           </p>
           <button
             onClick={onOpenAddModal}
@@ -136,10 +163,18 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
       ) : (
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-5">
           {filtered.map((series) => {
-            const thumb = getThumbUrl(serverPort, series.coverPath || series.episodes[0]?.thumbnailPath);
+            const thumb = getThumbUrl(
+              serverPort,
+              series.coverPath || series.episodes[0]?.thumbnailPath
+            );
             const watchedCount = series.episodes.filter((e) => e.watched).length;
             const introCount = series.episodes.filter((e) => e.intro).length;
+            const cleanedCount = series.episodes.filter((e) => e.watermarkCleaned).length;
             const activeWatermarks = series.watermarks.filter((w) => w.enabled).length;
+            const seasonCount = new Set(
+              series.episodes.map((e) => e.season).filter(Boolean)
+            ).size;
+            const missingCount = fileHealth[series.id]?.missingCount || 0;
             const progressPct =
               series.episodes.length > 0
                 ? Math.round((watchedCount / series.episodes.length) * 100)
@@ -149,7 +184,11 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
               <div
                 key={series.id}
                 onClick={() => onSelectSeries(series)}
-                className="group relative rounded-2xl bg-surface-900 border border-white/[0.07] hover:border-ember-500/50 overflow-hidden cursor-pointer transition-all duration-200 hover:-translate-y-0.5 hover:shadow-xl hover:shadow-ember-900/20"
+                className={`group relative rounded-2xl bg-surface-900 border overflow-hidden cursor-pointer transition-all duration-200 hover:-translate-y-0.5 hover:shadow-xl hover:shadow-ember-900/20 ${
+                  missingCount > 0
+                    ? 'border-red-500/45 hover:border-red-400'
+                    : 'border-white/[0.07] hover:border-ember-500/50'
+                }`}
               >
                 {/* Cover Thumbnail */}
                 <div className="relative aspect-video bg-surface-850 overflow-hidden">
@@ -172,27 +211,55 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                   {/* Gradient overlay */}
                   <div className="absolute inset-0 bg-gradient-to-t from-surface-900 via-black/20 to-transparent" />
 
-                  {/* Type badge */}
-                  <span className="absolute top-2.5 left-2.5 px-2 py-0.5 rounded-md bg-black/70 backdrop-blur-sm text-[10px] font-semibold uppercase tracking-wider text-ember-300 border border-ember-500/30">
-                    {series.type}
-                  </span>
+                  {/* Type badge + Dislocated alert */}
+                  <div className="absolute top-2.5 left-2.5 flex items-center gap-1.5">
+                    <span className="px-2 py-0.5 rounded-md bg-black/70 backdrop-blur-sm text-[10px] font-semibold uppercase tracking-wider text-ember-300 border border-ember-500/30">
+                      {series.type}
+                    </span>
+                    {missingCount > 0 && (
+                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-red-600/90 backdrop-blur-sm text-[10px] font-semibold text-white shadow">
+                        <AlertTriangle className="w-2.5 h-2.5" />
+                        Files Moved ({missingCount})
+                      </span>
+                    )}
+                  </div>
 
-                  {/* Delete button */}
-                  <button
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      if (confirm(`Remove "${series.title}" from library? (Your video files on PC will NOT be deleted)`)) {
-                        onDeleteSeries(series.id);
-                      }
-                    }}
-                    className="absolute top-2.5 right-2.5 p-1.5 rounded-lg bg-black/60 text-zinc-400 hover:text-red-400 hover:bg-black/80 opacity-0 group-hover:opacity-100 transition-all"
-                    title="Remove from library"
+                  {/* Settings + Delete buttons (top-right) */}
+                  <div
+                    className={`absolute top-2.5 right-2.5 flex items-center gap-1 transition-all ${
+                      missingCount > 0 ? 'opacity-100' : 'opacity-0 group-hover:opacity-100'
+                    }`}
                   >
-                    <Trash2 className="w-3.5 h-3.5" />
-                  </button>
+                    <button
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onOpenSeriesSettings(series);
+                      }}
+                      className="p-1.5 rounded-lg bg-black/65 text-zinc-300 hover:text-ember-300 hover:bg-black/85 transition-colors"
+                      title="Series Settings & Relocate Folder"
+                    >
+                      <Settings className="w-3.5 h-3.5" />
+                    </button>
+                    <button
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        if (
+                          confirm(
+                            `Remove "${series.title}" from library? (Your video files on PC will NOT be deleted)`
+                          )
+                        ) {
+                          onDeleteSeries(series.id);
+                        }
+                      }}
+                      className="p-1.5 rounded-lg bg-black/65 text-zinc-300 hover:text-red-400 hover:bg-black/85 transition-colors"
+                      title="Remove from library"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
 
                   {/* Quick Play button */}
-                  {series.episodes.length > 0 && (
+                  {series.episodes.length > 0 && missingCount < series.episodes.length && (
                     <button
                       onClick={(e) => {
                         e.stopPropagation();
@@ -205,8 +272,14 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                     </button>
                   )}
 
-                  {/* Episode count */}
-                  <span className="absolute bottom-2.5 left-2.5 text-[11px] font-medium text-zinc-200 bg-black/60 backdrop-blur-sm px-2 py-0.5 rounded-md">
+                  {/* Episode & Season count */}
+                  <span className="absolute bottom-2.5 left-2.5 text-[11px] font-medium text-zinc-200 bg-black/60 backdrop-blur-sm px-2 py-0.5 rounded-md inline-flex items-center gap-1">
+                    {seasonCount > 1 && (
+                      <>
+                        <Layers className="w-3 h-3 text-ember-400" />
+                        <span>{seasonCount} Seasons •</span>
+                      </>
+                    )}
                     {series.episodes.length}{' '}
                     {series.episodes.length === 1 ? 'Episode' : 'Episodes'}
                   </span>
@@ -220,10 +293,16 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
 
                   {/* Feature status badges */}
                   <div className="flex items-center gap-2 mt-2 flex-wrap">
-                    {activeWatermarks > 0 && (
+                    {missingCount > 0 && (
+                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-red-500/15 text-red-300 text-[10px] font-medium border border-red-500/25">
+                        <AlertTriangle className="w-2.5 h-2.5" />
+                        Relocate Required
+                      </span>
+                    )}
+                    {(cleanedCount > 0 || activeWatermarks > 0) && (
                       <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-ember-500/15 text-ember-300 text-[10px] font-medium border border-ember-500/20">
                         <Eraser className="w-2.5 h-2.5" />
-                        Watermark Clean
+                        {cleanedCount > 0 ? `Cinema Clean (${cleanedCount})` : 'Watermark Clean'}
                       </span>
                     )}
                     {introCount > 0 && (
@@ -232,11 +311,14 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                         Intro Skip ({introCount})
                       </span>
                     )}
-                    {activeWatermarks === 0 && introCount === 0 && (
-                      <span className="text-[11px] text-zinc-500">
-                        Click to manage episodes
-                      </span>
-                    )}
+                    {missingCount === 0 &&
+                      cleanedCount === 0 &&
+                      activeWatermarks === 0 &&
+                      introCount === 0 && (
+                        <span className="text-[11px] text-zinc-500">
+                          Click to manage episodes
+                        </span>
+                      )}
                   </div>
 
                   {/* Progress bar */}

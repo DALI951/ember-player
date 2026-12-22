@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Trash2, Eye, EyeOff } from 'lucide-react';
 import { WatermarkMode, WatermarkRegion } from '../types';
+import { formatTime } from '../utils/format';
 
 interface WatermarkCanvasProps {
   videoRef: React.RefObject<HTMLVideoElement | null>;
@@ -8,6 +9,7 @@ interface WatermarkCanvasProps {
   enabled: boolean;
   mode: WatermarkMode;
   editMode: boolean;
+  currentTime?: number;
   onChangeRegions: (next: WatermarkRegion[]) => void;
 }
 
@@ -21,10 +23,8 @@ const VERT_SRC = `
   }
 `;
 
-// Real-time 60fps Crisp Watermark Removal Shader
-// Mode 0 = Smart Inpaint (Directional Edge-Preserving Inpainting + Exemplar High-Frequency Texture Transfer)
-//          Eliminates the "blurry smudge" look by continuing strong horizontal/vertical lines across the box
-//          and restoring authentic local grain/texture from the cleanest adjacent background patch!
+// Real-time 60fps Cinema Watermark Removal Shader (up to 12 simultaneous / moving boxes)
+// Mode 0 = Cinema Inpaint (8-Directional Structure-Preserving Diffusion + Exemplar High-Freq Detail + Local Micro-Grain)
 // Mode 1 = Soft Blur (multi-ring Gaussian blur)
 // Mode 2 = Edge Patch (seamless nearby background clone)
 const FRAG_SRC = `
@@ -33,90 +33,108 @@ const FRAG_SRC = `
   uniform vec2 u_res;
   uniform int u_count;
   uniform int u_mode;
-  uniform vec4 u_boxes[6];
+  uniform vec4 u_boxes[12];
   varying vec2 v_uv;
 
   vec4 sampleClamped(vec2 uv) {
     return texture2D(u_tex, clamp(uv, vec2(0.002), vec2(0.998)));
   }
 
-  float luma(vec4 c) {
-    return dot(c.rgb, vec3(0.299, 0.587, 0.114));
+  float hash12(vec2 p) {
+    vec3 p3 = fract(vec3(p.xyx) * 0.1031);
+    p3 += dot(p3, p3.yzx + 33.33);
+    return fract((p3.x + p3.y) * p3.z);
   }
 
-  // Samples local high-frequency texture detail (pixel - local 5-tap mean) from clean nearby background
+  // Multi-scale high-frequency detail extraction from clean neighboring background
   vec3 sampleHighFreqDetail(vec2 refUv, vec2 px) {
-    vec3 center = sampleClamped(refUv).rgb;
-    vec3 mean = (
-      sampleClamped(refUv + vec2(px.x * 2.0, 0.0)).rgb +
-      sampleClamped(refUv - vec2(px.x * 2.0, 0.0)).rgb +
-      sampleClamped(refUv + vec2(0.0, px.y * 2.0)).rgb +
-      sampleClamped(refUv - vec2(0.0, px.y * 2.0)).rgb +
-      center
+    vec3 c0 = sampleClamped(refUv).rgb;
+    vec3 mean1 = (
+      sampleClamped(refUv + vec2(px.x * 1.5, 0.0)).rgb +
+      sampleClamped(refUv - vec2(px.x * 1.5, 0.0)).rgb +
+      sampleClamped(refUv + vec2(0.0, px.y * 1.5)).rgb +
+      sampleClamped(refUv - vec2(0.0, px.y * 1.5)).rgb +
+      c0
     ) * 0.2;
-    return center - mean;
+    vec3 mean2 = (
+      sampleClamped(refUv + vec2(px.x * 3.5, px.y * 3.5)).rgb +
+      sampleClamped(refUv + vec2(-px.x * 3.5, px.y * 3.5)).rgb +
+      sampleClamped(refUv + vec2(px.x * 3.5, -px.y * 3.5)).rgb +
+      sampleClamped(refUv + vec2(-px.x * 3.5, -px.y * 3.5)).rgb +
+      mean1
+    ) * 0.2;
+    return (c0 - mean1) * 0.65 + (mean1 - mean2) * 0.45;
   }
 
-  vec4 smartCrispInpaint(vec2 uv, vec4 box) {
+  vec4 cinemaInpaint(vec2 uv, vec4 box) {
     float x0 = box.x;
     float y0 = box.y;
     float x1 = box.x + box.z;
     float y1 = box.y + box.w;
     vec2 px = 1.0 / max(u_res, vec2(1.0));
-    float padX = px.x * 2.0;
-    float padY = px.y * 2.0;
+    float padX = px.x * 2.5;
+    float padY = px.y * 2.5;
 
     float tx = clamp((uv.x - x0) / max(box.z, 0.0001), 0.0, 1.0);
     float ty = clamp((uv.y - y0) / max(box.w, 0.0001), 0.0, 1.0);
 
-    // Clean border samples just outside the box
-    vec4 leftC  = sampleClamped(vec2(x0 - padX, uv.y));
-    vec4 rightC = sampleClamped(vec2(x1 + padX, uv.y));
-    vec4 topC   = sampleClamped(vec2(uv.x, y0 - padY));
-    vec4 botC   = sampleClamped(vec2(uv.x, y1 + padY));
+    // 4 cardinal border samples (averaged over 2 rings for noise resilience)
+    vec3 leftC  = (sampleClamped(vec2(x0 - padX, uv.y)).rgb + sampleClamped(vec2(x0 - padX * 2.0, uv.y)).rgb) * 0.5;
+    vec3 rightC = (sampleClamped(vec2(x1 + padX, uv.y)).rgb + sampleClamped(vec2(x1 + padX * 2.0, uv.y)).rgb) * 0.5;
+    vec3 topC   = (sampleClamped(vec2(uv.x, y0 - padY)).rgb + sampleClamped(vec2(uv.x, y0 - padY * 2.0)).rgb) * 0.5;
+    vec3 botC   = (sampleClamped(vec2(uv.x, y1 + padY)).rgb + sampleClamped(vec2(uv.x, y1 + padY * 2.0)).rgb) * 0.5;
 
-    // Measure color continuity across horizontal vs vertical spans
-    // If left & right match closely, a horizontal background band passes through -> favor horizontal fill!
-    float horizDiff = length(leftC.rgb - rightC.rgb);
-    float vertDiff  = length(topC.rgb - botC.rgb);
+    // 4 diagonal corner samples for smooth diagonal line/gradient continuation
+    vec3 tlC = sampleClamped(vec2(x0 - padX, y0 - padY)).rgb;
+    vec3 trC = sampleClamped(vec2(x1 + padX, y0 - padY)).rgb;
+    vec3 blC = sampleClamped(vec2(x0 - padX, y1 + padY)).rgb;
+    vec3 brC = sampleClamped(vec2(x1 + padX, y1 + padY)).rgb;
 
-    // Directional edge-preserving fills
-    vec4 horizFill = mix(leftC, rightC, smoothstep(0.0, 1.0, tx));
-    vec4 vertFill  = mix(topC, botC, smoothstep(0.0, 1.0, ty));
+    // Color continuity along H, V, and both diagonals
+    float diffH  = length(leftC - rightC);
+    float diffV  = length(topC - botC);
+    float diffD1 = length(tlC - brC);
+    float diffD2 = length(trC - blC);
 
-    // Weight by both inverse-distance to nearest edge AND structural color continuity
-    float wH = (1.0 / (horizDiff + 0.04)) * (1.0 / (min(tx, 1.0 - tx) + 0.12));
-    float wV = (1.0 / (vertDiff  + 0.04)) * (1.0 / (min(ty, 1.0 - ty) + 0.12));
+    vec3 fillH  = mix(leftC, rightC, smoothstep(0.0, 1.0, tx));
+    vec3 fillV  = mix(topC, botC, smoothstep(0.0, 1.0, ty));
+    vec3 fillD1 = mix(tlC, brC, smoothstep(0.0, 1.0, (tx + ty) * 0.5));
+    vec3 fillD2 = mix(trC, blC, smoothstep(0.0, 1.0, ((1.0 - tx) + ty) * 0.5));
 
-    // For corner-anchored boxes (e.g. near screen edges), down-weight any border that hits the screen rim
-    if (x0 < 0.015) wH *= 0.65;
-    if (x1 > 0.985) wH *= 0.65;
-    if (y0 < 0.015) wV *= 0.65;
-    if (y1 > 0.985) wV *= 0.65;
+    // Edge-preserving weights: strongly favor the axis whose opposing borders match best
+    float wH  = (1.0 / (diffH * diffH + 0.008)) * (1.0 / (min(tx, 1.0 - tx) + 0.14));
+    float wV  = (1.0 / (diffV * diffV + 0.008)) * (1.0 / (min(ty, 1.0 - ty) + 0.14));
+    float wD1 = (0.35 / (diffD1 * diffD1 + 0.015));
+    float wD2 = (0.35 / (diffD2 * diffD2 + 0.015));
 
-    vec3 baseCol = (horizFill.rgb * wH + vertFill.rgb * wV) / max(wH + wV, 0.0001);
+    // Down-weight borders touching the screen rim
+    if (x0 < 0.015) wH *= 0.55;
+    if (x1 > 0.985) wH *= 0.55;
+    if (y0 < 0.015) wV *= 0.55;
+    if (y1 > 0.985) wV *= 0.55;
 
-    // Exemplar texture synthesis: steal crisp high-frequency grain/detail from the cleanest neighboring patch
-    // Shift inward toward the center of the screen (away from corner edge) to guarantee clean background
+    vec3 baseCol = (fillH * wH + fillV * wV + fillD1 * wD1 + fillD2 * wD2) / max(wH + wV + wD1 + wD2, 0.0001);
+
+    // Exemplar high-frequency texture transfer from cleanest adjacent background patch
     float shiftDirY = (y0 < 0.5) ? 1.0 : -1.0;
     float shiftDirX = (x0 < 0.5) ? 1.0 : -1.0;
-    vec2 patchUvY = vec2(uv.x, uv.y + shiftDirY * (box.w + padY * 2.0));
-    vec2 patchUvX = vec2(uv.x + shiftDirX * (box.z + padX * 2.0), uv.y);
+    vec2 patchUvY = vec2(uv.x, uv.y + shiftDirY * (box.w + padY * 2.5));
+    vec2 patchUvX = vec2(uv.x + shiftDirX * (box.z + padX * 2.5), uv.y);
 
     vec3 detailY = sampleHighFreqDetail(patchUvY, px);
     vec3 detailX = sampleHighFreqDetail(patchUvX, px);
 
-    // Pick whichever reference patch is closer in color to the structural fill
     float dY = length(sampleClamped(patchUvY).rgb - baseCol);
     float dX = length(sampleClamped(patchUvX).rgb - baseCol);
     vec3 chosenDetail = (dY <= dX) ? detailY : detailX;
 
-    // Combine structural continuation with crisp high-frequency texture detail
-    vec3 finalRgb = clamp(baseCol + chosenDetail * 0.85, 0.0, 1.0);
+    // Subtle film-grain match so flat regions don't look plastic
+    float grain = (hash12(floor(uv * u_res)) - 0.5) * 0.012;
+    vec3 finalRgb = clamp(baseCol + chosenDetail * 0.92 + vec3(grain), 0.0, 1.0);
 
-    // Smooth feathering along the exact outer 10% rim so no rectangular seam is visible
+    // Tight 8% feathering along perimeter for invisible seam blending
     float edgeDist = min(min(tx, 1.0 - tx), min(ty, 1.0 - ty));
-    float alpha = smoothstep(0.0, 0.10, edgeDist);
+    float alpha = smoothstep(0.0, 0.08, edgeDist);
     vec4 orig = sampleClamped(uv);
     return vec4(mix(orig.rgb, finalRgb, alpha), 1.0);
   }
@@ -137,7 +155,7 @@ const FRAG_SRC = `
     float tx = clamp((uv.x - box.x) / max(box.z, 0.0001), 0.0, 1.0);
     float ty = clamp((uv.y - box.y) / max(box.w, 0.0001), 0.0, 1.0);
     float edgeDist = min(min(tx, 1.0 - tx), min(ty, 1.0 - ty));
-    float alpha = smoothstep(0.0, 0.15, edgeDist);
+    float alpha = smoothstep(0.0, 0.14, edgeDist);
     return mix(sampleClamped(uv), blurred, alpha);
   }
 
@@ -147,18 +165,18 @@ const FRAG_SRC = `
     float tx = clamp((uv.x - box.x) / max(box.z, 0.0001), 0.0, 1.0);
     float ty = clamp((uv.y - box.y) / max(box.w, 0.0001), 0.0, 1.0);
     float edgeDist = min(min(tx, 1.0 - tx), min(ty, 1.0 - ty));
-    float alpha = smoothstep(0.0, 0.18, edgeDist);
+    float alpha = smoothstep(0.0, 0.16, edgeDist);
     return mix(sampleClamped(uv), patched, alpha);
   }
 
   void main() {
     vec4 color = texture2D(u_tex, v_uv);
-    for (int i = 0; i < 6; i++) {
+    for (int i = 0; i < 12; i++) {
       if (i >= u_count) break;
       vec4 b = u_boxes[i];
       if (v_uv.x >= b.x && v_uv.x <= b.x + b.z && v_uv.y >= b.y && v_uv.y <= b.y + b.w) {
         if (u_mode == 0) {
-          color = smartCrispInpaint(v_uv, b);
+          color = cinemaInpaint(v_uv, b);
         } else if (u_mode == 1) {
           color = blurBox(v_uv, b);
         } else {
@@ -170,12 +188,20 @@ const FRAG_SRC = `
   }
 `;
 
+function isRegionActiveAtTime(r: WatermarkRegion, t: number): boolean {
+  if (!r.enabled) return false;
+  if (typeof r.startTime === 'number' && t < r.startTime) return false;
+  if (typeof r.endTime === 'number' && t > r.endTime) return false;
+  return true;
+}
+
 export const WatermarkCanvas: React.FC<WatermarkCanvasProps> = ({
   videoRef,
   regions,
   enabled,
   mode,
   editMode,
+  currentTime = 0,
   onChangeRegions,
 }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -184,9 +210,11 @@ export const WatermarkCanvas: React.FC<WatermarkCanvasProps> = ({
   const regionsRef = useRef(regions);
   const enabledRef = useRef(enabled);
   const modeRef = useRef(mode);
+  const currentTimeRef = useRef(currentTime);
   regionsRef.current = regions;
   enabledRef.current = enabled;
   modeRef.current = mode;
+  currentTimeRef.current = currentTime;
 
   const [videoRect, setVideoRect] = useState({ left: 0, top: 0, width: 0, height: 0 });
 
@@ -296,11 +324,12 @@ export const WatermarkCanvas: React.FC<WatermarkCanvasProps> = ({
     const render = () => {
       rafId = requestAnimationFrame(render);
       const video = videoRef.current;
+      const nowSec = currentTimeRef.current || video?.currentTime || 0;
       const active = enabledRef.current
-        ? regionsRef.current.filter((r) => r.enabled).slice(0, 6)
+        ? regionsRef.current.filter((r) => isRegionActiveAtTime(r, nowSec)).slice(0, 12)
         : [];
 
-      if (!video || video.readyState < 2 || active.length === 0) {
+      if (!video || video.readyState < 2 || !enabledRef.current || regionsRef.current.length === 0) {
         return;
       }
 
@@ -322,7 +351,7 @@ export const WatermarkCanvas: React.FC<WatermarkCanvasProps> = ({
       const modeInt = modeRef.current === 'inpaint' ? 0 : modeRef.current === 'blur' ? 1 : 2;
       gl.uniform1i(uMode, modeInt);
 
-      const boxArray = new Float32Array(24);
+      const boxArray = new Float32Array(48);
       active.forEach((b, i) => {
         boxArray[i * 4 + 0] = b.x;
         boxArray[i * 4 + 1] = b.y;
@@ -425,8 +454,8 @@ export const WatermarkCanvas: React.FC<WatermarkCanvasProps> = ({
     } else if (st.kind === 'resize' && st.origBox && st.regionId) {
       const dx = nx - st.startNormX;
       const dy = ny - st.startNormY;
-      const nextW = Math.max(0.025, Math.min(1 - st.origBox.x, st.origBox.width + dx));
-      const nextH = Math.max(0.025, Math.min(1 - st.origBox.y, st.origBox.height + dy));
+      const nextW = Math.max(0.02, Math.min(1 - st.origBox.x, st.origBox.width + dx));
+      const nextH = Math.max(0.02, Math.min(1 - st.origBox.y, st.origBox.height + dy));
       onChangeRegions(
         regions.map((r) =>
           r.id === st.regionId
@@ -456,7 +485,8 @@ export const WatermarkCanvas: React.FC<WatermarkCanvasProps> = ({
     dragStateRef.current = null;
   };
 
-  const hasActiveRegions = enabled && regions.some((r) => r.enabled);
+  const hasActiveRegions =
+    enabled && regions.some((r) => isRegionActiveAtTime(r, currentTime));
 
   return (
     <div
@@ -484,70 +514,76 @@ export const WatermarkCanvas: React.FC<WatermarkCanvasProps> = ({
       {editMode && (
         <>
           <div className="absolute top-3 left-1/2 -translate-x-1/2 px-3.5 py-1.5 rounded-full bg-black/80 border border-ember-500/60 text-xs text-ember-200 pointer-events-none shadow-lg">
-            Drag to draw a watermark box, or move/resize existing boxes
+            Drag to draw watermark boxes (supports multiple & moving watermarks)
           </div>
 
-          {regions.map((r, idx) => (
-            <div
-              key={r.id}
-              data-wm-handle="box"
-              onPointerDown={(e) => handleStartMove(e, r, 'move')}
-              style={{
-                left: `${r.x * 100}%`,
-                top: `${r.y * 100}%`,
-                width: `${r.width * 100}%`,
-                height: `${r.height * 100}%`,
-              }}
-              className={`absolute border-2 cursor-move group ${
-                r.enabled
-                  ? 'border-ember-400 bg-ember-500/15 shadow-[0_0_0_1px_rgba(0,0,0,0.7)]'
-                  : 'border-zinc-500 border-dashed bg-zinc-500/10'
-              }`}
-            >
+          {regions.map((r, idx) => {
+            const isTimed = typeof r.startTime === 'number' && typeof r.endTime === 'number';
+            return (
               <div
-                data-wm-handle="toolbar"
-                className="absolute -top-7 left-0 flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-black/85 border border-white/15 text-[10px] text-white whitespace-nowrap"
+                key={r.id}
+                data-wm-handle="box"
+                onPointerDown={(e) => handleStartMove(e, r, 'move')}
+                style={{
+                  left: `${r.x * 100}%`,
+                  top: `${r.y * 100}%`,
+                  width: `${r.width * 100}%`,
+                  height: `${r.height * 100}%`,
+                }}
+                className={`absolute border-2 cursor-move group ${
+                  r.enabled
+                    ? isTimed
+                      ? 'border-amber-400 bg-amber-500/15 shadow-[0_0_0_1px_rgba(0,0,0,0.7)]'
+                      : 'border-ember-400 bg-ember-500/15 shadow-[0_0_0_1px_rgba(0,0,0,0.7)]'
+                    : 'border-zinc-500 border-dashed bg-zinc-500/10'
+                }`}
               >
-                <span className="text-ember-300 font-semibold">
-                  {r.source === 'ai' ? `AI #${idx + 1}` : `Box #${idx + 1}`}
-                </span>
-                <button
-                  type="button"
-                  data-wm-handle="toggle"
-                  onPointerDown={(e) => e.stopPropagation()}
-                  onClick={() =>
-                    onChangeRegions(
-                      regions.map((item) =>
-                        item.id === r.id ? { ...item, enabled: !item.enabled } : item
+                <div
+                  data-wm-handle="toolbar"
+                  className="absolute -top-7 left-0 flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-black/85 border border-white/15 text-[10px] text-white whitespace-nowrap"
+                >
+                  <span className={isTimed ? 'text-amber-300 font-semibold' : 'text-ember-300 font-semibold'}>
+                    {r.source === 'ai' ? `AI #${idx + 1}` : `Box #${idx + 1}`}
+                    {isTimed ? ` (${formatTime(r.startTime!)}–${formatTime(r.endTime!)})` : ''}
+                  </span>
+                  <button
+                    type="button"
+                    data-wm-handle="toggle"
+                    onPointerDown={(e) => e.stopPropagation()}
+                    onClick={() =>
+                      onChangeRegions(
+                        regions.map((item) =>
+                          item.id === r.id ? { ...item, enabled: !item.enabled } : item
+                        )
                       )
-                    )
-                  }
-                  className="p-0.5 text-zinc-300 hover:text-ember-300"
-                  title={r.enabled ? 'Disable box' : 'Enable box'}
-                >
-                  {r.enabled ? <Eye className="w-3 h-3" /> : <EyeOff className="w-3 h-3" />}
-                </button>
-                <button
-                  type="button"
-                  data-wm-handle="delete"
-                  onPointerDown={(e) => e.stopPropagation()}
-                  onClick={() =>
-                    onChangeRegions(regions.filter((item) => item.id !== r.id))
-                  }
-                  className="p-0.5 text-zinc-300 hover:text-red-400"
-                  title="Delete box"
-                >
-                  <Trash2 className="w-3 h-3" />
-                </button>
-              </div>
+                    }
+                    className="p-0.5 text-zinc-300 hover:text-ember-300"
+                    title={r.enabled ? 'Disable box' : 'Enable box'}
+                  >
+                    {r.enabled ? <Eye className="w-3 h-3" /> : <EyeOff className="w-3 h-3" />}
+                  </button>
+                  <button
+                    type="button"
+                    data-wm-handle="delete"
+                    onPointerDown={(e) => e.stopPropagation()}
+                    onClick={() =>
+                      onChangeRegions(regions.filter((item) => item.id !== r.id))
+                    }
+                    className="p-0.5 text-zinc-300 hover:text-red-400"
+                    title="Delete box"
+                  >
+                    <Trash2 className="w-3 h-3" />
+                  </button>
+                </div>
 
-              <div
-                data-wm-handle="resize"
-                onPointerDown={(e) => handleStartMove(e, r, 'resize')}
-                className="absolute -right-1.5 -bottom-1.5 w-3.5 h-3.5 rounded-sm bg-ember-500 border border-white cursor-nwse-resize shadow"
-              />
-            </div>
-          ))}
+                <div
+                  data-wm-handle="resize"
+                  onPointerDown={(e) => handleStartMove(e, r, 'resize')}
+                  className="absolute -right-1.5 -bottom-1.5 w-3.5 h-3.5 rounded-sm bg-ember-500 border border-white cursor-nwse-resize shadow"
+                />
+              </div>
+            );
+          })}
 
           {draftBox && draftBox.width > 0.005 && (
             <div

@@ -8,6 +8,11 @@ export interface WatermarkRegion {
   enabled: boolean;
   source: 'ai' | 'manual';
   confidence?: number;
+  /** Optional temporal bounds (seconds) for moving or temporary watermarks */
+  startTime?: number;
+  endTime?: number;
+  /** Optional path to exact pixel-level PGM mask for cinema removelogo cleaning */
+  maskPath?: string;
 }
 
 export interface IntroSegment {
@@ -50,6 +55,8 @@ export interface Episode {
   title: string;
   filePath: string;
   episodeNumber: number;
+  season?: string;
+  relativePath?: string;
   duration: number;
   width: number;
   height: number;
@@ -58,6 +65,8 @@ export interface Episode {
   watched: boolean;
   intro?: IntroSegment;
   watermarkOverride?: WatermarkRegion[];
+  watermarkCleaned?: boolean;
+  originalFilePath?: string;
 }
 
 export type WatermarkMode = 'inpaint' | 'blur' | 'patch';
@@ -66,6 +75,7 @@ export interface Series {
   id: string;
   title: string;
   type: 'anime' | 'series';
+  rootFolder?: string;
   coverPath?: string;
   createdAt: number;
   updatedAt: number;
@@ -75,6 +85,31 @@ export interface Series {
   watermarkRemovalEnabled: boolean;
   watermarkMode: WatermarkMode;
   introScannedAt?: number;
+}
+
+export interface SeriesFileHealth {
+  seriesId: string;
+  total: number;
+  missingCount: number;
+  missingEpisodeIds: string[];
+}
+
+export interface FolderScanResult {
+  folderPath: string;
+  suggestedName: string;
+  files: Array<{
+    filePath: string;
+    relativePath: string;
+    season?: string;
+  }>;
+  seasons: string[];
+}
+
+export interface RelocateResult {
+  series: Series;
+  relocatedCount: number;
+  stillMissingCount: number;
+  addedCount: number;
 }
 
 export interface AppSettings {
@@ -103,7 +138,7 @@ export interface UpdateInfo {
 
 export interface TaskProgress {
   taskId: string;
-  type: 'watermark-detect' | 'intro-scan' | 'export' | 'update-download';
+  type: 'watermark-detect' | 'intro-scan' | 'export' | 'update-download' | 'batch-clean';
   status: 'running' | 'done' | 'error';
   progress: number; // 0..100
   message: string;

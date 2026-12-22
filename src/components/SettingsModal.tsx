@@ -9,6 +9,9 @@ import {
   DownloadCloud,
   CheckCircle2,
   Loader2,
+  Database,
+  Upload,
+  Download,
 } from 'lucide-react';
 import { AppSettings, UpdateInfo, WatermarkMode } from '../types';
 
@@ -18,6 +21,7 @@ interface SettingsModalProps {
   updateInfo: UpdateInfo | null;
   onCheckUpdates: () => Promise<UpdateInfo | null>;
   onInstallUpdate: () => Promise<void>;
+  onLibraryRestored?: () => Promise<void>;
   onClose: () => void;
   onSave: (partial: Partial<AppSettings>) => Promise<void>;
 }
@@ -30,6 +34,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   updateInfo,
   onCheckUpdates,
   onInstallUpdate,
+  onLibraryRestored,
   onClose,
   onSave,
 }) => {
@@ -44,6 +49,30 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   );
   const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [updateMsg, setUpdateMsg] = useState<string | null>(null);
+  const [backupMsg, setBackupMsg] = useState<string | null>(null);
+
+  const handleExportBackup = async () => {
+    try {
+      const res = await window.emberAPI.exportLibraryBackup();
+      if (!res.canceled && res.filePath) {
+        setBackupMsg(`Library backup saved to ${res.filePath}`);
+      }
+    } catch (err: any) {
+      setBackupMsg(`Export failed: ${err?.message || err}`);
+    }
+  };
+
+  const handleImportBackup = async () => {
+    try {
+      const restored = await window.emberAPI.importLibraryBackup();
+      if (restored) {
+        setBackupMsg(`Restored ${restored.series.length} series from backup!`);
+        await onLibraryRestored?.();
+      }
+    } catch (err: any) {
+      setBackupMsg(`Restore failed: ${err?.message || err}`);
+    }
+  };
 
   const handleSave = async () => {
     await onSave({
@@ -271,6 +300,42 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               className="w-4 h-4 accent-ember-500 cursor-pointer"
             />
           </label>
+
+          {/* Persistent Library Metadata Backup */}
+          <div className="p-3.5 rounded-xl bg-surface-850 border border-white/[0.08] space-y-2.5">
+            <div className="flex items-center gap-2 text-sm font-medium text-zinc-200">
+              <Database className="w-4 h-4 text-ember-400" />
+              Library Metadata Protection
+            </div>
+            <p className="text-xs text-zinc-400 leading-relaxed">
+              Your anime, series, watch progress, intros, and watermark settings are automatically
+              mirrored to <span className="font-mono text-zinc-300">~/.ember-player/library.json</span>{' '}
+              so updates never erase your library. You can also export or restore a manual backup anytime.
+            </p>
+            <div className="flex items-center gap-2 pt-0.5">
+              <button
+                type="button"
+                onClick={handleExportBackup}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-surface-800 hover:bg-surface-700 border border-white/10 text-xs text-zinc-200"
+              >
+                <Download className="w-3.5 h-3.5 text-ember-400" />
+                Export Backup (.json)
+              </button>
+              <button
+                type="button"
+                onClick={handleImportBackup}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-surface-800 hover:bg-surface-700 border border-white/10 text-xs text-zinc-200"
+              >
+                <Upload className="w-3.5 h-3.5 text-ember-400" />
+                Restore Backup
+              </button>
+            </div>
+            {backupMsg && (
+              <div className="text-xs text-emerald-300 truncate" title={backupMsg}>
+                {backupMsg}
+              </div>
+            )}
+          </div>
 
           {/* Keyboard shortcuts */}
           <div className="p-3.5 rounded-xl bg-surface-850/70 border border-white/[0.06]">

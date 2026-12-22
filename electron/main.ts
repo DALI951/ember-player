@@ -1,14 +1,21 @@
 import { app, BrowserWindow, dialog, ipcMain } from 'electron';
+import fs from 'fs';
 import path from 'path';
 import crypto from 'crypto';
 import { LibraryStore } from './store';
 import { MediaServer } from './mediaServer';
 import { buildEpisodeFromFile, probeMedia } from './probe';
-import { detectWatermarks, exportCleanVideo } from './watermarkDetector';
+import {
+  cinemaCleanEpisodeFile,
+  detectEpisodeWatermarks,
+  detectWatermarks,
+  exportCleanVideo,
+} from './watermarkDetector';
 import { scanSeriesIntros } from './introScanner';
 import { guessSeriesTitle } from './titleGuesser';
+import { checkAllLibraryHealth, matchEpisodesToFolder, scanVideoFolder } from './folderScanner';
 import { checkForUpdates, downloadAndInstallUpdate } from './updater';
-import { TaskProgress, WatermarkMode, WatermarkRegion } from './types';
+import { Episode, TaskProgress, WatermarkMode, WatermarkRegion } from './types';
 
 let mainWindow: BrowserWindow | null = null;
 let store: LibraryStore;
@@ -88,6 +95,29 @@ function registerIpcHandlers(): void {
   ipcMain.handle('app:get-version', () => app.getVersion());
   ipcMain.handle('media:get-port', () => mediaServer.getPort());
   ipcMain.handle('library:get', () => store.getAll());
+  ipcMain.handle('library:check-health', () => checkAllLibraryHealth(store.getAll().series));
+  ipcMain.handle('library:backup-info', () => store.getBackupPaths());
+
+  ipcMain.handle('library:export-backup', async () => {
+    const res = await dialog.showSaveDialog(mainWindow!, {
+      title: 'Export Ember Player Library Backup',
+      defaultPath: `ember-player-library-backup-${new Date().toISOString().slice(0, 10)}.json`,
+      filters: [{ name: 'JSON Backup', extensions: ['json'] }],
+    });
+    if (res.canceled || !res.filePath) return { canceled: true };
+    store.exportBackupToFile(res.filePath);
+    return { canceled: false, filePath: res.filePath };
+  });
+
+  ipcMain.handle('library:import-backup', async () => {
+    const res = await dialog.showOpenDialog(mainWindow!, {
+      title: 'Restore Ember Player Library Backup',
+      properties: ['openFile'],
+      filters: [{ name: 'JSON Backup', extensions: ['json'] }],
+    });
+    if (res.canceled || res.filePaths.length === 0) return null;
+    return store.importBackupFromFile(res.filePaths[0]);
+  });
 
   ipcMain.handle('dialog:pick-videos', async () => {
     const res = await dialog.showOpenDialog(mainWindow!, {
@@ -110,6 +140,17 @@ function registerIpcHandlers(): void {
     };
   });
 
+  ipcMain.handle('dialog:pick-folder', async () => {
+    const res = await dialog.showOpenDialog(mainWindow!, {
+      title: 'Select Anime / Series Folder',
+      properties: ['openDirectory'],
+    });
+    if (res.canceled || res.filePaths.length === 0) {
+      return null;
+    }
+    return scanVideoFolder(res.filePaths[0]);
+  });
+
   ipcMain.handle('dialog:pick-subtitle', async () => {
     const res = await dialog.showOpenDialog(mainWindow!, {
       title: 'Load External Subtitle',
@@ -127,30 +168,140 @@ function registerIpcHandlers(): void {
     'library:create-series',
     async (
       _,
-      payload: { title: string; type: 'anime' | 'series'; filePaths: string[] }
+      payload: {
+        title: string;
+        type: 'anime' | 'series';
+        filePaths?: string[];
+        files?: Array<{ filePath: string; relativePath?: string; season?: string }>;
+        rootFolder?: string;
+      }
     ) => {
       const userData = app.getPath('userData');
-      const episodes = [];
-      for (let i = 0; i < payload.filePaths.length; i++) {
-        const ep = await buildEpisodeFromFile(payload.filePaths[i], userData, i);
+      const items: Array<{ filePath: string; relativePath?: string; season?: string }> =
+        payload.files && payload.files.length > 0
+          ? payload.files
+          : (payload.filePaths || []).map((fp) => ({ filePath: fp }));
+
+      const episodes: Episode[] = [];
+      for (let i = 0; i < items.length; i++) {
+        const item = items[i];
+        const ep = await buildEpisodeFromFile(item.filePath, userData, i, {
+          season: item.season,
+          relativePath: item.relativePath,
+        });
         episodes.push(ep);
       }
-      return store.createSeries(payload.title, payload.type, episodes);
+      const rootFolder =
+        payload.rootFolder || (items[0] ? path.dirname(items[0].filePath) : undefined);
+      return store.createSeries(payload.title, payload.type, episodes, rootFolder);
     }
   );
 
   ipcMain.handle(
     'library:add-episodes',
-    async (_, payload: { seriesId: string; filePaths: string[] }) => {
+    async (
+      _,
+      payload: {
+        seriesId: string;
+        filePaths?: string[];
+        files?: Array<{ filePath: string; relativePath?: string; season?: string }>;
+        rootFolder?: string;
+      }
+    ) => {
       const userData = app.getPath('userData');
-      const episodes = [];
-      for (let i = 0; i < payload.filePaths.length; i++) {
-        const ep = await buildEpisodeFromFile(payload.filePaths[i], userData, i);
+      const items: Array<{ filePath: string; relativePath?: string; season?: string }> =
+        payload.files && payload.files.length > 0
+          ? payload.files
+          : (payload.filePaths || []).map((fp) => ({ filePath: fp }));
+
+      const episodes: Episode[] = [];
+      for (let i = 0; i < items.length; i++) {
+        const item = items[i];
+        const ep = await buildEpisodeFromFile(item.filePath, userData, i, {
+          season: item.season,
+          relativePath: item.relativePath,
+        });
         episodes.push(ep);
       }
-      return store.addEpisodesToSeries(payload.seriesId, episodes) || null;
+      return store.addEpisodesToSeries(payload.seriesId, episodes, payload.rootFolder) || null;
     }
   );
+
+  ipcMain.handle(
+    'library:relocate-series',
+    async (_, payload: { seriesId: string; includeNewFiles?: boolean }) => {
+      const series = store.getSeries(payload.seriesId);
+      if (!series) return null;
+
+      const res = await dialog.showOpenDialog(mainWindow!, {
+        title: `Locate New Folder for "${series.title}"`,
+        properties: ['openDirectory'],
+      });
+      if (res.canceled || res.filePaths.length === 0) return null;
+
+      const newFolder = res.filePaths[0];
+      const scan = scanVideoFolder(newFolder);
+      const { matched, unmatchedEpisodeIds, unmatchedNewFiles } = matchEpisodesToFolder(
+        series,
+        scan
+      );
+
+      const extraEpisodes: Episode[] = [];
+      if (payload.includeNewFiles && unmatchedNewFiles.length > 0) {
+        const userData = app.getPath('userData');
+        for (let i = 0; i < unmatchedNewFiles.length; i++) {
+          const nf = unmatchedNewFiles[i];
+          const ep = await buildEpisodeFromFile(nf.filePath, userData, i, {
+            season: nf.season,
+            relativePath: nf.relativePath,
+          });
+          extraEpisodes.push(ep);
+        }
+      }
+
+      const updated = store.applySeriesRelocation(
+        series.id,
+        newFolder,
+        matched,
+        extraEpisodes
+      );
+      if (!updated) return null;
+
+      return {
+        series: updated,
+        relocatedCount: matched.size,
+        stillMissingCount: unmatchedEpisodeIds.length,
+        addedCount: extraEpisodes.length,
+      };
+    }
+  );
+
+  ipcMain.handle('library:rescan-folder', async (_, seriesId: string) => {
+    const series = store.getSeries(seriesId);
+    if (!series || !series.rootFolder || !fs.existsSync(series.rootFolder)) return null;
+
+    const scan = scanVideoFolder(series.rootFolder);
+    const existingLower = new Set(series.episodes.map((e) => e.filePath.toLowerCase()));
+    const newFiles = scan.files.filter((f) => !existingLower.has(f.filePath.toLowerCase()));
+
+    if (newFiles.length === 0) {
+      return { series, addedCount: 0 };
+    }
+
+    const userData = app.getPath('userData');
+    const newEpisodes: Episode[] = [];
+    for (let i = 0; i < newFiles.length; i++) {
+      const nf = newFiles[i];
+      const ep = await buildEpisodeFromFile(nf.filePath, userData, i, {
+        season: nf.season,
+        relativePath: nf.relativePath,
+      });
+      newEpisodes.push(ep);
+    }
+
+    const updated = store.addEpisodesToSeries(seriesId, newEpisodes, series.rootFolder);
+    return updated ? { series: updated, addedCount: newEpisodes.length } : null;
+  });
 
   ipcMain.handle('library:delete-series', (_, seriesId: string) =>
     store.deleteSeries(seriesId)
@@ -166,6 +317,12 @@ function registerIpcHandlers(): void {
     'library:remove-episode',
     (_, payload: { seriesId: string; episodeId: string }) =>
       store.removeEpisode(payload.seriesId, payload.episodeId) || null
+  );
+
+  ipcMain.handle(
+    'library:remove-missing',
+    (_, payload: { seriesId: string; episodeIds: string[] }) =>
+      store.removeEpisodes(payload.seriesId, payload.episodeIds) || null
   );
 
   ipcMain.handle(
@@ -216,6 +373,43 @@ function registerIpcHandlers(): void {
   });
 
   ipcMain.handle(
+    'watermark:detect-episode',
+    async (_, payload: { seriesId: string; episodeId: string }) => {
+      const series = store.getSeries(payload.seriesId);
+      const ep = series?.episodes.find((e) => e.id === payload.episodeId);
+      if (!series || !ep || !fs.existsSync(ep.filePath)) return null;
+
+      const taskId = crypto.randomUUID();
+      try {
+        const detected = await detectEpisodeWatermarks(ep.filePath, (progress, message) => {
+          sendProgress({
+            taskId,
+            type: 'watermark-detect',
+            status: progress >= 100 ? 'done' : 'running',
+            progress,
+            message,
+          });
+        });
+        const cleanRegions: WatermarkRegion[] = detected.map(
+          ({ sampleMask: _m, sampleW: _w, sampleH: _h, ...r }) => r
+        );
+        const existingManual = (ep.watermarkOverride ?? []).filter((r) => r.source === 'manual');
+        const merged = [...cleanRegions, ...existingManual];
+        return store.updateEpisodeWatermarks(series.id, ep.id, merged) || null;
+      } catch (err: any) {
+        sendProgress({
+          taskId,
+          type: 'watermark-detect',
+          status: 'error',
+          progress: 100,
+          message: err?.message || 'Episode watermark detection failed',
+        });
+        throw err;
+      }
+    }
+  );
+
+  ipcMain.handle(
     'watermark:update',
     (
       _,
@@ -232,6 +426,20 @@ function registerIpcHandlers(): void {
         payload.enabled,
         payload.mode
       ) || null
+  );
+
+  ipcMain.handle(
+    'watermark:update-episode',
+    (
+      _,
+      payload: {
+        seriesId: string;
+        episodeId: string;
+        watermarks?: WatermarkRegion[];
+      }
+    ) =>
+      store.updateEpisodeWatermarks(payload.seriesId, payload.episodeId, payload.watermarks) ||
+      null
   );
 
   ipcMain.handle(
@@ -287,14 +495,156 @@ function registerIpcHandlers(): void {
     }
   );
 
+  ipcMain.handle(
+    'watermark:cinema-clean-episode',
+    async (
+      _,
+      payload: { seriesId: string; episodeId: string; replaceOriginal?: boolean }
+    ) => {
+      const series = store.getSeries(payload.seriesId);
+      const ep = series?.episodes.find((e) => e.id === payload.episodeId);
+      if (!series || !ep || !fs.existsSync(ep.filePath)) return null;
+
+      const taskId = crypto.randomUUID();
+      const replaceOriginal = payload.replaceOriginal !== false;
+      const manualRegions = [
+        ...series.watermarks.filter((w) => w.source === 'manual' && w.enabled),
+        ...(ep.watermarkOverride || []).filter((w) => w.source === 'manual' && w.enabled),
+      ];
+
+      try {
+        const res = await cinemaCleanEpisodeFile({
+          inputPath: ep.filePath,
+          manualRegions,
+          replaceOriginal,
+          onProgress: (progress, message) => {
+            sendProgress({
+              taskId,
+              type: 'batch-clean',
+              status: progress >= 100 ? 'done' : 'running',
+              progress,
+              message: `Ep ${ep.episodeNumber}: ${message}`,
+            });
+          },
+        });
+
+        const updated = store.markEpisodeCleaned(
+          series.id,
+          ep.id,
+          res.outputPath,
+          ep.filePath
+        );
+        return {
+          series: updated || series,
+          detectedCount: res.detectedCount,
+          skippedClean: res.skippedClean,
+        };
+      } catch (err: any) {
+        sendProgress({
+          taskId,
+          type: 'batch-clean',
+          status: 'error',
+          progress: 100,
+          message: err?.message || 'Cinema clean failed',
+        });
+        throw err;
+      }
+    }
+  );
+
+  ipcMain.handle(
+    'watermark:cinema-clean-series',
+    async (_, payload: { seriesId: string; replaceOriginal?: boolean; forceReclean?: boolean }) => {
+      const series = store.getSeries(payload.seriesId);
+      if (!series) return null;
+
+      const replaceOriginal = payload.replaceOriginal !== false;
+      const targets = series.episodes.filter(
+        (ep) =>
+          fs.existsSync(ep.filePath) && (payload.forceReclean || !ep.watermarkCleaned)
+      );
+
+      const taskId = crypto.randomUUID();
+      if (targets.length === 0) {
+        sendProgress({
+          taskId,
+          type: 'batch-clean',
+          status: 'done',
+          progress: 100,
+          message: 'All available episodes are already cinema-clean!',
+        });
+        return { series, cleanedCount: 0, skippedCount: series.episodes.length, failedCount: 0 };
+      }
+
+      let cleanedCount = 0;
+      let skippedCount = 0;
+      let failedCount = 0;
+
+      for (let i = 0; i < targets.length; i++) {
+        const ep = targets[i];
+        const basePct = (i / targets.length) * 100;
+        const slicePct = 100 / targets.length;
+
+        const manualRegions = [
+          ...series.watermarks.filter((w) => w.source === 'manual' && w.enabled),
+          ...(ep.watermarkOverride || []).filter((w) => w.source === 'manual' && w.enabled),
+        ];
+
+        try {
+          const res = await cinemaCleanEpisodeFile({
+            inputPath: ep.filePath,
+            manualRegions,
+            replaceOriginal,
+            onProgress: (epPct, msg) => {
+              const overall = Math.min(99, Math.round(basePct + (epPct / 100) * slicePct));
+              sendProgress({
+                taskId,
+                type: 'batch-clean',
+                status: 'running',
+                progress: overall,
+                message: `[${i + 1}/${targets.length}] ${ep.title}: ${msg}`,
+              });
+            },
+          });
+
+          store.markEpisodeCleaned(series.id, ep.id, res.outputPath, ep.filePath);
+          if (res.skippedClean) skippedCount++;
+          else cleanedCount++;
+        } catch (err) {
+          console.error(`Failed to cinema clean ${ep.filePath}:`, err);
+          failedCount++;
+        }
+      }
+
+      const finalSeries = store.getSeries(series.id) || series;
+      sendProgress({
+        taskId,
+        type: 'batch-clean',
+        status: 'done',
+        progress: 100,
+        message: `Cinema Clean finished: ${cleanedCount} cleaned, ${skippedCount} already clean${
+          failedCount > 0 ? `, ${failedCount} failed` : ''
+        }`,
+      });
+
+      return {
+        series: finalSeries,
+        cleanedCount,
+        skippedCount,
+        failedCount,
+      };
+    }
+  );
+
   ipcMain.handle('intro:scan-series', async (_, seriesId: string) => {
     const series = store.getSeries(seriesId);
     if (!series) return null;
     const settings = store.getAll().settings;
     const taskId = crypto.randomUUID();
     try {
+      const existingEps = series.episodes.filter((e) => fs.existsSync(e.filePath));
       const intros = await scanSeriesIntros(
-        series.episodes,
+        existingEps,
         settings.introScanMaxMinutes,
         (progress, message) => {
           sendProgress({

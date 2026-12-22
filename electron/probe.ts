@@ -167,7 +167,8 @@ export function generateThumbnail(
 export async function buildEpisodeFromFile(
   filePath: string,
   userDataPath: string,
-  index: number
+  index: number,
+  extra?: { season?: string; relativePath?: string }
 ): Promise<Episode> {
   const baseName = path.basename(filePath, path.extname(filePath));
   let duration = 0;
@@ -191,6 +192,8 @@ export async function buildEpisodeFromFile(
     title: cleanEpisodeTitle(baseName),
     filePath,
     episodeNumber: index + 1,
+    season: extra?.season,
+    relativePath: extra?.relativePath,
     duration,
     width,
     height,

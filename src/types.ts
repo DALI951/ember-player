@@ -7,6 +7,9 @@ export interface WatermarkRegion {
   enabled: boolean;
   source: 'ai' | 'manual';
   confidence?: number;
+  startTime?: number;
+  endTime?: number;
+  maskPath?: string;
 }
 
 export interface IntroSegment {
@@ -49,6 +52,8 @@ export interface Episode {
   title: string;
   filePath: string;
   episodeNumber: number;
+  season?: string;
+  relativePath?: string;
   duration: number;
   width: number;
   height: number;
@@ -57,6 +62,8 @@ export interface Episode {
   watched: boolean;
   intro?: IntroSegment;
   watermarkOverride?: WatermarkRegion[];
+  watermarkCleaned?: boolean;
+  originalFilePath?: string;
 }
 
 export type WatermarkMode = 'inpaint' | 'blur' | 'patch';
@@ -65,6 +72,7 @@ export interface Series {
   id: string;
   title: string;
   type: 'anime' | 'series';
+  rootFolder?: string;
   coverPath?: string;
   createdAt: number;
   updatedAt: number;
@@ -74,6 +82,31 @@ export interface Series {
   watermarkRemovalEnabled: boolean;
   watermarkMode: WatermarkMode;
   introScannedAt?: number;
+}
+
+export interface SeriesFileHealth {
+  seriesId: string;
+  total: number;
+  missingCount: number;
+  missingEpisodeIds: string[];
+}
+
+export interface FolderScanResult {
+  folderPath: string;
+  suggestedName: string;
+  files: Array<{
+    filePath: string;
+    relativePath: string;
+    season?: string;
+  }>;
+  seasons: string[];
+}
+
+export interface RelocateResult {
+  series: Series;
+  relocatedCount: number;
+  stillMissingCount: number;
+  addedCount: number;
 }
 
 export interface AppSettings {
@@ -102,7 +135,7 @@ export interface UpdateInfo {
 
 export interface TaskProgress {
   taskId: string;
-  type: 'watermark-detect' | 'intro-scan' | 'export' | 'update-download';
+  type: 'watermark-detect' | 'intro-scan' | 'export' | 'update-download' | 'batch-clean';
   status: 'running' | 'done' | 'error';
   progress: number;
   message: string;
@@ -112,14 +145,33 @@ export interface EmberAPI {
   getAppVersion: () => Promise<string>;
   getServerPort: () => Promise<number>;
   getLibrary: () => Promise<LibraryData>;
+  checkLibraryHealth: () => Promise<Record<string, SeriesFileHealth>>;
+  getBackupInfo: () => Promise<{ primaryPath: string; mirrorPath: string }>;
+  exportLibraryBackup: () => Promise<{ canceled: boolean; filePath?: string }>;
+  importLibraryBackup: () => Promise<LibraryData | null>;
   pickVideoFiles: () => Promise<{ filePaths: string[]; suggestedName: string }>;
+  pickFolder: () => Promise<FolderScanResult | null>;
   pickSubtitleFile: () => Promise<string | null>;
   createSeries: (payload: {
     title: string;
     type: 'anime' | 'series';
-    filePaths: string[];
+    filePaths?: string[];
+    files?: Array<{ filePath: string; relativePath?: string; season?: string }>;
+    rootFolder?: string;
   }) => Promise<Series>;
-  addEpisodes: (seriesId: string, filePaths: string[]) => Promise<Series | null>;
+  addEpisodes: (
+    seriesId: string,
+    filePaths?: string[],
+    files?: Array<{ filePath: string; relativePath?: string; season?: string }>,
+    rootFolder?: string
+  ) => Promise<Series | null>;
+  relocateSeries: (
+    seriesId: string,
+    includeNewFiles?: boolean
+  ) => Promise<RelocateResult | null>;
+  rescanSeriesFolder: (
+    seriesId: string
+  ) => Promise<{ series: Series; addedCount: number } | null>;
   deleteSeries: (seriesId: string) => Promise<boolean>;
   renameSeries: (
     seriesId: string,
@@ -127,6 +179,7 @@ export interface EmberAPI {
     type?: 'anime' | 'series'
   ) => Promise<Series | null>;
   removeEpisode: (seriesId: string, episodeId: string) => Promise<Series | null>;
+  removeMissingEpisodes: (seriesId: string, episodeIds: string[]) => Promise<Series | null>;
   updateProgress: (
     seriesId: string,
     episodeId: string,
@@ -135,17 +188,38 @@ export interface EmberAPI {
   ) => Promise<Series | null>;
   probeFile: (filePath: string) => Promise<MediaInfo>;
   detectWatermarks: (filePaths: string[]) => Promise<WatermarkRegion[]>;
+  detectEpisodeWatermarks: (seriesId: string, episodeId: string) => Promise<Series | null>;
   updateWatermarks: (
     seriesId: string,
     watermarks: WatermarkRegion[],
     enabled?: boolean,
     mode?: WatermarkMode
   ) => Promise<Series | null>;
+  updateEpisodeWatermarks: (
+    seriesId: string,
+    episodeId: string,
+    watermarks?: WatermarkRegion[]
+  ) => Promise<Series | null>;
   exportCleanVideo: (payload: {
     filePath: string;
     suggestedName: string;
     regions: WatermarkRegion[];
   }) => Promise<{ canceled: boolean; outputPath?: string }>;
+  cinemaCleanEpisode: (
+    seriesId: string,
+    episodeId: string,
+    replaceOriginal?: boolean
+  ) => Promise<{ series: Series; detectedCount: number; skippedClean: boolean } | null>;
+  cinemaCleanSeries: (
+    seriesId: string,
+    replaceOriginal?: boolean,
+    forceReclean?: boolean
+  ) => Promise<{
+    series: Series;
+    cleanedCount: number;
+    skippedCount: number;
+    failedCount: number;
+  } | null>;
   scanSeriesIntros: (seriesId: string) => Promise<Series | null>;
   updateEpisodeIntro: (
     seriesId: string,
