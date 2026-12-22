@@ -69,6 +69,7 @@ export interface Series {
   coverPath?: string;
   createdAt: number;
   updatedAt: number;
+  lastWatchedEpisodeId?: string;
   episodes: Episode[];
   watermarks: WatermarkRegion[];
   watermarkRemovalEnabled: boolean;
@@ -90,9 +91,19 @@ export interface LibraryData {
   settings: AppSettings;
 }
 
+export interface UpdateInfo {
+  currentVersion: string;
+  latestVersion: string;
+  hasUpdate: boolean;
+  releaseUrl: string;
+  downloadUrl?: string;
+  assetName?: string;
+  releaseNotes?: string;
+}
+
 export interface TaskProgress {
   taskId: string;
-  type: 'watermark-detect' | 'intro-scan' | 'export';
+  type: 'watermark-detect' | 'intro-scan' | 'export' | 'update-download';
   status: 'running' | 'done' | 'error';
   progress: number; // 0..100
   message: string;

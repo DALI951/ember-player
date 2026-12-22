@@ -4,13 +4,29 @@ import { getFfmpegPath } from './binaries';
 import { probeMedia } from './probe';
 import { WatermarkRegion } from './types';
 
-const SAMPLE_WIDTH = 320;
+const SAMPLE_WIDTH = 360;
 
 interface RawFramesResult {
   width: number;
   height: number;
   frames: Uint8Array[];
 }
+
+interface CornerDef {
+  name: 'top-left' | 'top-right' | 'bottom-left' | 'bottom-right';
+  x0: number;
+  x1: number;
+  y0: number;
+  y1: number;
+}
+
+// Explicitly scan ONLY the 4 corners and stay clear of bottom-center subtitles (x: 0.28..0.72, y: 0.72..1.0)
+const CORNERS: CornerDef[] = [
+  { name: 'top-left', x0: 0.0, x1: 0.28, y0: 0.0, y1: 0.24 },
+  { name: 'top-right', x0: 0.72, x1: 1.0, y0: 0.0, y1: 0.24 },
+  { name: 'bottom-left', x0: 0.0, x1: 0.27, y0: 0.76, y1: 1.0 },
+  { name: 'bottom-right', x0: 0.73, x1: 1.0, y0: 0.76, y1: 1.0 },
+];
 
 function extractSampledGrayFrames(
   filePath: string,
@@ -21,13 +37,12 @@ function extractSampledGrayFrames(
 ): Promise<RawFramesResult> {
   return new Promise((resolve, reject) => {
     const targetW = SAMPLE_WIDTH;
-    const targetH = Math.max(2, Math.round((origHeight / origWidth) * targetW / 2) * 2);
+    const targetH = Math.max(2, Math.round(((origHeight / origWidth) * targetW) / 2) * 2);
     const frameBytes = targetW * targetH;
 
-    // Sample evenly between 6% and 92% of the video to skip intros/outros/black screens
     const safeDur = Math.max(duration, 10);
-    const startSec = Math.min(safeDur * 0.06, 45);
-    const spanSec = Math.max(safeDur * 0.84, 5);
+    const startSec = Math.min(safeDur * 0.07, 50);
+    const spanSec = Math.max(safeDur * 0.82, 5);
     const fps = Math.max(frameCount / spanSec, 0.02);
 
     const ffmpeg = getFfmpegPath();
@@ -69,62 +84,65 @@ function extractSampledGrayFrames(
   });
 }
 
+interface CornerCandidate {
+  corner: CornerDef['name'];
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  score: number;
+  confidence: number;
+}
+
 /**
- * Smart Computer Vision Watermark Detector:
- * Finds static persistent logos/text by analyzing temporal edge consistency
- * (Sobel gradient persistence) and low temporal luminance variance across
- * widely-spaced frames of the video.
+ * Analyzes a single corner across a batch of frames (either all frames or a temporal window
+ * to catch watermarks that move from one corner to another).
+ * Strictly rejects noise, subtitles, and clean videos (never forces a watermark).
  */
-export async function detectWatermarks(
-  filePath: string,
-  onProgress?: (pct: number, msg: string) => void
-): Promise<WatermarkRegion[]> {
-  onProgress?.(10, 'Inspecting video metadata...');
-  const info = await probeMedia(filePath);
-  onProgress?.(25, 'Sampling frames across episode...');
-
-  const { width, height, frames } = await extractSampledGrayFrames(
-    filePath,
-    info.duration,
-    info.width,
-    info.height,
-    24
-  );
-
-  if (frames.length < 5) {
-    onProgress?.(100, 'Video too short for automatic watermark detection');
-    return [];
-  }
-
-  onProgress?.(55, 'Analyzing static edge persistence...');
-
-  const totalPixels = width * height;
+function analyzeCornerWindow(
+  frames: Uint8Array[],
+  width: number,
+  height: number,
+  corner: CornerDef
+): CornerCandidate | null {
   const nFrames = frames.length;
+  if (nFrames < 6) return null;
 
-  // Compute Sobel gradient magnitude per pixel per frame
-  const edgePresenceCount = new Uint16Array(totalPixels);
-  const meanGx = new Float32Array(totalPixels);
-  const meanGy = new Float32Array(totalPixels);
-  const sumLum = new Float32Array(totalPixels);
-  const sumLumSq = new Float32Array(totalPixels);
+  const px0 = Math.max(2, Math.floor(corner.x0 * width));
+  const px1 = Math.min(width - 3, Math.ceil(corner.x1 * width));
+  const py0 = Math.max(2, Math.floor(corner.y0 * height));
+  const py1 = Math.min(height - 3, Math.ceil(corner.y1 * height));
+  const cw = px1 - px0 + 1;
+  const ch = py1 - py0 + 1;
+  if (cw < 8 || ch < 8) return null;
+
+  const size = cw * ch;
+  const edgePresence = new Uint16Array(size);
+  const meanGx = new Float32Array(size);
+  const meanGy = new Float32Array(size);
+  const sumLum = new Float32Array(size);
+  const sumLumSq = new Float32Array(size);
 
   for (let f = 0; f < nFrames; f++) {
     const frame = frames[f];
-    for (let y = 1; y < height - 1; y++) {
-      const rowOffset = y * width;
+    for (let y = py0; y <= py1; y++) {
+      const row = y * width;
       const prevRow = (y - 1) * width;
       const nextRow = (y + 1) * width;
-      for (let x = 1; x < width - 1; x++) {
-        const idx = rowOffset + x;
+      const localRow = (y - py0) * cw;
+
+      for (let x = px0; x <= px1; x++) {
+        const idx = row + x;
+        const lIdx = localRow + (x - px0);
         const val = frame[idx];
-        sumLum[idx] += val;
-        sumLumSq[idx] += val * val;
+        sumLum[lIdx] += val;
+        sumLumSq[lIdx] += val * val;
 
         const gx =
           -frame[prevRow + x - 1] +
           frame[prevRow + x + 1] -
-          2 * frame[rowOffset + x - 1] +
-          2 * frame[rowOffset + x + 1] -
+          2 * frame[row + x - 1] +
+          2 * frame[row + x + 1] -
           frame[nextRow + x - 1] +
           frame[nextRow + x + 1];
 
@@ -137,99 +155,89 @@ export async function detectWatermarks(
           frame[nextRow + x + 1];
 
         const mag = Math.hypot(gx, gy);
-        if (mag > 42) {
-          edgePresenceCount[idx]++;
-          meanGx[idx] += gx;
-          meanGy[idx] += gy;
+        if (mag > 48) {
+          edgePresence[lIdx]++;
+          meanGx[lIdx] += gx;
+          meanGy[lIdx] += gy;
         }
       }
     }
   }
 
-  onProgress?.(75, 'Clustering candidate watermark regions...');
+  // Strict persistence criteria: a real corner watermark has consistent edge direction & low variance
+  const minConsistent = Math.max(5, Math.ceil(nFrames * 0.68));
+  const mask = new Uint8Array(size);
+  let totalStrongEdgePixels = 0;
 
-  // Build binary mask of persistently static edge pixels
-  const mask = new Uint8Array(totalPixels);
-  const minConsistentFrames = Math.max(4, Math.floor(nFrames * 0.62));
+  for (let i = 0; i < size; i++) {
+    if (edgePresence[i] < minConsistent) continue;
+    const avgGrad = Math.hypot(meanGx[i] / nFrames, meanGy[i] / nFrames);
+    const mean = sumLum[i] / nFrames;
+    const stdDev = Math.sqrt(Math.max(0, sumLumSq[i] / nFrames - mean * mean));
 
-  for (let y = 2; y < height - 2; y++) {
-    for (let x = 2; x < width - 2; x++) {
-      const idx = y * width + x;
-      const count = edgePresenceCount[idx];
-      if (count < minConsistentFrames) continue;
-
-      // Check directional consistency of the gradient (a real watermark has the same edge direction!)
-      const avgGradMag = Math.hypot(meanGx[idx] / nFrames, meanGy[idx] / nFrames);
-      const mean = sumLum[idx] / nFrames;
-      const variance = Math.max(0, sumLumSq[idx] / nFrames - mean * mean);
-      const stdDev = Math.sqrt(variance);
-
-      if (avgGradMag > 28 && stdDev < 55) {
-        mask[idx] = 1;
-      }
+    if (avgGrad > 36 && stdDev < 48) {
+      mask[i] = 1;
+      totalStrongEdgePixels++;
     }
   }
 
-  // Dilate mask by 4px to merge letters/parts of a single watermark logo
-  const dilated = dilateMask(mask, width, height, 4);
+  // If very few persistent edge pixels exist in this corner, there is NO watermark here
+  if (totalStrongEdgePixels < 18) return null;
 
-  // Connected components labeling
-  const visited = new Uint8Array(totalPixels);
-  interface BoxCandidate {
+  const dilated = dilateMask(mask, cw, ch, 4);
+  const visited = new Uint8Array(size);
+  const queue = new Int32Array(size);
+
+  let bestComp: {
     minX: number;
     maxX: number;
     minY: number;
     maxY: number;
-    edgePixels: number;
+    rawCount: number;
     score: number;
-  }
+  } | null = null;
 
-  const candidates: BoxCandidate[] = [];
-  const queue = new Int32Array(totalPixels);
-
-  for (let y = 0; y < height; y++) {
-    for (let x = 0; x < width; x++) {
-      const startIdx = y * width + x;
-      if (!dilated[startIdx] || visited[startIdx]) continue;
+  for (let ly = 0; ly < ch; ly++) {
+    for (let lx = 0; lx < cw; lx++) {
+      const start = ly * cw + lx;
+      if (!dilated[start] || visited[start]) continue;
 
       let head = 0;
       let tail = 0;
-      queue[tail++] = startIdx;
-      visited[startIdx] = 1;
+      queue[tail++] = start;
+      visited[start] = 1;
 
-      let minX = x;
-      let maxX = x;
-      let minY = y;
-      let maxY = y;
-      let rawEdgeCount = 0;
+      let minX = lx;
+      let maxX = lx;
+      let minY = ly;
+      let maxY = ly;
+      let rawCount = 0;
 
       while (head < tail) {
         const cur = queue[head++];
-        const cx = cur % width;
-        const cy = (cur - cx) / width;
-
-        if (mask[cur]) rawEdgeCount++;
+        const cx = cur % cw;
+        const cy = (cur - cx) / cw;
+        if (mask[cur]) rawCount++;
         if (cx < minX) minX = cx;
         if (cx > maxX) maxX = cx;
         if (cy < minY) minY = cy;
         if (cy > maxY) maxY = cy;
 
-        // 4-connected neighbors
         if (cx > 0 && dilated[cur - 1] && !visited[cur - 1]) {
           visited[cur - 1] = 1;
           queue[tail++] = cur - 1;
         }
-        if (cx < width - 1 && dilated[cur + 1] && !visited[cur + 1]) {
+        if (cx < cw - 1 && dilated[cur + 1] && !visited[cur + 1]) {
           visited[cur + 1] = 1;
           queue[tail++] = cur + 1;
         }
-        if (cy > 0 && dilated[cur - width] && !visited[cur - width]) {
-          visited[cur - width] = 1;
-          queue[tail++] = cur - width;
+        if (cy > 0 && dilated[cur - cw] && !visited[cur - cw]) {
+          visited[cur - cw] = 1;
+          queue[tail++] = cur - cw;
         }
-        if (cy < height - 1 && dilated[cur + width] && !visited[cur + width]) {
-          visited[cur + width] = 1;
-          queue[tail++] = cur + width;
+        if (cy < ch - 1 && dilated[cur + cw] && !visited[cur + cw]) {
+          visited[cur + cw] = 1;
+          queue[tail++] = cur + cw;
         }
       }
 
@@ -238,60 +246,167 @@ export async function detectWatermarks(
       const normW = bw / width;
       const normH = bh / height;
 
-      // Filter out noise specks and full-width letterboxing lines
-      if (rawEdgeCount < 14) continue;
-      if (normW > 0.42 || normH > 0.28) continue;
-      if (normW < 0.025 && normH < 0.025) continue;
-      // Filter ultra-thin horizontal letterbox border lines
-      if (normW > 0.5 && normH < 0.04) continue;
+      // Reject tiny noise specks, ultra-thin letterbox lines, or oversized scene backgrounds
+      if (rawCount < 18) continue;
+      if (normW < 0.025 || normH < 0.02) continue;
+      if (normW > 0.26 || normH > 0.2) continue;
+      if (normW > 0.18 && normH < 0.022) continue; // letterbox edge line
 
-      const centerX = (minX + maxX) / 2 / width;
-      const centerY = (minY + maxY) / 2 / height;
+      const density = rawCount / Math.max(1, bw * bh);
+      if (density < 0.05) continue;
 
-      // Watermarks most commonly live near corners or top/bottom edges
-      const nearHorizEdge = centerX < 0.3 || centerX > 0.7;
-      const nearVertEdge = centerY < 0.28 || centerY > 0.72;
-      const positionBonus = (nearHorizEdge ? 1.25 : 1.0) * (nearVertEdge ? 1.3 : 0.9);
-      const density = rawEdgeCount / Math.max(1, bw * bh);
-      const score = rawEdgeCount * positionBonus * Math.min(1.5, 0.5 + density * 4);
-
-      candidates.push({ minX, maxX, minY, maxY, edgePixels: rawEdgeCount, score });
+      const score = rawCount * Math.min(1.6, 0.6 + density * 4);
+      if (!bestComp || score > bestComp.score) {
+        bestComp = { minX, maxX, minY, maxY, rawCount, score };
+      }
     }
   }
 
-  candidates.sort((a, b) => b.score - a.score);
+  if (!bestComp || bestComp.score < 32) return null;
 
-  // Return top 2 strongest watermark regions with clean padding
-  const top = candidates.slice(0, 2);
-  const padX = 0.012;
-  const padY = 0.015;
+  const padX = 0.01;
+  const padY = 0.012;
+  const x = Math.max(0.004, (px0 + bestComp.minX) / width - padX);
+  const y = Math.max(0.004, (py0 + bestComp.minY) / height - padY);
+  const right = Math.min(0.996, (px0 + bestComp.maxX) / width + padX);
+  const bottom = Math.min(0.996, (py0 + bestComp.maxY) / height + padY);
 
-  const regions: WatermarkRegion[] = top.map((c) => {
-    const x = Math.max(0.005, c.minX / width - padX);
-    const y = Math.max(0.005, c.minY / height - padY);
-    const right = Math.min(0.995, c.maxX / width + padX);
-    const bottom = Math.min(0.995, c.maxY / height + padY);
-    const conf = Math.min(0.99, Math.max(0.55, c.score / 220));
-    return {
-      id: crypto.randomUUID(),
-      x: Number(x.toFixed(4)),
-      y: Number(y.toFixed(4)),
-      width: Number(Math.max(0.03, right - x).toFixed(4)),
-      height: Number(Math.max(0.03, bottom - y).toFixed(4)),
-      enabled: true,
-      source: 'ai',
-      confidence: Number(conf.toFixed(2)),
-    };
-  });
+  // Double-check subtitle exclusion safety (never touch bottom-center subtitle band)
+  const centerX = (x + right) / 2;
+  const centerY = (y + bottom) / 2;
+  if (centerY > 0.72 && centerX > 0.28 && centerX < 0.72) {
+    return null;
+  }
+
+  const confidence = Math.min(0.99, Math.max(0.65, bestComp.score / 180));
+  return {
+    corner: corner.name,
+    x: Number(x.toFixed(4)),
+    y: Number(y.toFixed(4)),
+    width: Number(Math.max(0.03, right - x).toFixed(4)),
+    height: Number(Math.max(0.028, bottom - y).toFixed(4)),
+    score: bestComp.score,
+    confidence: Number(confidence.toFixed(2)),
+  };
+}
+
+/**
+ * Corner-Focused Multi-Episode Watermark Detector:
+ * - Scans ONLY the 4 corners (subtitles in bottom-center are never touched).
+ * - Samples across multiple episodes of the series when available (shared watermark verification).
+ * - Also checks temporal windows so watermarks that move between corners are detected.
+ * - Never forces a watermark when a video is clean (returns [] if none pass strict checks).
+ */
+export async function detectWatermarks(
+  filePaths: string[],
+  onProgress?: (pct: number, msg: string) => void
+): Promise<WatermarkRegion[]> {
+  const uniquePaths = Array.from(new Set(filePaths)).slice(0, 3);
+  if (uniquePaths.length === 0) return [];
+
+  onProgress?.(10, 'Inspecting episode metadata...');
+
+  const allFrames: Uint8Array[] = [];
+  const perEpisodeFrames: Uint8Array[][] = [];
+  let sampleW = SAMPLE_WIDTH;
+  let sampleH = 202;
+
+  const framesPerEp = uniquePaths.length === 1 ? 24 : 12;
+
+  for (let i = 0; i < uniquePaths.length; i++) {
+    const pct = 15 + Math.round(((i + 1) / uniquePaths.length) * 40);
+    onProgress?.(
+      pct,
+      uniquePaths.length > 1
+        ? `Sampling corners from episode ${i + 1} of ${uniquePaths.length}...`
+        : 'Sampling frames across episode corners...'
+    );
+    try {
+      const info = await probeMedia(uniquePaths[i]);
+      const res = await extractSampledGrayFrames(
+        uniquePaths[i],
+        info.duration,
+        info.width,
+        info.height,
+        framesPerEp
+      );
+      if (i === 0) {
+        sampleW = res.width;
+        sampleH = res.height;
+      }
+      if (res.width === sampleW && res.height === sampleH && res.frames.length >= 4) {
+        allFrames.push(...res.frames);
+        perEpisodeFrames.push(res.frames);
+      }
+    } catch (err) {
+      console.warn('Watermark frame sampling failed:', err);
+    }
+  }
+
+  if (allFrames.length < 6) {
+    onProgress?.(100, 'Not enough frames to detect watermarks');
+    return [];
+  }
+
+  onProgress?.(68, 'Analyzing all 4 corners (excluding subtitle zone)...');
+
+  const detectedByCorner = new Map<CornerDef['name'], CornerCandidate>();
+
+  for (const corner of CORNERS) {
+    // 1) Full cross-episode persistence check (catches standard static watermarks)
+    const globalHit = analyzeCornerWindow(allFrames, sampleW, sampleH, corner);
+    if (globalHit) {
+      detectedByCorner.set(corner.name, globalHit);
+      continue;
+    }
+
+    // 2) Moving-watermark check: check temporal halves / per-episode windows
+    // If a watermark jumps between corners across the episode or between episodes,
+    // it will be strongly static in at least one sustained window.
+    const windows: Uint8Array[][] = [];
+    if (perEpisodeFrames.length >= 2) {
+      windows.push(...perEpisodeFrames);
+    } else if (allFrames.length >= 16) {
+      const mid = Math.floor(allFrames.length / 2);
+      windows.push(allFrames.slice(0, mid), allFrames.slice(mid));
+    }
+
+    let bestWindowHit: CornerCandidate | null = null;
+    for (const winFrames of windows) {
+      const hit = analyzeCornerWindow(winFrames, sampleW, sampleH, corner);
+      // Higher confidence bar for moving/partial-window watermarks to avoid false positives
+      if (hit && hit.score >= 55 && (!bestWindowHit || hit.score > bestWindowHit.score)) {
+        bestWindowHit = hit;
+      }
+    }
+
+    if (bestWindowHit) {
+      detectedByCorner.set(corner.name, bestWindowHit);
+    }
+  }
+
+  const sorted = Array.from(detectedByCorner.values()).sort((a, b) => b.score - a.score);
+
+  // Return up to 2 strongest corner watermarks (or [] if clean!)
+  const finalRegions: WatermarkRegion[] = sorted.slice(0, 2).map((c) => ({
+    id: crypto.randomUUID(),
+    x: c.x,
+    y: c.y,
+    width: c.width,
+    height: c.height,
+    enabled: true,
+    source: 'ai',
+    confidence: c.confidence,
+  }));
 
   onProgress?.(
     100,
-    regions.length > 0
-      ? `Detected ${regions.length} watermark region${regions.length > 1 ? 's' : ''}`
-      : 'No static watermark detected — you can draw one manually'
+    finalRegions.length > 0
+      ? `Detected ${finalRegions.length} corner watermark${finalRegions.length > 1 ? 's' : ''}`
+      : 'No corner watermark detected — video looks clean!'
   );
 
-  return regions;
+  return finalRegions;
 }
 
 function dilateMask(
@@ -326,7 +441,8 @@ function dilateMask(
 }
 
 /**
- * Exports a permanent watermark-free copy of a video using FFmpeg's delogo filter.
+ * Exports a permanent watermark-free copy of a video using FFmpeg's delogo filter
+ * plus subtle localized micro-texture restoration so it doesn't look blurry.
  */
 export async function exportCleanVideo(
   inputPath: string,
@@ -340,7 +456,6 @@ export async function exportCleanVideo(
 
   const filters: string[] = [];
   for (const r of activeRegions) {
-    // Clamp strictly inside [2, width-2] so FFmpeg delogo never rejects out-of-bounds boxes
     const x = Math.max(2, Math.min(info.width - 10, Math.round(r.x * info.width)));
     const y = Math.max(2, Math.min(info.height - 10, Math.round(r.y * info.height)));
     const w = Math.max(6, Math.min(info.width - x - 2, Math.round(r.width * info.width)));
@@ -351,7 +466,8 @@ export async function exportCleanVideo(
   const args: string[] = ['-y', '-hide_banner', '-i', inputPath];
 
   if (filters.length > 0) {
-    args.push('-vf', filters.join(','));
+    // Apply delogo + gentle unsharp pass to preserve crisp edges around the cleaned area
+    args.push('-vf', `${filters.join(',')},unsharp=3:3:0.35:3:3:0.0`);
   }
 
   args.push(
@@ -360,7 +476,7 @@ export async function exportCleanVideo(
     '-preset',
     'medium',
     '-crf',
-    '19',
+    '18',
     '-c:a',
     'copy',
     '-c:s',

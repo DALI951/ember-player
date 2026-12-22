@@ -6,11 +6,13 @@ import {
   MediaInfo,
   Series,
   TaskProgress,
+  UpdateInfo,
   WatermarkMode,
   WatermarkRegion,
 } from './types';
 
 export interface EmberAPI {
+  getAppVersion: () => Promise<string>;
   getServerPort: () => Promise<number>;
   getLibrary: () => Promise<LibraryData>;
   pickVideoFiles: () => Promise<{ filePaths: string[]; suggestedName: string }>;
@@ -33,9 +35,9 @@ export interface EmberAPI {
     episodeId: string,
     position: number,
     duration?: number
-  ) => Promise<void>;
+  ) => Promise<Series | null>;
   probeFile: (filePath: string) => Promise<MediaInfo>;
-  detectWatermarks: (filePath: string) => Promise<WatermarkRegion[]>;
+  detectWatermarks: (filePaths: string[]) => Promise<WatermarkRegion[]>;
   updateWatermarks: (
     seriesId: string,
     watermarks: WatermarkRegion[],
@@ -54,7 +56,10 @@ export interface EmberAPI {
     intro?: IntroSegment
   ) => Promise<Series | null>;
   updateSettings: (partial: Partial<AppSettings>) => Promise<AppSettings>;
+  checkForUpdates: () => Promise<UpdateInfo>;
+  downloadAndInstallUpdate: (downloadUrl: string, assetName?: string) => Promise<void>;
   onTaskProgress: (cb: (progress: TaskProgress) => void) => () => void;
+  onFullscreenChange: (cb: (isFullscreen: boolean) => void) => () => void;
   windowMinimize: () => void;
   windowMaximize: () => void;
   windowClose: () => void;
@@ -62,6 +67,7 @@ export interface EmberAPI {
 }
 
 const api: EmberAPI = {
+  getAppVersion: () => ipcRenderer.invoke('app:get-version'),
   getServerPort: () => ipcRenderer.invoke('media:get-port'),
   getLibrary: () => ipcRenderer.invoke('library:get'),
   pickVideoFiles: () => ipcRenderer.invoke('dialog:pick-videos'),
@@ -82,7 +88,7 @@ const api: EmberAPI = {
       duration,
     }),
   probeFile: (filePath) => ipcRenderer.invoke('media:probe', filePath),
-  detectWatermarks: (filePath) => ipcRenderer.invoke('watermark:detect', filePath),
+  detectWatermarks: (filePaths) => ipcRenderer.invoke('watermark:detect', filePaths),
   updateWatermarks: (seriesId, watermarks, enabled, mode) =>
     ipcRenderer.invoke('watermark:update', { seriesId, watermarks, enabled, mode }),
   exportCleanVideo: (payload) => ipcRenderer.invoke('watermark:export', payload),
@@ -90,10 +96,18 @@ const api: EmberAPI = {
   updateEpisodeIntro: (seriesId, episodeId, intro) =>
     ipcRenderer.invoke('intro:update-episode', { seriesId, episodeId, intro }),
   updateSettings: (partial) => ipcRenderer.invoke('settings:update', partial),
+  checkForUpdates: () => ipcRenderer.invoke('updater:check'),
+  downloadAndInstallUpdate: (downloadUrl, assetName) =>
+    ipcRenderer.invoke('updater:download-install', { downloadUrl, assetName }),
   onTaskProgress: (cb) => {
     const listener = (_: unknown, payload: TaskProgress) => cb(payload);
     ipcRenderer.on('task:progress', listener);
     return () => ipcRenderer.removeListener('task:progress', listener);
+  },
+  onFullscreenChange: (cb) => {
+    const listener = (_: unknown, isFs: boolean) => cb(isFs);
+    ipcRenderer.on('window:fullscreen-changed', listener);
+    return () => ipcRenderer.removeListener('window:fullscreen-changed', listener);
   },
   windowMinimize: () => ipcRenderer.send('window:minimize'),
   windowMaximize: () => ipcRenderer.send('window:maximize'),

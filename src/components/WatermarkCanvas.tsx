@@ -21,8 +21,10 @@ const VERT_SRC = `
   }
 `;
 
-// Real-time 60fps watermark removal fragment shader supporting up to 6 boxes
-// Mode 0 = Smart Inpaint (FFmpeg delogo bilinear boundary interpolation + smooth feathering)
+// Real-time 60fps Crisp Watermark Removal Shader
+// Mode 0 = Smart Inpaint (Directional Edge-Preserving Inpainting + Exemplar High-Frequency Texture Transfer)
+//          Eliminates the "blurry smudge" look by continuing strong horizontal/vertical lines across the box
+//          and restoring authentic local grain/texture from the cleanest adjacent background patch!
 // Mode 1 = Soft Blur (multi-ring Gaussian blur)
 // Mode 2 = Edge Patch (seamless nearby background clone)
 const FRAG_SRC = `
@@ -31,44 +33,92 @@ const FRAG_SRC = `
   uniform vec2 u_res;
   uniform int u_count;
   uniform int u_mode;
-  uniform vec4 u_boxes[6]; // (x, y, w, h) in normalized 0..1 coordinates
+  uniform vec4 u_boxes[6];
   varying vec2 v_uv;
 
   vec4 sampleClamped(vec2 uv) {
     return texture2D(u_tex, clamp(uv, vec2(0.002), vec2(0.998)));
   }
 
-  vec4 inpaintBox(vec2 uv, vec4 box) {
+  float luma(vec4 c) {
+    return dot(c.rgb, vec3(0.299, 0.587, 0.114));
+  }
+
+  // Samples local high-frequency texture detail (pixel - local 5-tap mean) from clean nearby background
+  vec3 sampleHighFreqDetail(vec2 refUv, vec2 px) {
+    vec3 center = sampleClamped(refUv).rgb;
+    vec3 mean = (
+      sampleClamped(refUv + vec2(px.x * 2.0, 0.0)).rgb +
+      sampleClamped(refUv - vec2(px.x * 2.0, 0.0)).rgb +
+      sampleClamped(refUv + vec2(0.0, px.y * 2.0)).rgb +
+      sampleClamped(refUv - vec2(0.0, px.y * 2.0)).rgb +
+      center
+    ) * 0.2;
+    return center - mean;
+  }
+
+  vec4 smartCrispInpaint(vec2 uv, vec4 box) {
     float x0 = box.x;
     float y0 = box.y;
     float x1 = box.x + box.z;
     float y1 = box.y + box.w;
     vec2 px = 1.0 / max(u_res, vec2(1.0));
-    float padX = px.x * 2.5;
-    float padY = px.y * 2.5;
+    float padX = px.x * 2.0;
+    float padY = px.y * 2.0;
 
     float tx = clamp((uv.x - x0) / max(box.z, 0.0001), 0.0, 1.0);
     float ty = clamp((uv.y - y0) / max(box.w, 0.0001), 0.0, 1.0);
 
-    // Sample the 4 clean border pixels directly outside the watermark box
-    vec4 leftC  = (sampleClamped(vec2(x0 - padX, uv.y)) + sampleClamped(vec2(x0 - padX * 2.0, uv.y))) * 0.5;
-    vec4 rightC = (sampleClamped(vec2(x1 + padX, uv.y)) + sampleClamped(vec2(x1 + padX * 2.0, uv.y))) * 0.5;
-    vec4 topC   = (sampleClamped(vec2(uv.x, y0 - padY)) + sampleClamped(vec2(uv.x, y0 - padY * 2.0))) * 0.5;
-    vec4 botC   = (sampleClamped(vec2(uv.x, y1 + padY)) + sampleClamped(vec2(uv.x, y1 + padY * 2.0))) * 0.5;
+    // Clean border samples just outside the box
+    vec4 leftC  = sampleClamped(vec2(x0 - padX, uv.y));
+    vec4 rightC = sampleClamped(vec2(x1 + padX, uv.y));
+    vec4 topC   = sampleClamped(vec2(uv.x, y0 - padY));
+    vec4 botC   = sampleClamped(vec2(uv.x, y1 + padY));
 
-    // Inverse-distance weighting (matches FFmpeg delogo interpolation)
-    float wL = 1.0 / max(tx, 0.02);
-    float wR = 1.0 / max(1.0 - tx, 0.02);
-    float wT = 1.0 / max(ty, 0.02);
-    float wB = 1.0 / max(1.0 - ty, 0.02);
+    // Measure color continuity across horizontal vs vertical spans
+    // If left & right match closely, a horizontal background band passes through -> favor horizontal fill!
+    float horizDiff = length(leftC.rgb - rightC.rgb);
+    float vertDiff  = length(topC.rgb - botC.rgb);
 
-    vec4 col = (leftC * wL + rightC * wR + topC * wT + botC * wB) / (wL + wR + wT + wB);
+    // Directional edge-preserving fills
+    vec4 horizFill = mix(leftC, rightC, smoothstep(0.0, 1.0, tx));
+    vec4 vertFill  = mix(topC, botC, smoothstep(0.0, 1.0, ty));
 
-    // Soft feathered blend at the outer 12% rim of the box
+    // Weight by both inverse-distance to nearest edge AND structural color continuity
+    float wH = (1.0 / (horizDiff + 0.04)) * (1.0 / (min(tx, 1.0 - tx) + 0.12));
+    float wV = (1.0 / (vertDiff  + 0.04)) * (1.0 / (min(ty, 1.0 - ty) + 0.12));
+
+    // For corner-anchored boxes (e.g. near screen edges), down-weight any border that hits the screen rim
+    if (x0 < 0.015) wH *= 0.65;
+    if (x1 > 0.985) wH *= 0.65;
+    if (y0 < 0.015) wV *= 0.65;
+    if (y1 > 0.985) wV *= 0.65;
+
+    vec3 baseCol = (horizFill.rgb * wH + vertFill.rgb * wV) / max(wH + wV, 0.0001);
+
+    // Exemplar texture synthesis: steal crisp high-frequency grain/detail from the cleanest neighboring patch
+    // Shift inward toward the center of the screen (away from corner edge) to guarantee clean background
+    float shiftDirY = (y0 < 0.5) ? 1.0 : -1.0;
+    float shiftDirX = (x0 < 0.5) ? 1.0 : -1.0;
+    vec2 patchUvY = vec2(uv.x, uv.y + shiftDirY * (box.w + padY * 2.0));
+    vec2 patchUvX = vec2(uv.x + shiftDirX * (box.z + padX * 2.0), uv.y);
+
+    vec3 detailY = sampleHighFreqDetail(patchUvY, px);
+    vec3 detailX = sampleHighFreqDetail(patchUvX, px);
+
+    // Pick whichever reference patch is closer in color to the structural fill
+    float dY = length(sampleClamped(patchUvY).rgb - baseCol);
+    float dX = length(sampleClamped(patchUvX).rgb - baseCol);
+    vec3 chosenDetail = (dY <= dX) ? detailY : detailX;
+
+    // Combine structural continuation with crisp high-frequency texture detail
+    vec3 finalRgb = clamp(baseCol + chosenDetail * 0.85, 0.0, 1.0);
+
+    // Smooth feathering along the exact outer 10% rim so no rectangular seam is visible
     float edgeDist = min(min(tx, 1.0 - tx), min(ty, 1.0 - ty));
-    float alpha = smoothstep(0.0, 0.12, edgeDist);
+    float alpha = smoothstep(0.0, 0.10, edgeDist);
     vec4 orig = sampleClamped(uv);
-    return mix(orig, col, alpha);
+    return vec4(mix(orig.rgb, finalRgb, alpha), 1.0);
   }
 
   vec4 blurBox(vec2 uv, vec4 box) {
@@ -92,7 +142,6 @@ const FRAG_SRC = `
   }
 
   vec4 patchBox(vec2 uv, vec4 box) {
-    // Clone texture from just below or above the box
     float shiftY = (box.y < 0.5) ? (box.w + 0.015) : -(box.w + 0.015);
     vec4 patched = sampleClamped(vec2(uv.x, uv.y + shiftY));
     float tx = clamp((uv.x - box.x) / max(box.z, 0.0001), 0.0, 1.0);
@@ -109,7 +158,7 @@ const FRAG_SRC = `
       vec4 b = u_boxes[i];
       if (v_uv.x >= b.x && v_uv.x <= b.x + b.z && v_uv.y >= b.y && v_uv.y <= b.y + b.w) {
         if (u_mode == 0) {
-          color = inpaintBox(v_uv, b);
+          color = smartCrispInpaint(v_uv, b);
         } else if (u_mode == 1) {
           color = blurBox(v_uv, b);
         } else {
@@ -132,7 +181,6 @@ export const WatermarkCanvas: React.FC<WatermarkCanvasProps> = ({
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const overlayRef = useRef<HTMLDivElement | null>(null);
 
-  // Keep latest props in refs so the RAF render loop never stalls
   const regionsRef = useRef(regions);
   const enabledRef = useRef(enabled);
   const modeRef = useRef(mode);
@@ -140,7 +188,6 @@ export const WatermarkCanvas: React.FC<WatermarkCanvasProps> = ({
   enabledRef.current = enabled;
   modeRef.current = mode;
 
-  // Compute exact rendered video rectangle inside the container (object-contain letterboxing)
   const [videoRect, setVideoRect] = useState({ left: 0, top: 0, width: 0, height: 0 });
 
   useEffect(() => {
@@ -191,7 +238,6 @@ export const WatermarkCanvas: React.FC<WatermarkCanvasProps> = ({
     };
   }, [videoRef]);
 
-  // WebGL 60fps real-time watermark remover
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
@@ -292,7 +338,6 @@ export const WatermarkCanvas: React.FC<WatermarkCanvasProps> = ({
     return () => cancelAnimationFrame(rafId);
   }, [videoRef]);
 
-  // Interactive drawing / moving / resizing watermark boxes
   const [draftBox, setDraftBox] = useState<{
     x: number;
     y: number;
@@ -429,7 +474,6 @@ export const WatermarkCanvas: React.FC<WatermarkCanvasProps> = ({
         editMode ? 'cursor-crosshair z-20' : 'pointer-events-none z-10'
       }`}
     >
-      {/* Live WebGL processed video layer */}
       <canvas
         ref={canvasRef}
         className={`w-full h-full pointer-events-none transition-opacity duration-100 ${
@@ -437,11 +481,10 @@ export const WatermarkCanvas: React.FC<WatermarkCanvasProps> = ({
         }`}
       />
 
-      {/* Interactive Edit Boxes */}
       {editMode && (
         <>
           <div className="absolute top-3 left-1/2 -translate-x-1/2 px-3.5 py-1.5 rounded-full bg-black/80 border border-ember-500/60 text-xs text-ember-200 pointer-events-none shadow-lg">
-            Drag anywhere on the video to draw a watermark box, or drag/resize existing boxes
+            Drag to draw a watermark box, or move/resize existing boxes
           </div>
 
           {regions.map((r, idx) => (
@@ -461,7 +504,6 @@ export const WatermarkCanvas: React.FC<WatermarkCanvasProps> = ({
                   : 'border-zinc-500 border-dashed bg-zinc-500/10'
               }`}
             >
-              {/* Box toolbar */}
               <div
                 data-wm-handle="toolbar"
                 className="absolute -top-7 left-0 flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-black/85 border border-white/15 text-[10px] text-white whitespace-nowrap"
@@ -499,7 +541,6 @@ export const WatermarkCanvas: React.FC<WatermarkCanvasProps> = ({
                 </button>
               </div>
 
-              {/* Bottom-right resize handle */}
               <div
                 data-wm-handle="resize"
                 onPointerDown={(e) => handleStartMove(e, r, 'resize')}

@@ -6,6 +6,8 @@ import { MediaServer } from './mediaServer';
 import { buildEpisodeFromFile, probeMedia } from './probe';
 import { detectWatermarks, exportCleanVideo } from './watermarkDetector';
 import { scanSeriesIntros } from './introScanner';
+import { guessSeriesTitle } from './titleGuesser';
+import { checkForUpdates, downloadAndInstallUpdate } from './updater';
 import { TaskProgress, WatermarkMode, WatermarkRegion } from './types';
 
 let mainWindow: BrowserWindow | null = null;
@@ -36,6 +38,13 @@ async function createWindow(): Promise<void> {
       nodeIntegration: false,
       webSecurity: false,
     },
+  });
+
+  mainWindow.on('enter-full-screen', () => {
+    mainWindow?.webContents.send('window:fullscreen-changed', true);
+  });
+  mainWindow.on('leave-full-screen', () => {
+    mainWindow?.webContents.send('window:fullscreen-changed', false);
   });
 
   if (isDev && process.env.VITE_DEV_SERVER_URL) {
@@ -76,6 +85,7 @@ app.on('window-all-closed', () => {
 });
 
 function registerIpcHandlers(): void {
+  ipcMain.handle('app:get-version', () => app.getVersion());
   ipcMain.handle('media:get-port', () => mediaServer.getPort());
   ipcMain.handle('library:get', () => store.getAll());
 
@@ -94,10 +104,9 @@ function registerIpcHandlers(): void {
     if (res.canceled || res.filePaths.length === 0) {
       return { filePaths: [], suggestedName: '' };
     }
-    const parentFolder = path.basename(path.dirname(res.filePaths[0]));
     return {
       filePaths: res.filePaths,
-      suggestedName: parentFolder || 'New Series',
+      suggestedName: guessSeriesTitle(res.filePaths),
     };
   });
 
@@ -169,22 +178,22 @@ function registerIpcHandlers(): void {
         position: number;
         duration?: number;
       }
-    ) => {
+    ) =>
       store.updateEpisodeProgress(
         payload.seriesId,
         payload.episodeId,
         payload.position,
         payload.duration
-      );
-    }
+      ) || null
   );
 
   ipcMain.handle('media:probe', (_, filePath: string) => probeMedia(filePath));
 
-  ipcMain.handle('watermark:detect', async (_, filePath: string) => {
+  ipcMain.handle('watermark:detect', async (_, filePaths: string[] | string) => {
+    const paths = Array.isArray(filePaths) ? filePaths : [filePaths];
     const taskId = crypto.randomUUID();
     try {
-      const regions = await detectWatermarks(filePath, (progress, message) => {
+      const regions = await detectWatermarks(paths, (progress, message) => {
         sendProgress({
           taskId,
           type: 'watermark-detect',
@@ -317,6 +326,39 @@ function registerIpcHandlers(): void {
   );
 
   ipcMain.handle('settings:update', (_, partial) => store.updateSettings(partial));
+
+  ipcMain.handle('updater:check', () => checkForUpdates());
+
+  ipcMain.handle(
+    'updater:download-install',
+    async (_, payload: { downloadUrl: string; assetName?: string }) => {
+      const taskId = crypto.randomUUID();
+      try {
+        await downloadAndInstallUpdate(
+          payload.downloadUrl,
+          payload.assetName,
+          (progress, message) => {
+            sendProgress({
+              taskId,
+              type: 'update-download',
+              status: progress >= 100 ? 'done' : 'running',
+              progress,
+              message,
+            });
+          }
+        );
+      } catch (err: any) {
+        sendProgress({
+          taskId,
+          type: 'update-download',
+          status: 'error',
+          progress: 100,
+          message: err?.message || 'Update download failed',
+        });
+        throw err;
+      }
+    }
+  );
 
   ipcMain.on('window:minimize', () => mainWindow?.minimize());
   ipcMain.on('window:maximize', () => {

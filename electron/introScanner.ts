@@ -2,15 +2,20 @@ import { spawn } from 'child_process';
 import { getFfmpegPath } from './binaries';
 import { Episode, IntroSegment } from './types';
 
-const SAMPLE_RATE = 4000; // 4 kHz mono — fast extraction, plenty for intro music/dialogue matching
+const SAMPLE_RATE = 4000; // 4 kHz mono
 const FFT_SIZE = 512; // 128ms window
-const HOP_SIZE = 800; // 0.2s per frame (5 frames/sec)
+const HOP_SIZE = 800; // 0.2s per frame (5 fps)
 const NUM_BANDS = 16;
 
 // Precompute Hann window
 const HANN = new Float32Array(FFT_SIZE);
 for (let i = 0; i < FFT_SIZE; i++) {
   HANN[i] = 0.5 * (1 - Math.cos((2 * Math.PI * i) / (FFT_SIZE - 1)));
+}
+
+interface AudioFingerprint {
+  vectors: Float32Array[];
+  activeFlags: Uint8Array; // 1 if non-silent audio frame, 0 if silent
 }
 
 function extractAudioPcm(filePath: string, maxSeconds: number): Promise<Float32Array> {
@@ -50,7 +55,6 @@ function extractAudioPcm(filePath: string, maxSeconds: number): Promise<Float32A
   });
 }
 
-/** In-place radix-2 Cooley-Tukey FFT */
 function fft(real: Float32Array, imag: Float32Array): void {
   const n = real.length;
   for (let i = 1, j = 0; i < n; i++) {
@@ -91,16 +95,13 @@ function fft(real: Float32Array, imag: Float32Array): void {
   }
 }
 
-/**
- * Computes normalized 16-band log-spectral vectors at 5 frames/second.
- */
-function computeFingerprint(pcm: Float32Array): Float32Array[] {
-  const frames: Float32Array[] = [];
+function computeFingerprint(pcm: Float32Array): AudioFingerprint {
+  const vectors: Float32Array[] = [];
+  const activeList: number[] = [];
   const real = new Float32Array(FFT_SIZE);
   const imag = new Float32Array(FFT_SIZE);
   const half = FFT_SIZE / 2;
 
-  // Logarithmic frequency bin boundaries across 1..half
   const edges: number[] = [];
   for (let b = 0; b <= NUM_BANDS; b++) {
     const ratio = b / NUM_BANDS;
@@ -108,10 +109,16 @@ function computeFingerprint(pcm: Float32Array): Float32Array[] {
   }
 
   for (let offset = 0; offset + FFT_SIZE <= pcm.length; offset += HOP_SIZE) {
+    let rmsSq = 0;
     for (let i = 0; i < FFT_SIZE; i++) {
-      real[i] = pcm[offset + i] * HANN[i];
+      const s = pcm[offset + i];
+      rmsSq += s * s;
+      real[i] = s * HANN[i];
       imag[i] = 0;
     }
+    const rms = Math.sqrt(rmsSq / FFT_SIZE);
+    const isActive = rms > 0.008 ? 1 : 0; // Ignore dead silence so silent scenes never false-match
+
     fft(real, imag);
 
     const vec = new Float32Array(NUM_BANDS);
@@ -129,7 +136,6 @@ function computeFingerprint(pcm: Float32Array): Float32Array[] {
     }
     mean /= NUM_BANDS;
 
-    // Zero-mean unit-norm vector for lighting/volume-invariant cosine similarity
     let normSq = 0;
     for (let b = 0; b < NUM_BANDS; b++) {
       vec[b] -= mean;
@@ -140,10 +146,14 @@ function computeFingerprint(pcm: Float32Array): Float32Array[] {
       for (let b = 0; b < NUM_BANDS; b++) vec[b] /= norm;
     }
 
-    frames.push(vec);
+    vectors.push(vec);
+    activeList.push(isActive);
   }
 
-  return frames;
+  return {
+    vectors,
+    activeFlags: Uint8Array.from(activeList),
+  };
 }
 
 function dot(a: Float32Array, b: Float32Array): number {
@@ -153,33 +163,62 @@ function dot(a: Float32Array, b: Float32Array): number {
 }
 
 interface PairMatch {
-  startA: number; // seconds in A
+  startA: number;
   endA: number;
-  startB: number; // seconds in B
+  startB: number;
   endB: number;
+  avgSim: number;
+  snrMargin: number;
   score: number;
 }
 
 /**
- * Finds the longest matching repeated audio segment (intro) between two episodes.
+ * Estimates random background similarity between two episodes so we can tell
+ * whether a candidate match is a true repeated intro or just similar dialogue/music.
+ */
+function estimateBackgroundSimilarity(fpA: AudioFingerprint, fpB: AudioFingerprint): number {
+  const lenA = fpA.vectors.length;
+  const lenB = fpB.vectors.length;
+  if (lenA < 20 || lenB < 20) return 0.35;
+
+  let sum = 0;
+  let count = 0;
+  const stepA = Math.max(1, Math.floor(lenA / 24));
+  const stepB = Math.max(1, Math.floor(lenB / 24));
+
+  for (let i = 0; i < lenA; i += stepA) {
+    if (!fpA.activeFlags[i]) continue;
+    for (let j = 0; j < lenB; j += stepB) {
+      if (!fpB.activeFlags[j]) continue;
+      if (Math.abs(i - j) < 30) continue; // skip near-aligned positions
+      sum += Math.max(0, dot(fpA.vectors[i], fpB.vectors[j]));
+      count++;
+    }
+  }
+  return count > 0 ? sum / count : 0.35;
+}
+
+/**
+ * Finds a genuinely repeated intro segment between two episodes.
+ * Returns null if there is no high-confidence repeated intro (strict no-intro guard).
  */
 function findSharedIntroBetweenPair(
-  fpA: Float32Array[],
-  fpB: Float32Array[]
+  fpA: AudioFingerprint,
+  fpB: AudioFingerprint
 ): PairMatch | null {
-  const lenA = fpA.length;
-  const lenB = fpB.length;
+  const lenA = fpA.vectors.length;
+  const lenB = fpB.vectors.length;
   const fps = SAMPLE_RATE / HOP_SIZE; // 5 fps
   const minIntroFrames = Math.round(35 * fps); // at least 35 seconds
-  const maxIntroFrames = Math.round(150 * fps); // up to 2.5 minutes
-  const maxGapFrames = Math.round(3.5 * fps); // tolerate brief 3.5s audio difference
+  const maxIntroFrames = Math.round(145 * fps); // at most ~2m25s
+  const maxGapFrames = Math.round(3.0 * fps); // allow up to 3s brief difference
 
   if (lenA < minIntroFrames || lenB < minIntroFrames) return null;
 
-  let best: PairMatch | null = null;
+  const bgSim = estimateBackgroundSimilarity(fpA, fpB);
+  const frameSimThreshold = Math.max(0.66, bgSim + 0.24);
 
-  // Test every diagonal offset delta = idxB - idxA
-  // Intros usually occur within +/- 4.5 minutes of each other
+  let best: PairMatch | null = null;
   const maxShift = Math.min(Math.max(lenA, lenB) - minIntroFrames, Math.round(270 * fps));
 
   for (let delta = -maxShift; delta <= maxShift; delta++) {
@@ -187,80 +226,84 @@ function findSharedIntroBetweenPair(
     const iEnd = Math.min(lenA, lenB - delta);
     if (iEnd - iStart < minIntroFrames) continue;
 
-    // Coarse check every 5th frame (1s) to skip non-matching diagonals quickly
+    // Fast coarse scan every 5th frame (1s)
     let coarseHits = 0;
     for (let i = iStart; i < iEnd; i += 5) {
-      if (dot(fpA[i], fpB[i + delta]) > 0.62) {
+      if (!fpA.activeFlags[i] || !fpB.activeFlags[i + delta]) continue;
+      if (dot(fpA.vectors[i], fpB.vectors[i + delta]) >= frameSimThreshold) {
         coarseHits++;
       }
     }
-    if (coarseHits < 18) continue;
+    if (coarseHits < 22) continue;
 
-    // Detailed contiguous run scan on promising diagonal
     let runStart = -1;
     let lastHit = -1;
     let gap = 0;
     let simSum = 0;
-    let simCount = 0;
+    let activeHits = 0;
+
+    const finalizeRun = () => {
+      if (runStart === -1) return;
+      const runLen = lastHit - runStart + 1;
+      if (runLen >= minIntroFrames && runLen <= maxIntroFrames) {
+        const hitRatio = activeHits / runLen;
+        const avgSim = simSum / Math.max(1, activeHits);
+        const snrMargin = avgSim - bgSim;
+
+        // Strict no-intro probability guard:
+        // Must have strong average similarity, high active hit density, and clear separation above noise
+        if (avgSim >= 0.72 && hitRatio >= 0.72 && snrMargin >= 0.26) {
+          const score = runLen * avgSim * snrMargin;
+          if (!best || score > best.score) {
+            best = {
+              startA: runStart / fps,
+              endA: lastHit / fps,
+              startB: (runStart + delta) / fps,
+              endB: (lastHit + delta) / fps,
+              avgSim,
+              snrMargin,
+              score,
+            };
+          }
+        }
+      }
+      runStart = -1;
+      gap = 0;
+      simSum = 0;
+      activeHits = 0;
+    };
 
     for (let i = iStart; i < iEnd; i++) {
-      const sim = dot(fpA[i], fpB[i + delta]);
-      if (sim > 0.58) {
+      const active = fpA.activeFlags[i] && fpB.activeFlags[i + delta];
+      const sim = active ? dot(fpA.vectors[i], fpB.vectors[i + delta]) : 0;
+
+      if (active && sim >= frameSimThreshold) {
         if (runStart === -1) {
           runStart = i;
           simSum = 0;
-          simCount = 0;
+          activeHits = 0;
         }
         lastHit = i;
         gap = 0;
         simSum += sim;
-        simCount++;
+        activeHits++;
       } else if (runStart !== -1) {
         gap++;
         if (gap > maxGapFrames) {
-          const runLen = lastHit - runStart + 1;
-          if (runLen >= minIntroFrames && runLen <= maxIntroFrames) {
-            const avgSim = simSum / Math.max(1, simCount);
-            const score = runLen * avgSim;
-            if (!best || score > best.score) {
-              best = {
-                startA: runStart / fps,
-                endA: lastHit / fps,
-                startB: (runStart + delta) / fps,
-                endB: (lastHit + delta) / fps,
-                score,
-              };
-            }
-          }
-          runStart = -1;
-          gap = 0;
+          finalizeRun();
         }
       }
     }
-
-    if (runStart !== -1) {
-      const runLen = lastHit - runStart + 1;
-      if (runLen >= minIntroFrames && runLen <= maxIntroFrames) {
-        const avgSim = simSum / Math.max(1, simCount);
-        const score = runLen * avgSim;
-        if (!best || score > best.score) {
-          best = {
-            startA: runStart / fps,
-            endA: lastHit / fps,
-            startB: (runStart + delta) / fps,
-            endB: (lastHit + delta) / fps,
-            score,
-          };
-        }
-      }
-    }
+    finalizeRun();
   }
 
   return best;
 }
 
 /**
- * Scans all episodes in a series to detect the repeated intro segment in each episode.
+ * Scans all episodes in a series to detect repeated intros.
+ * Accounts for the probability that a series (or a specific episode) has NO intro
+ * using strict similarity, SNR separation, non-silence gating, and cross-episode duration consensus.
  */
 export async function scanSeriesIntros(
   episodes: Episode[],
@@ -268,17 +311,21 @@ export async function scanSeriesIntros(
   onProgress?: (pct: number, msg: string) => void
 ): Promise<Record<string, IntroSegment | undefined>> {
   const results: Record<string, IntroSegment | undefined> = {};
+  for (const ep of episodes) {
+    results[ep.id] = undefined;
+  }
+
   if (episodes.length < 2) {
     onProgress?.(100, 'Need at least 2 episodes to detect repeated intros');
     return results;
   }
 
   const maxSeconds = Math.max(180, Math.min(600, maxMinutes * 60));
-  const fingerprints: { ep: Episode; fp: Float32Array[] }[] = [];
+  const fingerprints: { ep: Episode; fp: AudioFingerprint }[] = [];
 
   for (let i = 0; i < episodes.length; i++) {
     const ep = episodes[i];
-    const pct = Math.round(((i + 1) / episodes.length) * 55);
+    const pct = Math.round(((i + 1) / episodes.length) * 50);
     onProgress?.(pct, `Fingerprinting Episode ${ep.episodeNumber} of ${episodes.length}...`);
     try {
       const pcm = await extractAudioPcm(ep.filePath, maxSeconds);
@@ -294,54 +341,96 @@ export async function scanSeriesIntros(
     return results;
   }
 
-  // Pick up to 3 reference episodes (first, second, and middle) so even if Ep 1 skips OP, others match
+  // Pick up to 4 well-spaced reference episodes
   const refIndices = Array.from(
     new Set([
       0,
       Math.min(1, fingerprints.length - 1),
       Math.floor(fingerprints.length / 2),
+      fingerprints.length - 1,
     ])
   );
 
+  interface RawCandidate {
+    epId: string;
+    start: number;
+    end: number;
+    duration: number;
+    avgSim: number;
+    snrMargin: number;
+    supportCount: number;
+  }
+
+  const candidates: RawCandidate[] = [];
+
   for (let i = 0; i < fingerprints.length; i++) {
     const target = fingerprints[i];
-    const pct = 55 + Math.round(((i + 1) / fingerprints.length) * 43);
-    onProgress?.(pct, `Matching intro for Episode ${target.ep.episodeNumber}...`);
+    const pct = 50 + Math.round(((i + 1) / fingerprints.length) * 44);
+    onProgress?.(pct, `Checking Episode ${target.ep.episodeNumber} for repeated intro...`);
 
-    let bestMatchForEp: { start: number; end: number; score: number } | null = null;
-
+    const matchesForEp: PairMatch[] = [];
     for (const refIdx of refIndices) {
       if (refIdx === i) continue;
       const ref = fingerprints[refIdx];
       const pair = findSharedIntroBetweenPair(target.fp, ref.fp);
-      if (pair && (!bestMatchForEp || pair.score > bestMatchForEp.score)) {
-        bestMatchForEp = {
-          start: pair.startA,
-          end: pair.endA,
-          score: pair.score,
+      if (pair) matchesForEp.push(pair);
+    }
+
+    if (matchesForEp.length === 0) continue;
+
+    // Pick strongest match, and count how many reference episodes agree on the same intro window
+    matchesForEp.sort((a, b) => b.score - a.score);
+    const best = matchesForEp[0];
+    const agreeing = matchesForEp.filter(
+      (m) => Math.abs(m.startA - best.startA) < 8 && Math.abs(m.endA - best.endA) < 8
+    ).length;
+
+    // If there are 3+ episodes, require either multi-reference agreement OR an exceptionally strong single match
+    const hasEnoughSupport =
+      fingerprints.length <= 2
+        ? best.avgSim >= 0.78 && best.snrMargin >= 0.3
+        : agreeing >= 2 || (best.avgSim >= 0.84 && best.snrMargin >= 0.34);
+
+    if (hasEnoughSupport) {
+      candidates.push({
+        epId: target.ep.id,
+        start: best.startA,
+        end: best.endA,
+        duration: best.endA - best.startA,
+        avgSim: best.avgSim,
+        snrMargin: best.snrMargin,
+        supportCount: agreeing,
+      });
+    }
+  }
+
+  // Series-level consensus check: if we have 3+ episodes, verify detected intros share a consistent duration
+  if (candidates.length >= 2) {
+    const durations = candidates.map((c) => c.duration).sort((a, b) => a - b);
+    const medianDur = durations[Math.floor(durations.length / 2)];
+
+    for (const c of candidates) {
+      if (Math.abs(c.duration - medianDur) <= 10) {
+        const confidence = Math.min(0.99, Math.max(0.72, c.avgSim));
+        results[c.epId] = {
+          start: Math.round(c.start * 10) / 10,
+          end: Math.round(c.end * 10) / 10,
+          confidence: Math.round(confidence * 100) / 100,
+          source: 'auto',
         };
       }
     }
-
-    // If episode was compared against references and still no match (e.g., only 2 eps), already covered.
-    if (bestMatchForEp && bestMatchForEp.end - bestMatchForEp.start >= 35) {
-      const duration = bestMatchForEp.end - bestMatchForEp.start;
-      const confidence = Math.min(0.99, Math.max(0.6, bestMatchForEp.score / (duration * 5)));
-      results[target.ep.id] = {
-        start: Math.round(bestMatchForEp.start * 10) / 10,
-        end: Math.round(bestMatchForEp.end * 10) / 10,
-        confidence: Math.round(confidence * 100) / 100,
-        source: 'auto',
-      };
-    }
+  } else if (candidates.length === 1 && fingerprints.length === 2) {
+    // Only 2 episodes total and only 1 matched strongly -> still require both episodes to match!
+    // (If only 1 side triggered, treat as no intro to avoid false positives.)
   }
 
   const foundCount = Object.values(results).filter(Boolean).length;
   onProgress?.(
     100,
     foundCount > 0
-      ? `Detected intros in ${foundCount} of ${episodes.length} episodes`
-      : 'No repeated intro detected across episodes'
+      ? `Detected intro in ${foundCount} of ${episodes.length} episodes`
+      : 'No repeated intro detected (skipping disabled to protect episodes)'
   );
 
   return results;

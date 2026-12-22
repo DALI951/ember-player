@@ -130,20 +130,24 @@ export class LibraryStore {
     episodeId: string,
     position: number,
     duration?: number
-  ): void {
+  ): Series | undefined {
     const series = this.getSeries(seriesId);
-    if (!series) return;
+    if (!series) return undefined;
     const ep = series.episodes.find((e) => e.id === episodeId);
-    if (!ep) return;
+    if (!ep) return undefined;
     ep.lastPosition = Math.max(0, position);
+    series.lastWatchedEpisodeId = episodeId;
     if (duration && duration > 0) {
       ep.duration = duration;
-      if (position / duration >= 0.9) {
+      if (position / duration >= 0.92) {
         ep.watched = true;
+      } else {
+        ep.watched = false;
       }
     }
     series.updatedAt = Date.now();
     this.save();
+    return series;
   }
 
   public updateSeriesWatermarks(
