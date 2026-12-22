@@ -82,17 +82,27 @@ export interface EmberAPI {
     seriesId: string,
     episodeId: string,
     replaceOriginal?: boolean
-  ) => Promise<{ series: Series; detectedCount: number; skippedClean: boolean } | null>;
+  ) => Promise<{
+    series?: Series;
+    detectedCount?: number;
+    skippedClean?: boolean;
+    cancelled?: boolean;
+    busy?: boolean;
+  } | null>;
   cinemaCleanSeries: (
     seriesId: string,
     replaceOriginal?: boolean,
     forceReclean?: boolean
   ) => Promise<{
-    series: Series;
-    cleanedCount: number;
-    skippedCount: number;
-    failedCount: number;
+    series?: Series;
+    cleanedCount?: number;
+    skippedCount?: number;
+    failedCount?: number;
+    cancelled?: boolean;
+    busy?: boolean;
   } | null>;
+  cancelCinemaClean: () => Promise<boolean>;
+  getGpuInfo: () => Promise<{ label: string; encoder: string; isGpu: boolean }>;
   scanSeriesIntros: (seriesId: string) => Promise<Series | null>;
   updateEpisodeIntro: (
     seriesId: string,
@@ -162,6 +172,8 @@ const api: EmberAPI = {
       replaceOriginal,
       forceReclean,
     }),
+  cancelCinemaClean: () => ipcRenderer.invoke('watermark:cancel-clean'),
+  getGpuInfo: () => ipcRenderer.invoke('gpu:get-info'),
   scanSeriesIntros: (seriesId) => ipcRenderer.invoke('intro:scan-series', seriesId),
   updateEpisodeIntro: (seriesId, episodeId, intro) =>
     ipcRenderer.invoke('intro:update-episode', { seriesId, episodeId, intro }),

@@ -6,11 +6,15 @@ import { LibraryStore } from './store';
 import { MediaServer } from './mediaServer';
 import { buildEpisodeFromFile, probeMedia } from './probe';
 import {
+  CancelledError,
+  CancelToken,
   cinemaCleanEpisodeFile,
+  createCancelToken,
   detectEpisodeWatermarks,
   detectWatermarks,
   exportCleanVideo,
 } from './watermarkDetector';
+import { detectBestGpuProfile } from './gpuAccel';
 import { scanSeriesIntros } from './introScanner';
 import { guessSeriesTitle } from './titleGuesser';
 import { checkAllLibraryHealth, matchEpisodesToFolder, scanVideoFolder } from './folderScanner';
@@ -20,6 +24,8 @@ import { Episode, TaskProgress, WatermarkMode, WatermarkRegion } from './types';
 let mainWindow: BrowserWindow | null = null;
 let store: LibraryStore;
 let mediaServer: MediaServer;
+let activeCleanToken: CancelToken | null = null;
+let activeCleanTaskId: string | null = null;
 
 const isDev = !app.isPackaged;
 
@@ -85,6 +91,8 @@ app.whenReady().then(async () => {
 });
 
 app.on('window-all-closed', () => {
+  activeCleanToken?.cancel();
+  activeCleanToken = null;
   mediaServer?.stop();
   if (process.platform !== 'darwin') {
     app.quit();
@@ -495,17 +503,35 @@ function registerIpcHandlers(): void {
     }
   );
 
+  ipcMain.handle('watermark:cancel-clean', () => {
+    if (!activeCleanToken) return false;
+    activeCleanToken.cancel();
+    return true;
+  });
+
+  ipcMain.handle('gpu:get-info', async () => {
+    const profile = await detectBestGpuProfile();
+    return { label: profile.label, encoder: profile.encoder, isGpu: profile.isGpu };
+  });
+
   ipcMain.handle(
     'watermark:cinema-clean-episode',
     async (
       _,
       payload: { seriesId: string; episodeId: string; replaceOriginal?: boolean }
     ) => {
+      if (activeCleanToken) {
+        return { busy: true };
+      }
       const series = store.getSeries(payload.seriesId);
       const ep = series?.episodes.find((e) => e.id === payload.episodeId);
       if (!series || !ep || !fs.existsSync(ep.filePath)) return null;
 
       const taskId = crypto.randomUUID();
+      const token = createCancelToken();
+      activeCleanToken = token;
+      activeCleanTaskId = taskId;
+
       const replaceOriginal = payload.replaceOriginal !== false;
       const manualRegions = [
         ...series.watermarks.filter((w) => w.source === 'manual' && w.enabled),
@@ -517,6 +543,7 @@ function registerIpcHandlers(): void {
           inputPath: ep.filePath,
           manualRegions,
           replaceOriginal,
+          cancelToken: token,
           onProgress: (progress, message) => {
             sendProgress({
               taskId,
@@ -538,8 +565,24 @@ function registerIpcHandlers(): void {
           series: updated || series,
           detectedCount: res.detectedCount,
           skippedClean: res.skippedClean,
+          cancelled: false,
         };
       } catch (err: any) {
+        if (err instanceof CancelledError || token.cancelled) {
+          sendProgress({
+            taskId,
+            type: 'batch-clean',
+            status: 'done',
+            progress: 100,
+            message: 'Cinema Clean stopped by user',
+          });
+          return {
+            series: store.getSeries(series.id) || series,
+            detectedCount: 0,
+            skippedClean: false,
+            cancelled: true,
+          };
+        }
         sendProgress({
           taskId,
           type: 'batch-clean',
@@ -548,6 +591,11 @@ function registerIpcHandlers(): void {
           message: err?.message || 'Cinema clean failed',
         });
         throw err;
+      } finally {
+        if (activeCleanTaskId === taskId) {
+          activeCleanToken = null;
+          activeCleanTaskId = null;
+        }
       }
     }
   );
@@ -555,6 +603,9 @@ function registerIpcHandlers(): void {
   ipcMain.handle(
     'watermark:cinema-clean-series',
     async (_, payload: { seriesId: string; replaceOriginal?: boolean; forceReclean?: boolean }) => {
+      if (activeCleanToken) {
+        return { busy: true };
+      }
       const series = store.getSeries(payload.seriesId);
       if (!series) return null;
 
@@ -573,46 +624,74 @@ function registerIpcHandlers(): void {
           progress: 100,
           message: 'All available episodes are already cinema-clean!',
         });
-        return { series, cleanedCount: 0, skippedCount: series.episodes.length, failedCount: 0 };
+        return {
+          series,
+          cleanedCount: 0,
+          skippedCount: series.episodes.length,
+          failedCount: 0,
+          cancelled: false,
+        };
       }
+
+      const token = createCancelToken();
+      activeCleanToken = token;
+      activeCleanTaskId = taskId;
 
       let cleanedCount = 0;
       let skippedCount = 0;
       let failedCount = 0;
+      let wasCancelled = false;
 
-      for (let i = 0; i < targets.length; i++) {
-        const ep = targets[i];
-        const basePct = (i / targets.length) * 100;
-        const slicePct = 100 / targets.length;
+      try {
+        for (let i = 0; i < targets.length; i++) {
+          if (token.cancelled) {
+            wasCancelled = true;
+            break;
+          }
 
-        const manualRegions = [
-          ...series.watermarks.filter((w) => w.source === 'manual' && w.enabled),
-          ...(ep.watermarkOverride || []).filter((w) => w.source === 'manual' && w.enabled),
-        ];
+          const ep = targets[i];
+          const basePct = (i / targets.length) * 100;
+          const slicePct = 100 / targets.length;
 
-        try {
-          const res = await cinemaCleanEpisodeFile({
-            inputPath: ep.filePath,
-            manualRegions,
-            replaceOriginal,
-            onProgress: (epPct, msg) => {
-              const overall = Math.min(99, Math.round(basePct + (epPct / 100) * slicePct));
-              sendProgress({
-                taskId,
-                type: 'batch-clean',
-                status: 'running',
-                progress: overall,
-                message: `[${i + 1}/${targets.length}] ${ep.title}: ${msg}`,
-              });
-            },
-          });
+          const manualRegions = [
+            ...series.watermarks.filter((w) => w.source === 'manual' && w.enabled),
+            ...(ep.watermarkOverride || []).filter((w) => w.source === 'manual' && w.enabled),
+          ];
 
-          store.markEpisodeCleaned(series.id, ep.id, res.outputPath, ep.filePath);
-          if (res.skippedClean) skippedCount++;
-          else cleanedCount++;
-        } catch (err) {
-          console.error(`Failed to cinema clean ${ep.filePath}:`, err);
-          failedCount++;
+          try {
+            const res = await cinemaCleanEpisodeFile({
+              inputPath: ep.filePath,
+              manualRegions,
+              replaceOriginal,
+              cancelToken: token,
+              onProgress: (epPct, msg) => {
+                const overall = Math.min(99, Math.round(basePct + (epPct / 100) * slicePct));
+                sendProgress({
+                  taskId,
+                  type: 'batch-clean',
+                  status: 'running',
+                  progress: overall,
+                  message: `[${i + 1}/${targets.length}] ${ep.title}: ${msg}`,
+                });
+              },
+            });
+
+            store.markEpisodeCleaned(series.id, ep.id, res.outputPath, ep.filePath);
+            if (res.skippedClean) skippedCount++;
+            else cleanedCount++;
+          } catch (err) {
+            if (err instanceof CancelledError || token.cancelled) {
+              wasCancelled = true;
+              break;
+            }
+            console.error(`Failed to cinema clean ${ep.filePath}:`, err);
+            failedCount++;
+          }
+        }
+      } finally {
+        if (activeCleanTaskId === taskId) {
+          activeCleanToken = null;
+          activeCleanTaskId = null;
         }
       }
 
@@ -622,9 +701,11 @@ function registerIpcHandlers(): void {
         type: 'batch-clean',
         status: 'done',
         progress: 100,
-        message: `Cinema Clean finished: ${cleanedCount} cleaned, ${skippedCount} already clean${
-          failedCount > 0 ? `, ${failedCount} failed` : ''
-        }`,
+        message: wasCancelled
+          ? `Cinema Clean stopped (${cleanedCount} cleaned before stop)`
+          : `Cinema Clean finished: ${cleanedCount} cleaned, ${skippedCount} already clean${
+              failedCount > 0 ? `, ${failedCount} failed` : ''
+            }`,
       });
 
       return {
@@ -632,6 +713,7 @@ function registerIpcHandlers(): void {
         cleanedCount,
         skippedCount,
         failedCount,
+        cancelled: wasCancelled,
       };
     }
   );

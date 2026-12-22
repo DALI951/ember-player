@@ -1,13 +1,64 @@
-import { spawn } from 'child_process';
+import { ChildProcess, spawn } from 'child_process';
 import crypto from 'crypto';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import { getFfmpegPath } from './binaries';
+import { CPU_FALLBACK_PROFILE, detectBestGpuProfile, GpuProfile } from './gpuAccel';
 import { probeMedia } from './probe';
 import { WatermarkRegion } from './types';
 
 const SAMPLE_WIDTH = 420;
+
+export class CancelledError extends Error {
+  constructor(message = 'Operation cancelled by user') {
+    super(message);
+    this.name = 'CancelledError';
+  }
+}
+
+export interface CancelToken {
+  cancelled: boolean;
+  registerProcess: (proc: ChildProcess) => void;
+  unregisterProcess: (proc: ChildProcess) => void;
+  cancel: () => void;
+}
+
+export function createCancelToken(): CancelToken {
+  const procs = new Set<ChildProcess>();
+  const token: CancelToken = {
+    cancelled: false,
+    registerProcess(proc) {
+      if (token.cancelled) {
+        killProcTree(proc);
+        return;
+      }
+      procs.add(proc);
+    },
+    unregisterProcess(proc) {
+      procs.delete(proc);
+    },
+    cancel() {
+      token.cancelled = true;
+      for (const proc of procs) {
+        killProcTree(proc);
+      }
+      procs.clear();
+    },
+  };
+  return token;
+}
+
+function killProcTree(proc: ChildProcess): void {
+  try {
+    if (process.platform === 'win32' && proc.pid) {
+      spawn('taskkill', ['/pid', String(proc.pid), '/T', '/F'], { windowsHide: true });
+    }
+    proc.kill('SIGKILL');
+  } catch {
+    // ignore
+  }
+}
 
 interface TimestampedFrame {
   time: number;
@@ -46,28 +97,33 @@ export interface DetectedRegionWithMask extends WatermarkRegion {
   sampleMask?: Uint8Array;
 }
 
-function extractTimestampedGrayFrames(
+function runFrameExtraction(
   filePath: string,
-  duration: number,
-  origWidth: number,
-  origHeight: number,
-  frameCount: number
+  startSec: number,
+  spanSec: number,
+  fps: number,
+  targetW: number,
+  targetH: number,
+  frameCount: number,
+  hwaccel: string | null,
+  skipNonKey: boolean,
+  cancelToken?: CancelToken
 ): Promise<SampledFramesResult> {
   return new Promise((resolve, reject) => {
-    const targetW = SAMPLE_WIDTH;
-    const targetH = Math.max(2, Math.round(((origHeight / Math.max(1, origWidth)) * targetW) / 2) * 2);
+    if (cancelToken?.cancelled) return reject(new CancelledError());
+
     const frameBytes = targetW * targetH;
-
-    const safeDur = Math.max(duration, 10);
-    const startSec = Math.min(safeDur * 0.03, 15);
-    const spanSec = Math.max(safeDur - startSec - Math.min(safeDur * 0.03, 15), 5);
-    const fps = Math.max(frameCount / spanSec, 0.015);
-
     const ffmpeg = getFfmpegPath();
-    const args = [
-      '-hide_banner',
-      '-loglevel',
-      'error',
+    const args: string[] = ['-hide_banner', '-loglevel', 'error'];
+
+    if (hwaccel) {
+      args.push('-hwaccel', hwaccel);
+    }
+    if (skipNonKey) {
+      args.push('-skip_frame', 'nokey');
+    }
+
+    args.push(
       '-ss',
       startSec.toFixed(2),
       '-t',
@@ -82,17 +138,28 @@ function extractTimestampedGrayFrames(
       'rawvideo',
       '-pix_fmt',
       'gray',
-      'pipe:1',
-    ];
+      'pipe:1'
+    );
 
     const proc = spawn(ffmpeg, args, { windowsHide: true });
+    cancelToken?.registerProcess(proc);
     const chunks: Buffer[] = [];
 
     proc.stdout.on('data', (c: Buffer) => chunks.push(c));
-    proc.on('error', reject);
-    proc.on('close', () => {
+    proc.on('error', (err) => {
+      cancelToken?.unregisterProcess(proc);
+      if (cancelToken?.cancelled) reject(new CancelledError());
+      else reject(err);
+    });
+    proc.on('close', (code) => {
+      cancelToken?.unregisterProcess(proc);
+      if (cancelToken?.cancelled) return reject(new CancelledError());
+
       const all = Buffer.concat(chunks);
       const count = Math.floor(all.length / frameBytes);
+      if (code !== 0 && count === 0) {
+        return reject(new Error(`Frame extraction exited with code ${code}`));
+      }
       const frames: TimestampedFrame[] = [];
       for (let i = 0; i < count; i++) {
         const time = startSec + i / fps;
@@ -106,6 +173,102 @@ function extractTimestampedGrayFrames(
   });
 }
 
+async function extractTimestampedGrayFrames(
+  filePath: string,
+  duration: number,
+  origWidth: number,
+  origHeight: number,
+  frameCount: number,
+  gpuProfile: GpuProfile,
+  cancelToken?: CancelToken
+): Promise<SampledFramesResult> {
+  const targetW = SAMPLE_WIDTH;
+  const targetH = Math.max(2, Math.round(((origHeight / Math.max(1, origWidth)) * targetW) / 2) * 2);
+
+  const safeDur = Math.max(duration, 10);
+  const startSec = Math.min(safeDur * 0.03, 15);
+  const spanSec = Math.max(safeDur - startSec - Math.min(safeDur * 0.03, 15), 5);
+  const fps = Math.max(frameCount / spanSec, 0.015);
+
+  // 1) Fastest path: GPU hardware decode + keyframe-only skipping (10x-20x faster!)
+  if (gpuProfile.hwaccel) {
+    try {
+      const fastGpu = await runFrameExtraction(
+        filePath,
+        startSec,
+        spanSec,
+        fps,
+        targetW,
+        targetH,
+        frameCount,
+        gpuProfile.hwaccel,
+        true,
+        cancelToken
+      );
+      if (fastGpu.frames.length >= Math.min(10, Math.floor(frameCount * 0.4))) {
+        return fastGpu;
+      }
+    } catch (err) {
+      if (err instanceof CancelledError) throw err;
+    }
+
+    // 2) Secondary GPU path: full GPU hardware decode without nokey skip
+    try {
+      const fullGpu = await runFrameExtraction(
+        filePath,
+        startSec,
+        spanSec,
+        fps,
+        targetW,
+        targetH,
+        frameCount,
+        gpuProfile.hwaccel,
+        false,
+        cancelToken
+      );
+      if (fullGpu.frames.length >= 6) {
+        return fullGpu;
+      }
+    } catch (err) {
+      if (err instanceof CancelledError) throw err;
+    }
+  }
+
+  // 3) Fast CPU fallback (keyframe skip first, then full decode)
+  try {
+    const fastCpu = await runFrameExtraction(
+      filePath,
+      startSec,
+      spanSec,
+      fps,
+      targetW,
+      targetH,
+      frameCount,
+      null,
+      true,
+      cancelToken
+    );
+    if (fastCpu.frames.length >= Math.min(10, Math.floor(frameCount * 0.4))) {
+      return fastCpu;
+    }
+  } catch (err) {
+    if (err instanceof CancelledError) throw err;
+  }
+
+  return runFrameExtraction(
+    filePath,
+    startSec,
+    spanSec,
+    fps,
+    targetW,
+    targetH,
+    frameCount,
+    null,
+    false,
+    cancelToken
+  );
+}
+
 interface ZoneComponent {
   zone: string;
   x: number;
@@ -114,14 +277,9 @@ interface ZoneComponent {
   height: number;
   score: number;
   confidence: number;
-  /** Full-frame binary mask at (sampleW x sampleH) for just this component */
   fullMask: Uint8Array;
 }
 
-/**
- * Finds ALL persistent watermark components in a given zone across a window of frames.
- * Strictly rejects scene backgrounds, letterbox bars, and bottom-center subtitles.
- */
 function analyzeZoneWindow(
   frames: Uint8Array[],
   width: number,
@@ -209,7 +367,6 @@ function analyzeZoneWindow(
 
   if (totalStrongEdgePixels < 16) return [];
 
-  // Dilate slightly to group letters of a word/logo into one component
   const dilated = dilateMask(mask, cw, ch, 4);
   const visited = new Uint8Array(size);
   const queue = new Int32Array(size);
@@ -272,7 +429,7 @@ function analyzeZoneWindow(
       if (rawCount < 16) continue;
       if (normW < 0.02 || normH < 0.016) continue;
       if (normW > 0.30 || normH > 0.22) continue;
-      if (normW > 0.16 && normH < 0.02) continue; // letterbox edge
+      if (normW > 0.16 && normH < 0.02) continue;
 
       const density = rawCount / Math.max(1, bw * bh);
       if (density < 0.045) continue;
@@ -287,17 +444,14 @@ function analyzeZoneWindow(
       const right = Math.min(0.998, (px0 + maxX) / width + padX);
       const bottom = Math.min(0.998, (py0 + maxY) / height + padY);
 
-      // Strict subtitle zone protection
       const centerX = (x + right) / 2;
       const centerY = (y + bottom) / 2;
       if (centerY > 0.74 && centerX > 0.24 && centerX < 0.76) {
         continue;
       }
 
-      // Build exact full-frame pixel mask for this component (tight dilation = 2px at sample res)
       const localCompMask = new Uint8Array(size);
       for (const idx of compPixels) localCompMask[idx] = 1;
-      // Close tiny holes inside solid letters/icons (dilate 2 -> erode 1)
       const closed = erodeMask(dilateMask(localCompMask, cw, ch, 2), cw, ch, 1);
 
       const fullMask = new Uint8Array(width * height);
@@ -355,31 +509,40 @@ function boxesOverlapOrNear(
 }
 
 /**
- * Per-episode temporal multi-watermark detector:
- * - Detects multiple simultaneous watermarks across all corners/edges
- * - Detects moving watermarks by scanning overlapping temporal windows and emitting
- *   exact [startTime, endTime] intervals for each position!
- * - Builds pixel-accurate silhouette masks for FFmpeg `removelogo` cinema cleaning.
+ * GPU-accelerated per-episode temporal multi-watermark detector.
  */
 export async function detectEpisodeWatermarks(
   filePath: string,
-  onProgress?: (pct: number, msg: string) => void
+  onProgress?: (pct: number, msg: string) => void,
+  cancelToken?: CancelToken
 ): Promise<DetectedRegionWithMask[]> {
-  onProgress?.(8, 'Probing episode video...');
-  const info = await probeMedia(filePath);
-  const duration = Math.max(info.duration, 10);
+  if (cancelToken?.cancelled) throw new CancelledError();
 
-  // Sample ~48 frames across the episode (enough for 6-8 temporal windows to catch moving logos)
+  const gpu = await detectBestGpuProfile();
+  if (cancelToken?.cancelled) throw new CancelledError();
+
+  onProgress?.(8, `Probing episode (${gpu.isGpu ? `GPU: ${gpu.label}` : 'CPU'})...`);
+  const info = await probeMedia(filePath);
+  if (cancelToken?.cancelled) throw new CancelledError();
+
+  const duration = Math.max(info.duration, 10);
   const targetFrames = duration < 180 ? 28 : 48;
-  onProgress?.(20, `Sampling ${targetFrames} frames across episode timeline...`);
+  onProgress?.(
+    20,
+    `GPU sampling ${targetFrames} frames [${gpu.label}]...`
+  );
 
   const sampled = await extractTimestampedGrayFrames(
     filePath,
     duration,
     info.width,
     info.height,
-    targetFrames
+    targetFrames,
+    gpu,
+    cancelToken
   );
+
+  if (cancelToken?.cancelled) throw new CancelledError();
 
   if (sampled.frames.length < 6) {
     onProgress?.(100, 'Not enough frames to detect watermarks');
@@ -389,21 +552,19 @@ export async function detectEpisodeWatermarks(
   const { width: sw, height: sh, frames } = sampled;
   const allRawFrames = frames.map((f) => f.data);
 
-  onProgress?.(55, 'Analyzing static & moving watermarks across timeline...');
+  onProgress?.(58, 'Analyzing static & moving watermarks across timeline...');
 
-  // Step 1: Global static watermark pass across the whole episode
   const globalDetections: ZoneComponent[] = [];
   for (const zone of SCAN_ZONES) {
+    if (cancelToken?.cancelled) throw new CancelledError();
     const hits = analyzeZoneWindow(allRawFrames, sw, sh, zone, false);
     globalDetections.push(...hits);
   }
 
-  // Deduplicate overlapping global detections
   const dedupedGlobal: ZoneComponent[] = [];
   for (const cand of globalDetections.sort((a, b) => b.score - a.score)) {
     const existing = dedupedGlobal.find((g) => boxesOverlapOrNear(g, cand));
     if (existing) {
-      // Merge masks & expand box slightly
       const x0 = Math.min(existing.x, cand.x);
       const y0 = Math.min(existing.y, cand.y);
       const x1 = Math.max(existing.x + existing.width, cand.x + cand.width);
@@ -420,7 +581,6 @@ export async function detectEpisodeWatermarks(
     }
   }
 
-  // Step 2: Sliding temporal window pass to catch MOVING or temporary watermarks
   const winSize = Math.max(6, Math.min(10, Math.floor(frames.length / 4)));
   const stepSize = Math.max(3, Math.floor(winSize / 2));
 
@@ -442,6 +602,7 @@ export async function detectEpisodeWatermarks(
   let totalWindows = 0;
 
   for (let startIdx = 0; startIdx + winSize <= frames.length; startIdx += stepSize) {
+    if (cancelToken?.cancelled) throw new CancelledError();
     const winIdx = totalWindows++;
     const slice = frames.slice(startIdx, startIdx + winSize);
     const winRaw = slice.map((f) => f.data);
@@ -451,14 +612,9 @@ export async function detectEpisodeWatermarks(
     for (const zone of SCAN_ZONES) {
       const hits = analyzeZoneWindow(winRaw, sw, sh, zone, true);
       for (const hit of hits) {
-        // Skip if already covered by a full-episode static watermark
-        if (dedupedGlobal.some((g) => boxesOverlapOrNear(g, hit))) {
-          continue;
-        }
-        // Require a higher bar for partial-window moving watermarks
+        if (dedupedGlobal.some((g) => boxesOverlapOrNear(g, hit))) continue;
         if (hit.score < 48) continue;
 
-        // Extend an existing track if it matches and is contiguous
         const match = activeTracks.find(
           (t) => t.lastWindowIdx >= winIdx - 2 && boxesOverlapOrNear(t, hit)
         );
@@ -500,7 +656,6 @@ export async function detectEpisodeWatermarks(
 
   const results: DetectedRegionWithMask[] = [];
 
-  // Add full-episode static watermarks (up to 6)
   for (const g of dedupedGlobal.slice(0, 6)) {
     results.push({
       id: crypto.randomUUID(),
@@ -517,7 +672,6 @@ export async function detectEpisodeWatermarks(
     });
   }
 
-  // Add timed moving watermarks (pad start/end slightly so transition is seamless)
   const padSec = totalWindows > 0 ? Math.max(3, (duration / Math.max(1, targetFrames)) * 1.5) : 3;
   for (const t of activeTracks.sort((a, b) => b.score - a.score).slice(0, 8)) {
     const isNearlyFull = totalWindows > 0 && t.windowCount / totalWindows >= 0.78;
@@ -541,7 +695,7 @@ export async function detectEpisodeWatermarks(
   onProgress?.(
     100,
     results.length > 0
-      ? `Detected ${results.length} watermark${results.length > 1 ? 's' : ''} (including ${
+      ? `Detected ${results.length} watermark${results.length > 1 ? 's' : ''} (${
           results.filter((r) => r.startTime !== undefined).length
         } moving)`
       : 'No watermark detected — episode looks clean!'
@@ -550,24 +704,17 @@ export async function detectEpisodeWatermarks(
   return results;
 }
 
-/**
- * Series-level quick detector (backwards-compatible wrapper that detects on the first episode
- * and strips the heavy binary sampleMask before returning over IPC).
- */
 export async function detectWatermarks(
   filePaths: string[],
-  onProgress?: (pct: number, msg: string) => void
+  onProgress?: (pct: number, msg: string) => void,
+  cancelToken?: CancelToken
 ): Promise<WatermarkRegion[]> {
   const target = filePaths[0];
   if (!target) return [];
-  const detected = await detectEpisodeWatermarks(target, onProgress);
+  const detected = await detectEpisodeWatermarks(target, onProgress, cancelToken);
   return detected.map(({ sampleMask: _m, sampleW: _w, sampleH: _h, ...region }) => region);
 }
 
-/**
- * Writes a native-resolution PGM (P5 grayscale) mask image for FFmpeg's `removelogo` filter.
- * White (255) = pixels to inpaint; Black (0) = untouched original video.
- */
 function writePgmMaskForRegion(
   region: DetectedRegionWithMask,
   videoW: number,
@@ -583,13 +730,11 @@ function writePgmMaskForRegion(
     const scaleX = sw / videoW;
     const scaleY = sh / videoH;
 
-    // Limit iteration strictly to the region's bounding box for speed
     const x0 = Math.max(1, Math.floor(region.x * videoW));
     const y0 = Math.max(1, Math.floor(region.y * videoH));
     const x1 = Math.min(videoW - 2, Math.ceil((region.x + region.width) * videoW));
     const y1 = Math.min(videoH - 2, Math.ceil((region.y + region.height) * videoH));
 
-    // Dilate the sample mask by 1px before upscaling so anti-aliased edges are fully captured
     const expandedSample = dilateMask(region.sampleMask, sw, sh, 1);
 
     for (let y = y0; y <= y1; y++) {
@@ -605,7 +750,6 @@ function writePgmMaskForRegion(
       }
     }
   } else {
-    // Manual box fallback: fill a gently inset rounded rectangle inside the box
     const x0 = Math.max(2, Math.floor(region.x * videoW));
     const y0 = Math.max(2, Math.floor(region.y * videoH));
     const x1 = Math.min(videoW - 3, Math.ceil((region.x + region.width) * videoW));
@@ -630,23 +774,106 @@ function escapeFfmpegPath(p: string): string {
   return p.replace(/\\/g, '/').replace(/:/g, '\\:').replace(/'/g, "\\'");
 }
 
+function runFfmpegEncode(
+  inputPath: string,
+  outputPath: string,
+  filters: string[],
+  duration: number,
+  profile: GpuProfile,
+  useHwDecode: boolean,
+  onProgress?: (pct: number, msg: string) => void,
+  cancelToken?: CancelToken
+): Promise<void> {
+  return new Promise((resolve, reject) => {
+    if (cancelToken?.cancelled) return reject(new CancelledError());
+
+    const ffmpeg = getFfmpegPath();
+    const args: string[] = ['-y', '-hide_banner'];
+
+    if (useHwDecode && profile.hwaccel) {
+      args.push('-hwaccel', profile.hwaccel);
+    }
+
+    args.push('-i', inputPath);
+    args.push('-map', '0:v:0', '-map', '0:a?', '-map', '0:s?');
+
+    if (filters.length > 0) {
+      args.push('-vf', `${filters.join(',')},unsharp=3:3:0.22:3:3:0.0`);
+    }
+
+    const ext = path.extname(outputPath).toLowerCase();
+    args.push(
+      ...profile.encoderArgs,
+      '-c:a',
+      'copy',
+      '-c:s',
+      ext === '.mp4' ? 'mov_text' : 'copy',
+      '-progress',
+      'pipe:1',
+      '-nostats',
+      outputPath
+    );
+
+    const accelTag = profile.isGpu ? `GPU: ${profile.label}` : 'CPU';
+    onProgress?.(2, `Cinema cleaning [${accelTag}]...`);
+
+    const proc = spawn(ffmpeg, args, { windowsHide: true });
+    cancelToken?.registerProcess(proc);
+    let stderr = '';
+
+    proc.stdout.on('data', (chunk: Buffer) => {
+      const text = chunk.toString();
+      const match = text.match(/out_time_us=(\d+)/);
+      if (match && duration > 0) {
+        const secs = parseInt(match[1], 10) / 1_000_000;
+        const pct = Math.min(99, Math.max(2, Math.round((secs / duration) * 100)));
+        onProgress?.(pct, `Cinema cleaning [${accelTag}] (${pct}%)...`);
+      }
+    });
+
+    proc.stderr.on('data', (chunk: Buffer) => {
+      stderr += chunk.toString();
+    });
+
+    proc.on('error', (err) => {
+      cancelToken?.unregisterProcess(proc);
+      if (cancelToken?.cancelled) reject(new CancelledError());
+      else reject(err);
+    });
+
+    proc.on('close', (code) => {
+      cancelToken?.unregisterProcess(proc);
+      if (cancelToken?.cancelled) {
+        return reject(new CancelledError());
+      }
+      if (code === 0) {
+        onProgress?.(100, `Cinema clean complete [${accelTag}]!`);
+        resolve();
+      } else {
+        reject(new Error(`FFmpeg (${profile.encoder}) failed (code ${code}): ${stderr.slice(-350)}`));
+      }
+    });
+  });
+}
+
 /**
- * Cinema-grade permanent watermark removal for a single video file.
- * - Supports multiple simultaneous watermarks AND moving watermarks (via `enable='between(t,s,e)'`).
- * - Uses FFmpeg's `removelogo` with pixel-exact silhouette PGM masks whenever available
- *   so surrounding background pixels remain 100% untouched!
- * - Falls back to `delogo` for manual boxes, plus subtle unsharp micro-detail restoration.
- * - Preserves all audio & subtitle streams untouched (`-c:a copy -c:s copy`).
+ * GPU-accelerated Cinema-grade permanent watermark removal for a single video file.
+ * Uses NVIDIA NVENC / AMD AMF / Intel QSV / Windows MF GPU encoding & hardware decoding,
+ * with seamless automatic fallback if a specific video codec isn't supported by HW decode.
  */
 export async function exportCleanVideo(
   inputPath: string,
   outputPath: string,
   regions: DetectedRegionWithMask[],
-  onProgress?: (pct: number, msg: string) => void
+  onProgress?: (pct: number, msg: string) => void,
+  cancelToken?: CancelToken
 ): Promise<void> {
+  if (cancelToken?.cancelled) throw new CancelledError();
+
   const activeRegions = regions.filter((r) => r.enabled);
   const info = await probeMedia(inputPath);
-  const ffmpeg = getFfmpegPath();
+  const gpu = await detectBestGpuProfile();
+  if (cancelToken?.cancelled) throw new CancelledError();
 
   const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ember-wm-'));
   const filters: string[] = [];
@@ -663,7 +890,6 @@ export async function exportCleanVideo(
         : '';
 
       if (r.sampleMask && r.sampleW && r.sampleH) {
-        // Exact silhouette pixel-level removal via FFmpeg removelogo!
         const maskFile = path.join(tempDir, `mask_${i}.pgm`);
         const ok = writePgmMaskForRegion(r, info.width, info.height, maskFile);
         if (ok) {
@@ -672,7 +898,6 @@ export async function exportCleanVideo(
         }
       }
 
-      // Fallback / manual box: tight delogo with timeline gating
       const x = Math.max(2, Math.min(info.width - 10, Math.round(r.x * info.width)));
       const y = Math.max(2, Math.min(info.height - 10, Math.round(r.y * info.height)));
       const w = Math.max(6, Math.min(info.width - x - 2, Math.round(r.width * info.width)));
@@ -680,68 +905,56 @@ export async function exportCleanVideo(
       filters.push(`delogo=x=${x}:y=${y}:w=${w}:h=${h}${enableExpr}`);
     }
 
-    const args: string[] = ['-y', '-hide_banner', '-i', inputPath];
+    if (gpu.isGpu) {
+      // 1) Try full GPU pipeline (GPU decode + GPU encode)
+      try {
+        await runFfmpegEncode(
+          inputPath,
+          outputPath,
+          filters,
+          info.duration,
+          gpu,
+          true,
+          onProgress,
+          cancelToken
+        );
+        return;
+      } catch (err) {
+        if (err instanceof CancelledError) throw err;
+        console.warn('GPU decode+encode failed, retrying with software decode + GPU encode:', err);
+      }
 
-    // Map primary video + all audio + all subtitle streams
-    args.push('-map', '0:v:0', '-map', '0:a?', '-map', '0:s?');
-
-    if (filters.length > 0) {
-      // Gentle localized micro-detail unsharp so cleaned regions blend seamlessly
-      args.push('-vf', `${filters.join(',')},unsharp=3:3:0.22:3:3:0.0`);
+      // 2) Try software decode + GPU encode (handles 10-bit Hi10P anime while still encoding on GPU!)
+      try {
+        await runFfmpegEncode(
+          inputPath,
+          outputPath,
+          filters,
+          info.duration,
+          gpu,
+          false,
+          onProgress,
+          cancelToken
+        );
+        return;
+      } catch (err) {
+        if (err instanceof CancelledError) throw err;
+        console.warn('GPU encode failed, falling back to CPU x264:', err);
+      }
     }
 
-    const ext = path.extname(outputPath).toLowerCase();
-    args.push(
-      '-c:v',
-      'libx264',
-      '-preset',
-      'medium',
-      '-crf',
-      '17',
-      '-pix_fmt',
-      'yuv420p',
-      '-c:a',
-      'copy',
-      '-c:s',
-      ext === '.mp4' ? 'mov_text' : 'copy',
-      '-progress',
-      'pipe:1',
-      '-nostats',
-      outputPath
+    // 3) Final safety fallback: CPU libx264
+    await runFfmpegEncode(
+      inputPath,
+      outputPath,
+      filters,
+      info.duration,
+      CPU_FALLBACK_PROFILE,
+      false,
+      onProgress,
+      cancelToken
     );
-
-    onProgress?.(2, 'Rendering cinema-clean video...');
-
-    await new Promise<void>((resolve, reject) => {
-      const proc = spawn(ffmpeg, args, { windowsHide: true });
-      let stderr = '';
-
-      proc.stdout.on('data', (chunk: Buffer) => {
-        const text = chunk.toString();
-        const match = text.match(/out_time_us=(\d+)/);
-        if (match && info.duration > 0) {
-          const secs = parseInt(match[1], 10) / 1_000_000;
-          const pct = Math.min(99, Math.max(2, Math.round((secs / info.duration) * 100)));
-          onProgress?.(pct, `Cinema cleaning (${pct}%)...`);
-        }
-      });
-
-      proc.stderr.on('data', (chunk: Buffer) => {
-        stderr += chunk.toString();
-      });
-
-      proc.on('error', reject);
-      proc.on('close', (code) => {
-        if (code === 0) {
-          onProgress?.(100, 'Cinema clean complete!');
-          resolve();
-        } else {
-          reject(new Error(`FFmpeg cinema clean failed (code ${code}): ${stderr.slice(-400)}`));
-        }
-      });
-    });
   } finally {
-    // Always clean up temp mask files
     try {
       fs.rmSync(tempDir, { recursive: true, force: true });
     } catch {
@@ -751,27 +964,33 @@ export async function exportCleanVideo(
 }
 
 /**
- * Auto-detects per-episode watermarks (static, multiple, and moving) + merges any manual boxes,
- * then permanently renders a cinema-clean version of the video.
- * Supports either safe in-place replacement (writes temp file then atomic swap) or saving a clean copy.
+ * Auto-detects per-episode watermarks on GPU + permanently renders a cinema-clean video on GPU.
+ * Supports instant cancellation via `cancelToken` and safely cleans up temp files on stop.
  */
 export async function cinemaCleanEpisodeFile(options: {
   inputPath: string;
   manualRegions?: WatermarkRegion[];
   replaceOriginal: boolean;
   onProgress?: (pct: number, msg: string) => void;
+  cancelToken?: CancelToken;
 }): Promise<{ outputPath: string; detectedCount: number; skippedClean: boolean }> {
-  const { inputPath, manualRegions = [], replaceOriginal, onProgress } = options;
+  const { inputPath, manualRegions = [], replaceOriginal, onProgress, cancelToken } = options;
 
-  // 1) Detect this episode's exact watermarks (static, multiple, and moving) with pixel masks
-  const detected = await detectEpisodeWatermarks(inputPath, (pct, msg) => {
-    onProgress?.(Math.round(pct * 0.25), msg);
-  });
+  if (cancelToken?.cancelled) throw new CancelledError();
+
+  const detected = await detectEpisodeWatermarks(
+    inputPath,
+    (pct, msg) => {
+      onProgress?.(Math.round(pct * 0.25), msg);
+    },
+    cancelToken
+  );
+
+  if (cancelToken?.cancelled) throw new CancelledError();
 
   const enabledManual = manualRegions.filter((r) => r.enabled);
   const combined: DetectedRegionWithMask[] = [...detected];
 
-  // Add manual boxes that don't duplicate an already-detected pixel mask
   for (const m of enabledManual) {
     if (!combined.some((d) => boxesOverlapOrNear(d, m))) {
       combined.push(m);
@@ -786,7 +1005,6 @@ export async function cinemaCleanEpisodeFile(options: {
   const dir = path.dirname(inputPath);
   const ext = path.extname(inputPath) || '.mp4';
   const base = path.basename(inputPath, ext);
-  // Keep container extension (prefer .mkv for mkv so ASS/SRT subs copy losslessly, .mp4 for mp4)
   const outExt = ext.toLowerCase() === '.mkv' || ext.toLowerCase() === '.mp4' ? ext : '.mp4';
   const tempOutput = path.join(dir, `.${base}.ember_clean_${Date.now()}${outExt}`);
   const finalOutput = replaceOriginal
@@ -794,12 +1012,19 @@ export async function cinemaCleanEpisodeFile(options: {
     : path.join(dir, `${base}_clean${outExt}`);
 
   try {
-    await exportCleanVideo(inputPath, tempOutput, combined, (pct, msg) => {
-      onProgress?.(25 + Math.round(pct * 0.72), msg);
-    });
+    await exportCleanVideo(
+      inputPath,
+      tempOutput,
+      combined,
+      (pct, msg) => {
+        onProgress?.(25 + Math.round(pct * 0.72), msg);
+      },
+      cancelToken
+    );
+
+    if (cancelToken?.cancelled) throw new CancelledError();
 
     if (replaceOriginal) {
-      // Safe atomic swap: rename original to .bak, move clean into place, then remove .bak
       const backupPath = `${inputPath}.ember_bak`;
       if (fs.existsSync(backupPath)) {
         try {
@@ -811,14 +1036,12 @@ export async function cinemaCleanEpisodeFile(options: {
       fs.renameSync(inputPath, backupPath);
       try {
         fs.renameSync(tempOutput, finalOutput);
-        // Clean succeeded — remove temporary backup
         try {
           fs.unlinkSync(backupPath);
         } catch {
           // ignore
         }
       } catch (swapErr) {
-        // Restore original if swap failed
         if (fs.existsSync(backupPath) && !fs.existsSync(inputPath)) {
           fs.renameSync(backupPath, inputPath);
         }

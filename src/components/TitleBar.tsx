@@ -8,6 +8,7 @@ import {
   ChevronLeft,
   Loader2,
   DownloadCloud,
+  Square as StopIcon,
 } from 'lucide-react';
 import { TaskProgress, UpdateInfo } from '../types';
 
@@ -17,6 +18,7 @@ interface TitleBarProps {
   onBack?: () => void;
   onOpenSettings: () => void;
   activeTask?: TaskProgress | null;
+  onCancelTask?: () => void;
   updateInfo?: UpdateInfo | null;
   onInstallUpdate?: () => void;
   hidden?: boolean;
@@ -28,6 +30,7 @@ export const TitleBar: React.FC<TitleBarProps> = ({
   onBack,
   onOpenSettings,
   activeTask,
+  onCancelTask,
   updateInfo,
   onInstallUpdate,
   hidden,
@@ -67,11 +70,21 @@ export const TitleBar: React.FC<TitleBarProps> = ({
       <div className="flex items-center gap-2">
         {activeTask && activeTask.status === 'running' && (
           <div className="titlebar-no-drag flex items-center gap-2 px-2.5 py-1 rounded-full bg-ember-500/15 border border-ember-500/30 text-ember-300 text-xs">
-            <Loader2 className="w-3 h-3 animate-spin text-ember-400" />
-            <span className="max-w-[240px] truncate">{activeTask.message}</span>
-            <span className="font-mono text-[11px] text-ember-400">
+            <Loader2 className="w-3 h-3 animate-spin text-ember-400 shrink-0" />
+            <span className="max-w-[260px] truncate">{activeTask.message}</span>
+            <span className="font-mono text-[11px] text-ember-400 shrink-0">
               {activeTask.progress}%
             </span>
+            {activeTask.type === 'batch-clean' && onCancelTask && (
+              <button
+                onClick={onCancelTask}
+                className="ml-0.5 inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-red-500/25 hover:bg-red-500/45 border border-red-500/50 text-red-200 hover:text-white text-[10px] font-semibold transition-colors"
+                title="Stop Cinema Clean"
+              >
+                <StopIcon className="w-2.5 h-2.5 fill-current" />
+                Stop
+              </button>
+            )}
           </div>
         )}
 

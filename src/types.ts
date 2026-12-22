@@ -209,17 +209,27 @@ export interface EmberAPI {
     seriesId: string,
     episodeId: string,
     replaceOriginal?: boolean
-  ) => Promise<{ series: Series; detectedCount: number; skippedClean: boolean } | null>;
+  ) => Promise<{
+    series?: Series;
+    detectedCount?: number;
+    skippedClean?: boolean;
+    cancelled?: boolean;
+    busy?: boolean;
+  } | null>;
   cinemaCleanSeries: (
     seriesId: string,
     replaceOriginal?: boolean,
     forceReclean?: boolean
   ) => Promise<{
-    series: Series;
-    cleanedCount: number;
-    skippedCount: number;
-    failedCount: number;
+    series?: Series;
+    cleanedCount?: number;
+    skippedCount?: number;
+    failedCount?: number;
+    cancelled?: boolean;
+    busy?: boolean;
   } | null>;
+  cancelCinemaClean: () => Promise<boolean>;
+  getGpuInfo: () => Promise<{ label: string; encoder: string; isGpu: boolean }>;
   scanSeriesIntros: (seriesId: string) => Promise<Series | null>;
   updateEpisodeIntro: (
     seriesId: string,

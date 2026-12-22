@@ -12,6 +12,7 @@ import {
   Loader2,
   Wand2,
   Folder,
+  Square,
 } from 'lucide-react';
 import { Series, SeriesFileHealth } from '../types';
 
@@ -28,6 +29,8 @@ interface SeriesSettingsModalProps {
     replaceOriginal: boolean,
     forceReclean: boolean
   ) => Promise<void>;
+  isCleaning: boolean;
+  onCancelClean: () => Promise<void>;
   onDelete: (seriesId: string) => Promise<void>;
 }
 
@@ -40,6 +43,8 @@ export const SeriesSettingsModal: React.FC<SeriesSettingsModalProps> = ({
   onRescanFolder,
   onRemoveMissing,
   onCinemaCleanAll,
+  isCleaning,
+  onCancelClean,
   onDelete,
 }) => {
   const [title, setTitle] = useState(series.title);
@@ -51,7 +56,6 @@ export const SeriesSettingsModal: React.FC<SeriesSettingsModalProps> = ({
   const [saving, setSaving] = useState(false);
   const [relocating, setRelocating] = useState(false);
   const [rescanning, setRescanning] = useState(false);
-  const [cleaning, setCleaning] = useState(false);
 
   const missingCount = health?.missingCount || 0;
   const cleanedCount = series.episodes.filter((e) => e.watermarkCleaned).length;
@@ -85,18 +89,14 @@ export const SeriesSettingsModal: React.FC<SeriesSettingsModalProps> = ({
   };
 
   const handleCleanAll = async () => {
+    if (isCleaning) return;
     const modeDesc = replaceOriginals
-      ? 'This will detect static, multiple, and moving watermarks per episode and cleanly replace each video with a watermark-free cinema-grade version.'
-      : 'This will detect watermarks per episode and save a watermark-free "_clean" copy next to each original video.';
+      ? 'This will detect static, multiple, and moving watermarks per episode using GPU acceleration and cleanly replace each video with a watermark-free cinema-grade version.'
+      : 'This will detect watermarks per episode using GPU acceleration and save a watermark-free "_clean" copy next to each original video.';
     if (!confirm(`Start Cinema Clean on "${series.title}"?\n\n${modeDesc}`)) {
       return;
     }
-    setCleaning(true);
-    try {
-      await onCinemaCleanAll(series.id, replaceOriginals, forceReclean);
-    } finally {
-      setCleaning(false);
-    }
+    await onCinemaCleanAll(series.id, replaceOriginals, forceReclean);
   };
 
   const handleDelete = async () => {
@@ -278,19 +278,28 @@ export const SeriesSettingsModal: React.FC<SeriesSettingsModalProps> = ({
               )}
             </div>
 
-            <button
-              type="button"
-              onClick={handleCleanAll}
-              disabled={cleaning || missingCount === series.episodes.length}
-              className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-ember-500/20 hover:bg-ember-500/30 border border-ember-500/40 text-ember-200 text-xs font-semibold disabled:opacity-40 transition-colors"
-            >
-              {cleaning ? (
-                <Loader2 className="w-3.5 h-3.5 animate-spin text-ember-400" />
+            <div className="flex items-center gap-2">
+              {isCleaning ? (
+                <button
+                  type="button"
+                  onClick={onCancelClean}
+                  className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-red-500/20 hover:bg-red-500/35 border border-red-500/50 text-red-200 text-xs font-semibold transition-colors"
+                >
+                  <Square className="w-3.5 h-3.5 fill-red-400 text-red-400" />
+                  Stop Cinema Clean
+                </button>
               ) : (
-                <Sparkles className="w-3.5 h-3.5 text-ember-400" />
+                <button
+                  type="button"
+                  onClick={handleCleanAll}
+                  disabled={isCleaning || missingCount === series.episodes.length}
+                  className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-ember-500/20 hover:bg-ember-500/30 border border-ember-500/40 text-ember-200 text-xs font-semibold disabled:opacity-40 disabled:pointer-events-none transition-colors"
+                >
+                  <Sparkles className="w-3.5 h-3.5 text-ember-400" />
+                  Cinema Clean All Episodes (GPU)
+                </button>
               )}
-              {cleaning ? 'Cinema Cleaning Series...' : 'Cinema Clean All Episodes'}
-            </button>
+            </div>
           </div>
 
           {/* Series Title & Type */}

@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   AppSettings,
   Episode,
@@ -40,6 +40,8 @@ export const App: React.FC = () => {
   const [showSettings, setShowSettings] = useState(false);
   const [settingsSeriesId, setSettingsSeriesId] = useState<string | null>(null);
   const [activeTask, setActiveTask] = useState<TaskProgress | null>(null);
+  const [isCleaning, setIsCleaning] = useState(false);
+  const cleanLockRef = useRef(false);
   const [toast, setToast] = useState<string | null>(null);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [updateInfo, setUpdateInfo] = useState<UpdateInfo | null>(null);
@@ -305,14 +307,68 @@ export const App: React.FC = () => {
     replaceOriginal = true,
     forceReclean = false
   ) => {
-    const res = await window.emberAPI.cinemaCleanSeries(
-      seriesId,
-      replaceOriginal,
-      forceReclean
-    );
-    if (res) {
-      replaceSeriesInState(res.series);
-      await refreshFileHealth();
+    if (cleanLockRef.current) {
+      showToast('Cinema Clean is already running — stop it first or wait for it to finish.');
+      return;
+    }
+    cleanLockRef.current = true;
+    setIsCleaning(true);
+    try {
+      const res = await window.emberAPI.cinemaCleanSeries(
+        seriesId,
+        replaceOriginal,
+        forceReclean
+      );
+      if (res?.busy) {
+        showToast('Cinema Clean is already running.');
+        return;
+      }
+      if (res?.series) {
+        replaceSeriesInState(res.series);
+        await refreshFileHealth();
+      }
+    } finally {
+      cleanLockRef.current = false;
+      setIsCleaning(false);
+    }
+  };
+
+  const handleCinemaCleanEpisode = async (
+    seriesId: string,
+    episodeId: string,
+    replaceOriginal = true
+  ) => {
+    if (cleanLockRef.current) {
+      showToast('Cinema Clean is already running — stop it first or wait for it to finish.');
+      return null;
+    }
+    cleanLockRef.current = true;
+    setIsCleaning(true);
+    try {
+      const res = await window.emberAPI.cinemaCleanEpisode(
+        seriesId,
+        episodeId,
+        replaceOriginal
+      );
+      if (res?.busy) {
+        showToast('Cinema Clean is already running.');
+        return null;
+      }
+      if (res?.series) {
+        replaceSeriesInState(res.series);
+        await refreshFileHealth();
+      }
+      return res;
+    } finally {
+      cleanLockRef.current = false;
+      setIsCleaning(false);
+    }
+  };
+
+  const handleCancelCinemaClean = async () => {
+    const cancelled = await window.emberAPI.cancelCinemaClean();
+    if (cancelled) {
+      showToast('Stopping Cinema Clean...');
     }
   };
 
@@ -370,6 +426,7 @@ export const App: React.FC = () => {
         }}
         onOpenSettings={() => setShowSettings(true)}
         activeTask={activeTask}
+        onCancelTask={handleCancelCinemaClean}
         updateInfo={updateInfo}
         onInstallUpdate={handleInstallUpdate}
         hidden={isFullscreen}
@@ -406,6 +463,8 @@ export const App: React.FC = () => {
           onScanIntros={handleScanIntros}
           onDetectWatermarks={handleDetectWatermarksForSeries}
           onCinemaCleanAll={(id) => handleCinemaCleanAll(id, true, false)}
+          isCleaning={isCleaning}
+          onCancelClean={handleCancelCinemaClean}
         />
       )}
 
@@ -423,6 +482,10 @@ export const App: React.FC = () => {
           onSeriesUpdated={replaceSeriesInState}
           onOpenSettings={() => setShowSettings(true)}
           onRelocateSeries={(id) => handleRelocateSeries(id, true)}
+          isCleaning={isCleaning}
+          onCinemaCleanEpisode={handleCinemaCleanEpisode}
+          onCinemaCleanAll={(id) => handleCinemaCleanAll(id, true, false)}
+          onCancelClean={handleCancelCinemaClean}
         />
       )}
 
@@ -443,6 +506,8 @@ export const App: React.FC = () => {
           onRescanFolder={handleRescanFolder}
           onRemoveMissing={handleRemoveMissing}
           onCinemaCleanAll={handleCinemaCleanAll}
+          isCleaning={isCleaning}
+          onCancelClean={handleCancelCinemaClean}
           onDelete={handleDeleteSeries}
         />
       )}

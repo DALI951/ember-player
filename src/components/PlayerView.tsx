@@ -26,6 +26,7 @@ import {
   X,
   AlertTriangle,
   FolderSync,
+  Square,
 } from 'lucide-react';
 import {
   AppSettings,
@@ -55,6 +56,20 @@ interface PlayerViewProps {
   onSeriesUpdated: (updated: Series) => void;
   onOpenSettings: () => void;
   onRelocateSeries: (seriesId: string) => Promise<void>;
+  isCleaning: boolean;
+  onCinemaCleanEpisode: (
+    seriesId: string,
+    episodeId: string,
+    replaceOriginal?: boolean
+  ) => Promise<{
+    series?: Series;
+    detectedCount?: number;
+    skippedClean?: boolean;
+    cancelled?: boolean;
+    busy?: boolean;
+  } | null>;
+  onCinemaCleanAll: (seriesId: string) => Promise<void>;
+  onCancelClean: () => Promise<void>;
 }
 
 export const PlayerView: React.FC<PlayerViewProps> = ({
@@ -68,6 +83,10 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
   onSeriesUpdated,
   onOpenSettings,
   onRelocateSeries,
+  isCleaning,
+  onCinemaCleanEpisode,
+  onCinemaCleanAll,
+  onCancelClean,
 }) => {
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -108,8 +127,6 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
   const [wmEditMode, setWmEditMode] = useState(false);
   const [detectingWm, setDetectingWm] = useState(false);
   const [exporting, setExporting] = useState(false);
-  const [cleaningEp, setCleaningEp] = useState(false);
-  const [cleaningAll, setCleaningAll] = useState(false);
   const [videoVersion, setVideoVersion] = useState(0);
 
   // Intro skip states
@@ -443,54 +460,45 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
   };
 
   const handleCinemaCleanEpisode = async () => {
+    if (isCleaning) return;
     if (
       !confirm(
-        `Cinema Clean "${episode.title}"?\n\nEmber Player will detect all static, multiple, and moving watermarks in this episode and permanently remove them using pixel-exact mask inpainting.`
+        `Cinema Clean "${episode.title}"?\n\nEmber Player will detect all static, multiple, and moving watermarks on your GPU and permanently remove them using pixel-exact mask inpainting.`
       )
     ) {
       return;
     }
     videoRef.current?.pause();
-    setCleaningEp(true);
     try {
-      const res = await window.emberAPI.cinemaCleanEpisode(series.id, episode.id, true);
-      if (res) {
-        onSeriesUpdated(res.series);
+      const res = await onCinemaCleanEpisode(series.id, episode.id, true);
+      if (res && !res.cancelled && !res.busy) {
         setVideoVersion((v) => v + 1);
         showSeekFlash(
           res.skippedClean
             ? 'Already Clean!'
-            : `Cinema Cleaned (${res.detectedCount} removed)!`
+            : `Cinema Cleaned (${res.detectedCount || 0} removed)!`
         );
       }
     } catch (err: any) {
       alert(`Cinema Clean failed: ${err?.message || err}`);
-    } finally {
-      setCleaningEp(false);
     }
   };
 
   const handleCinemaCleanAll = async () => {
+    if (isCleaning) return;
     if (
       !confirm(
-        `Cinema Clean ALL ${series.episodes.length} episodes in "${series.title}"?\n\nEach episode is analyzed individually for different positions, multiple logos, and moving watermarks, then cleaned permanently.`
+        `Cinema Clean ALL ${series.episodes.length} episodes in "${series.title}"?\n\nEach episode is analyzed individually on your GPU for different positions, multiple logos, and moving watermarks, then cleaned permanently.`
       )
     ) {
       return;
     }
     videoRef.current?.pause();
-    setCleaningAll(true);
     try {
-      const res = await window.emberAPI.cinemaCleanSeries(series.id, true, false);
-      if (res) {
-        onSeriesUpdated(res.series);
-        setVideoVersion((v) => v + 1);
-        showSeekFlash(`Cleaned ${res.cleanedCount} Episodes!`);
-      }
+      await onCinemaCleanAll(series.id);
+      setVideoVersion((v) => v + 1);
     } catch (err: any) {
       alert(`Batch Cinema Clean failed: ${err?.message || err}`);
-    } finally {
-      setCleaningAll(false);
     }
   };
 
@@ -985,34 +993,36 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
 
           {/* Cinema Clean Permanent Actions */}
           <div className="space-y-2 pt-1 border-t border-white/10">
-            <button
-              onClick={handleCinemaCleanEpisode}
-              disabled={cleaningEp || cleaningAll || isFileMissing}
-              className="w-full inline-flex items-center justify-center gap-2 py-2 rounded-xl bg-gradient-to-r from-ember-500 to-ember-600 hover:from-ember-400 hover:to-ember-500 text-xs font-semibold text-white disabled:opacity-40 transition-all shadow-md shadow-ember-600/25"
-            >
-              {cleaningEp ? (
-                <Loader2 className="w-3.5 h-3.5 animate-spin" />
-              ) : (
-                <Sparkles className="w-3.5 h-3.5" />
-              )}
-              {cleaningEp ? 'Cinema Cleaning Ep...' : 'Cinema Clean This Episode'}
-            </button>
-
-            {series.episodes.length > 1 && (
+            {isCleaning ? (
               <button
-                onClick={handleCinemaCleanAll}
-                disabled={cleaningEp || cleaningAll}
-                className="w-full inline-flex items-center justify-center gap-2 py-2 rounded-xl bg-ember-500/15 hover:bg-ember-500/25 border border-ember-500/35 text-xs font-medium text-ember-200 disabled:opacity-40 transition-colors"
+                onClick={onCancelClean}
+                className="w-full inline-flex items-center justify-center gap-2 py-2 rounded-xl bg-red-500/25 hover:bg-red-500/40 border border-red-500/50 text-xs font-semibold text-red-100 transition-all"
               >
-                {cleaningAll ? (
-                  <Loader2 className="w-3.5 h-3.5 animate-spin text-ember-400" />
-                ) : (
-                  <Wand2 className="w-3.5 h-3.5 text-ember-400" />
-                )}
-                {cleaningAll
-                  ? 'Cleaning All Episodes...'
-                  : `Cinema Clean All (${series.episodes.length} Eps)`}
+                <Square className="w-3.5 h-3.5 fill-red-400 text-red-400" />
+                Stop Cinema Clean
               </button>
+            ) : (
+              <>
+                <button
+                  onClick={handleCinemaCleanEpisode}
+                  disabled={isCleaning || isFileMissing}
+                  className="w-full inline-flex items-center justify-center gap-2 py-2 rounded-xl bg-gradient-to-r from-ember-500 to-ember-600 hover:from-ember-400 hover:to-ember-500 text-xs font-semibold text-white disabled:opacity-40 disabled:pointer-events-none transition-all shadow-md shadow-ember-600/25"
+                >
+                  <Sparkles className="w-3.5 h-3.5" />
+                  Cinema Clean This Episode (GPU)
+                </button>
+
+                {series.episodes.length > 1 && (
+                  <button
+                    onClick={handleCinemaCleanAll}
+                    disabled={isCleaning}
+                    className="w-full inline-flex items-center justify-center gap-2 py-2 rounded-xl bg-ember-500/15 hover:bg-ember-500/25 border border-ember-500/35 text-xs font-medium text-ember-200 disabled:opacity-40 disabled:pointer-events-none transition-colors"
+                  >
+                    <Wand2 className="w-3.5 h-3.5 text-ember-400" />
+                    Cinema Clean All ({series.episodes.length} Eps, GPU)
+                  </button>
+                )}
+              </>
             )}
 
             <button
