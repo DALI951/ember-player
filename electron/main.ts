@@ -26,6 +26,7 @@ let store: LibraryStore;
 let mediaServer: MediaServer;
 let activeCleanToken: CancelToken | null = null;
 let activeCleanTaskId: string | null = null;
+let updateDownloadInProgress = false;
 
 const isDev = !app.isPackaged;
 
@@ -764,6 +765,10 @@ function registerIpcHandlers(): void {
   ipcMain.handle(
     'updater:download-install',
     async (_, payload: { downloadUrl: string; assetName?: string }) => {
+      if (updateDownloadInProgress) {
+        return;
+      }
+      updateDownloadInProgress = true;
       const taskId = crypto.randomUUID();
       try {
         await downloadAndInstallUpdate(
@@ -780,6 +785,7 @@ function registerIpcHandlers(): void {
           }
         );
       } catch (err: any) {
+        updateDownloadInProgress = false;
         sendProgress({
           taskId,
           type: 'update-download',

@@ -44,6 +44,8 @@ export const App: React.FC = () => {
   const cleanLockRef = useRef(false);
   const [toast, setToast] = useState<string | null>(null);
   const [isFullscreen, setIsFullscreen] = useState(false);
+  const [isUpdating, setIsUpdating] = useState(false);
+  const updateLockRef = useRef(false);
   const [updateInfo, setUpdateInfo] = useState<UpdateInfo | null>(null);
 
   const showToast = useCallback((msg: string) => {
@@ -150,7 +152,9 @@ export const App: React.FC = () => {
   };
 
   const handleInstallUpdate = async () => {
-    if (!updateInfo?.downloadUrl) return;
+    if (!updateInfo?.downloadUrl || updateLockRef.current) return;
+    updateLockRef.current = true;
+    setIsUpdating(true);
     showToast(`Downloading Ember Player v${updateInfo.latestVersion}...`);
     try {
       await window.emberAPI.downloadAndInstallUpdate(
@@ -158,6 +162,8 @@ export const App: React.FC = () => {
         updateInfo.assetName
       );
     } catch (err: any) {
+      updateLockRef.current = false;
+      setIsUpdating(false);
       showToast(`Update failed: ${err?.message || 'Could not download'}`);
     }
   };
@@ -428,6 +434,7 @@ export const App: React.FC = () => {
         activeTask={activeTask}
         onCancelTask={handleCancelCinemaClean}
         updateInfo={updateInfo}
+        isUpdating={isUpdating}
         onInstallUpdate={handleInstallUpdate}
         hidden={isFullscreen}
       />
@@ -517,6 +524,7 @@ export const App: React.FC = () => {
           settings={settings}
           appVersion={appVersion}
           updateInfo={updateInfo}
+          isUpdating={isUpdating}
           onCheckUpdates={handleCheckUpdates}
           onInstallUpdate={handleInstallUpdate}
           onLibraryRestored={reloadLibrary}

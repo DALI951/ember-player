@@ -20,6 +20,7 @@ interface TitleBarProps {
   activeTask?: TaskProgress | null;
   onCancelTask?: () => void;
   updateInfo?: UpdateInfo | null;
+  isUpdating?: boolean;
   onInstallUpdate?: () => void;
   hidden?: boolean;
 }
@@ -32,6 +33,7 @@ export const TitleBar: React.FC<TitleBarProps> = ({
   activeTask,
   onCancelTask,
   updateInfo,
+  isUpdating = false,
   onInstallUpdate,
   hidden,
 }) => {
@@ -91,11 +93,20 @@ export const TitleBar: React.FC<TitleBarProps> = ({
         {updateInfo?.hasUpdate && onInstallUpdate && (
           <button
             onClick={onInstallUpdate}
-            className="titlebar-no-drag inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-gradient-to-r from-ember-500 to-ember-600 hover:from-ember-400 hover:to-ember-500 text-white text-[11px] font-semibold shadow-md shadow-ember-600/30 transition-all"
-            title={`Download and install Ember Player v${updateInfo.latestVersion}`}
+            disabled={isUpdating}
+            className="titlebar-no-drag inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-gradient-to-r from-ember-500 to-ember-600 hover:from-ember-400 hover:to-ember-500 disabled:opacity-50 disabled:pointer-events-none text-white text-[11px] font-semibold shadow-md shadow-ember-600/30 transition-all"
+            title={
+              isUpdating
+                ? `Downloading v${updateInfo.latestVersion}...`
+                : `Download and install Ember Player v${updateInfo.latestVersion}`
+            }
           >
-            <DownloadCloud className="w-3.5 h-3.5" />
-            Update v{updateInfo.latestVersion}
+            {isUpdating ? (
+              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+            ) : (
+              <DownloadCloud className="w-3.5 h-3.5" />
+            )}
+            {isUpdating ? 'Updating...' : `Update v${updateInfo.latestVersion}`}
           </button>
         )}
 

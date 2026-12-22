@@ -19,6 +19,7 @@ interface SettingsModalProps {
   settings: AppSettings;
   appVersion: string;
   updateInfo: UpdateInfo | null;
+  isUpdating?: boolean;
   onCheckUpdates: () => Promise<UpdateInfo | null>;
   onInstallUpdate: () => Promise<void>;
   onLibraryRestored?: () => Promise<void>;
@@ -32,6 +33,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   settings,
   appVersion,
   updateInfo,
+  isUpdating = false,
   onCheckUpdates,
   onInstallUpdate,
   onLibraryRestored,
@@ -134,10 +136,15 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 <button
                   type="button"
                   onClick={onInstallUpdate}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-gradient-to-r from-ember-500 to-ember-600 hover:from-ember-400 hover:to-ember-500 text-white text-xs font-semibold shadow-md shadow-ember-600/30"
+                  disabled={isUpdating}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-gradient-to-r from-ember-500 to-ember-600 hover:from-ember-400 hover:to-ember-500 disabled:opacity-50 disabled:pointer-events-none text-white text-xs font-semibold shadow-md shadow-ember-600/30"
                 >
-                  <DownloadCloud className="w-3.5 h-3.5" />
-                  Install v{updateInfo.latestVersion}
+                  {isUpdating ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <DownloadCloud className="w-3.5 h-3.5" />
+                  )}
+                  {isUpdating ? 'Downloading...' : `Install v${updateInfo.latestVersion}`}
                 </button>
               ) : (
                 <button
