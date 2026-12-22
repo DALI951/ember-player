@@ -34,8 +34,14 @@ export const SeriesDetailView: React.FC<SeriesDetailViewProps> = ({
   const [scanningIntros, setScanningIntros] = useState(false);
   const [detectingWm, setDetectingWm] = useState(false);
 
+  const lastWatchedEp = series.lastWatchedEpisodeId
+    ? series.episodes.find((e) => e.id === series.lastWatchedEpisodeId)
+    : undefined;
   const nextToWatch =
-    series.episodes.find((e) => !e.watched) || series.episodes[0];
+    (lastWatchedEp && !lastWatchedEp.watched ? lastWatchedEp : undefined) ||
+    series.episodes.find((e) => !e.watched) ||
+    lastWatchedEp ||
+    series.episodes[0];
   const coverUrl = getThumbUrl(
     serverPort,
     series.coverPath || series.episodes[0]?.thumbnailPath
@@ -121,8 +127,8 @@ export const SeriesDetailView: React.FC<SeriesDetailViewProps> = ({
                   className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-gradient-to-r from-ember-500 to-ember-600 hover:from-ember-400 hover:to-ember-500 text-white text-sm font-semibold shadow-lg shadow-ember-600/30 transition-all"
                 >
                   <Play className="w-4 h-4 fill-white" />
-                  {nextToWatch.lastPosition > 5
-                    ? `Resume Ep ${nextToWatch.episodeNumber}`
+                  {nextToWatch.lastPosition > 3 && !nextToWatch.watched
+                    ? `Resume Ep ${nextToWatch.episodeNumber} (${formatTime(nextToWatch.lastPosition)})`
                     : `Play Episode ${nextToWatch.episodeNumber}`}
                 </button>
               )}

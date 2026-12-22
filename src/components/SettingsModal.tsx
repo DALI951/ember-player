@@ -1,9 +1,23 @@
 import React, { useState } from 'react';
-import { X, FastForward, Sparkles, Eraser, Keyboard } from 'lucide-react';
-import { AppSettings, WatermarkMode } from '../types';
+import {
+  X,
+  FastForward,
+  Sparkles,
+  Eraser,
+  Keyboard,
+  RefreshCw,
+  DownloadCloud,
+  CheckCircle2,
+  Loader2,
+} from 'lucide-react';
+import { AppSettings, UpdateInfo, WatermarkMode } from '../types';
 
 interface SettingsModalProps {
   settings: AppSettings;
+  appVersion: string;
+  updateInfo: UpdateInfo | null;
+  onCheckUpdates: () => Promise<UpdateInfo | null>;
+  onInstallUpdate: () => Promise<void>;
   onClose: () => void;
   onSave: (partial: Partial<AppSettings>) => Promise<void>;
 }
@@ -12,6 +26,10 @@ const SEEK_PRESETS = [5, 10, 15, 20, 30];
 
 export const SettingsModal: React.FC<SettingsModalProps> = ({
   settings,
+  appVersion,
+  updateInfo,
+  onCheckUpdates,
+  onInstallUpdate,
   onClose,
   onSave,
 }) => {
@@ -24,6 +42,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [introScanMaxMinutes, setIntroScanMaxMinutes] = useState(
     settings.introScanMaxMinutes
   );
+  const [checkingUpdate, setCheckingUpdate] = useState(false);
+  const [updateMsg, setUpdateMsg] = useState<string | null>(null);
 
   const handleSave = async () => {
     await onSave({
@@ -34,6 +54,25 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       introScanMaxMinutes,
     });
     onClose();
+  };
+
+  const handleCheck = async () => {
+    setCheckingUpdate(true);
+    setUpdateMsg(null);
+    try {
+      const info = await onCheckUpdates();
+      if (info) {
+        setUpdateMsg(
+          info.hasUpdate
+            ? `Version v${info.latestVersion} is available!`
+            : `You're up to date (v${info.currentVersion})`
+        );
+      } else {
+        setUpdateMsg('Could not reach GitHub Releases');
+      }
+    } finally {
+      setCheckingUpdate(false);
+    }
   };
 
   return (
@@ -50,6 +89,51 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         </div>
 
         <div className="p-6 space-y-5 max-h-[75vh] overflow-y-auto">
+          {/* App Updates */}
+          <div className="p-3.5 rounded-xl bg-surface-850 border border-white/[0.08] space-y-2.5">
+            <div className="flex items-center justify-between">
+              <div>
+                <div className="text-sm font-medium text-zinc-200">
+                  Ember Player Updates
+                </div>
+                <div className="text-xs text-zinc-400">
+                  Installed version: <span className="text-ember-400 font-mono">v{appVersion}</span>
+                </div>
+              </div>
+
+              {updateInfo?.hasUpdate ? (
+                <button
+                  type="button"
+                  onClick={onInstallUpdate}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-gradient-to-r from-ember-500 to-ember-600 hover:from-ember-400 hover:to-ember-500 text-white text-xs font-semibold shadow-md shadow-ember-600/30"
+                >
+                  <DownloadCloud className="w-3.5 h-3.5" />
+                  Install v{updateInfo.latestVersion}
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={handleCheck}
+                  disabled={checkingUpdate}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-surface-800 hover:bg-surface-700 border border-white/10 text-xs text-zinc-200 disabled:opacity-50"
+                >
+                  {checkingUpdate ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin text-ember-400" />
+                  ) : (
+                    <RefreshCw className="w-3.5 h-3.5 text-ember-400" />
+                  )}
+                  Check for Updates
+                </button>
+              )}
+            </div>
+            {updateMsg && (
+              <div className="flex items-center gap-1.5 text-xs text-ember-300">
+                <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                {updateMsg}
+              </div>
+            )}
+          </div>
+
           {/* Seek step */}
           <div className="space-y-2">
             <div className="flex items-center gap-2 text-sm font-medium text-zinc-200">
@@ -148,9 +232,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             <div className="grid grid-cols-3 gap-2">
               {(
                 [
-                  { id: 'inpaint', label: 'Smart Inpaint', desc: 'Border-interpolated delogo' },
-                  { id: 'blur', label: 'Soft Blur', desc: 'Smooth Gaussian blend' },
+                  { id: 'inpaint', label: 'Smart Inpaint', desc: 'Crisp texture-guided fill' },
                   { id: 'patch', label: 'Edge Patch', desc: 'Clone nearby background' },
+                  { id: 'blur', label: 'Soft Blur', desc: 'Smooth Gaussian blend' },
                 ] as const
               ).map((m) => (
                 <button

@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { AppSettings, Episode, Series, TaskProgress } from './types';
+import { AppSettings, Episode, Series, TaskProgress, UpdateInfo } from './types';
 import { TitleBar } from './components/TitleBar';
 import { LibraryView } from './components/LibraryView';
 import { SeriesDetailView } from './components/SeriesDetailView';
@@ -23,6 +23,7 @@ const FALLBACK_SETTINGS: AppSettings = {
 
 export const App: React.FC = () => {
   const [serverPort, setServerPort] = useState(0);
+  const [appVersion, setAppVersion] = useState('1.1.0');
   const [seriesList, setSeriesList] = useState<Series[]>([]);
   const [settings, setSettings] = useState<AppSettings>(FALLBACK_SETTINGS);
   const [view, setView] = useState<ViewState>({ kind: 'library' });
@@ -30,6 +31,8 @@ export const App: React.FC = () => {
   const [showSettings, setShowSettings] = useState(false);
   const [activeTask, setActiveTask] = useState<TaskProgress | null>(null);
   const [toast, setToast] = useState<string | null>(null);
+  const [isFullscreen, setIsFullscreen] = useState(false);
+  const [updateInfo, setUpdateInfo] = useState<UpdateInfo | null>(null);
 
   const showToast = (msg: string) => {
     setToast(msg);
@@ -42,13 +45,15 @@ export const App: React.FC = () => {
     Promise.all([
       window.emberAPI.getServerPort(),
       window.emberAPI.getLibrary(),
-    ]).then(([port, lib]) => {
+      window.emberAPI.getAppVersion(),
+    ]).then(([port, lib, ver]) => {
       setServerPort(port);
       setSeriesList(lib.series);
       setSettings(lib.settings);
+      setAppVersion(ver);
     });
 
-    const unsub = window.emberAPI.onTaskProgress((progress) => {
+    const unsubProgress = window.emberAPI.onTaskProgress((progress) => {
       setActiveTask(progress);
       if (progress.status === 'done') {
         showToast(progress.message);
@@ -63,7 +68,28 @@ export const App: React.FC = () => {
       }
     });
 
-    return unsub;
+    const unsubFs = window.emberAPI.onFullscreenChange((fs) => {
+      setIsFullscreen(fs);
+    });
+
+    // Silent background update check 3 seconds after launch
+    const updateTimer = window.setTimeout(() => {
+      window.emberAPI
+        .checkForUpdates()
+        .then((info) => {
+          setUpdateInfo(info);
+          if (info.hasUpdate) {
+            showToast(`Ember Player v${info.latestVersion} is available!`);
+          }
+        })
+        .catch(() => {});
+    }, 3000);
+
+    return () => {
+      unsubProgress();
+      unsubFs();
+      window.clearTimeout(updateTimer);
+    };
   }, []);
 
   const replaceSeriesInState = (updated: Series) => {
@@ -72,6 +98,29 @@ export const App: React.FC = () => {
       if (!exists) return [updated, ...prev];
       return prev.map((s) => (s.id === updated.id ? updated : s));
     });
+  };
+
+  const handleCheckUpdates = async (): Promise<UpdateInfo | null> => {
+    try {
+      const info = await window.emberAPI.checkForUpdates();
+      setUpdateInfo(info);
+      return info;
+    } catch {
+      return null;
+    }
+  };
+
+  const handleInstallUpdate = async () => {
+    if (!updateInfo?.downloadUrl) return;
+    showToast(`Downloading Ember Player v${updateInfo.latestVersion}...`);
+    try {
+      await window.emberAPI.downloadAndInstallUpdate(
+        updateInfo.downloadUrl,
+        updateInfo.assetName
+      );
+    } catch (err: any) {
+      showToast(`Update failed: ${err?.message || 'Could not download'}`);
+    }
   };
 
   const handleCreateSeries = async (payload: {
@@ -121,9 +170,10 @@ export const App: React.FC = () => {
   };
 
   const handleDetectWatermarksForSeries = async (series: Series) => {
-    const sampleEp = series.episodes[0];
-    if (!sampleEp) return;
-    const detected = await window.emberAPI.detectWatermarks(sampleEp.filePath);
+    if (series.episodes.length === 0) return;
+    // Pass up to 3 episodes so shared & moving corner watermarks are detected accurately
+    const samplePaths = series.episodes.slice(0, 3).map((e) => e.filePath);
+    const detected = await window.emberAPI.detectWatermarks(samplePaths);
     if (detected.length > 0) {
       const updated = await window.emberAPI.updateWatermarks(
         series.id,
@@ -136,9 +186,16 @@ export const App: React.FC = () => {
   };
 
   const handleQuickPlay = (series: Series) => {
-    const nextEp = series.episodes.find((e) => !e.watched) || series.episodes[0];
-    if (nextEp) {
-      setView({ kind: 'player', seriesId: series.id, episodeId: nextEp.id });
+    const lastEp = series.lastWatchedEpisodeId
+      ? series.episodes.find((e) => e.id === series.lastWatchedEpisodeId)
+      : undefined;
+    const targetEp =
+      (lastEp && !lastEp.watched ? lastEp : undefined) ||
+      series.episodes.find((e) => !e.watched) ||
+      lastEp ||
+      series.episodes[0];
+    if (targetEp) {
+      setView({ kind: 'player', seriesId: series.id, episodeId: targetEp.id });
     }
   };
 
@@ -172,6 +229,9 @@ export const App: React.FC = () => {
         }}
         onOpenSettings={() => setShowSettings(true)}
         activeTask={activeTask}
+        updateInfo={updateInfo}
+        onInstallUpdate={handleInstallUpdate}
+        hidden={isFullscreen}
       />
 
       {view.kind === 'library' && (
@@ -224,12 +284,15 @@ export const App: React.FC = () => {
       {showSettings && (
         <SettingsModal
           settings={settings}
+          appVersion={appVersion}
+          updateInfo={updateInfo}
+          onCheckUpdates={handleCheckUpdates}
+          onInstallUpdate={handleInstallUpdate}
           onClose={() => setShowSettings(false)}
           onSave={handleSaveSettings}
         />
       )}
 
-      {/* Global Toast Notification */}
       {toast && (
         <div className="fixed bottom-5 left-1/2 -translate-x-1/2 z-50 px-4 py-2.5 rounded-xl bg-surface-900/95 border border-ember-500/40 text-xs font-medium text-ember-100 shadow-2xl backdrop-blur-md">
           {toast}

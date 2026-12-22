@@ -7,8 +7,9 @@ import {
   Settings,
   ChevronLeft,
   Loader2,
+  DownloadCloud,
 } from 'lucide-react';
-import { TaskProgress } from '../types';
+import { TaskProgress, UpdateInfo } from '../types';
 
 interface TitleBarProps {
   title?: string;
@@ -16,6 +17,8 @@ interface TitleBarProps {
   onBack?: () => void;
   onOpenSettings: () => void;
   activeTask?: TaskProgress | null;
+  updateInfo?: UpdateInfo | null;
+  onInstallUpdate?: () => void;
   hidden?: boolean;
 }
 
@@ -25,6 +28,8 @@ export const TitleBar: React.FC<TitleBarProps> = ({
   onBack,
   onOpenSettings,
   activeTask,
+  updateInfo,
+  onInstallUpdate,
   hidden,
 }) => {
   if (hidden) return null;
@@ -68,6 +73,17 @@ export const TitleBar: React.FC<TitleBarProps> = ({
               {activeTask.progress}%
             </span>
           </div>
+        )}
+
+        {updateInfo?.hasUpdate && onInstallUpdate && (
+          <button
+            onClick={onInstallUpdate}
+            className="titlebar-no-drag inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-gradient-to-r from-ember-500 to-ember-600 hover:from-ember-400 hover:to-ember-500 text-white text-[11px] font-semibold shadow-md shadow-ember-600/30 transition-all"
+            title={`Download and install Ember Player v${updateInfo.latestVersion}`}
+          >
+            <DownloadCloud className="w-3.5 h-3.5" />
+            Update v{updateInfo.latestVersion}
+          </button>
         )}
 
         <button

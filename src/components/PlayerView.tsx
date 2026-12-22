@@ -81,6 +81,12 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
   const [playbackRate, setPlaybackRate] = useState(1);
   const [isFullscreen, setIsFullscreen] = useState(false);
 
+  // Refs for reliable resume & progress saving
+  const pendingResumeRef = useRef<number>(0);
+  const currentTimeRef = useRef<number>(0);
+  const durationRef = useRef<number>(episode.duration || 0);
+  const lastSavedRef = useRef<number>(-1);
+
   // Controls visibility
   const [controlsVisible, setControlsVisible] = useState(true);
   const hideTimerRef = useRef<number | null>(null);
@@ -119,7 +125,12 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
   const wmEnabled = series.watermarkRemovalEnabled;
   const wmMode = series.watermarkMode || settings.watermarkDefaultMode;
 
-  // Probe media file whenever episode changes
+  // Keep fullscreen state synced with Electron window events
+  useEffect(() => {
+    return window.emberAPI.onFullscreenChange((fs) => setIsFullscreen(fs));
+  }, []);
+
+  // Probe media file whenever episode changes & prepare exact resume position
   useEffect(() => {
     let cancelled = false;
     introSkippedForEpRef.current = null;
@@ -127,36 +138,50 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
     setSelectedAudioTrack(0);
     setSelectedSubTrack(-1);
     setExternalSubPath(null);
-    setStreamOffset(0);
+
+    const savedPos =
+      episode.lastPosition > 2 &&
+      (!episode.duration || episode.lastPosition < episode.duration - 10)
+        ? episode.lastPosition
+        : 0;
+
+    pendingResumeRef.current = savedPos;
+    currentTimeRef.current = savedPos;
+    durationRef.current = episode.duration || 0;
+    lastSavedRef.current = savedPos;
+    setStreamOffset(savedPos);
     setDuration(episode.duration || 0);
-    setCurrentTime(episode.lastPosition > 5 ? episode.lastPosition : 0);
+    setCurrentTime(savedPos);
 
     window.emberAPI
       .probeFile(episode.filePath)
       .then((info) => {
         if (cancelled) return;
         setMediaInfo(info);
-        if (info.duration > 0) setDuration(info.duration);
+        if (info.duration > 0) {
+          setDuration(info.duration);
+          durationRef.current = info.duration;
+        }
         setUseStream(info.needsRemux);
 
-        // Auto-select first text subtitle track if anime has embedded subs
         const firstTextSub = info.subtitleTracks.find((t) => t.isText);
         if (firstTextSub) {
           setSelectedSubTrack(firstTextSub.index);
         }
 
-        // Resume from last saved position if > 5s and not at the very end
         const resumePos =
-          episode.lastPosition > 5 &&
+          episode.lastPosition > 2 &&
           info.duration > 0 &&
-          episode.lastPosition < info.duration - 15
+          episode.lastPosition < info.duration - 10
             ? episode.lastPosition
             : 0;
 
+        pendingResumeRef.current = resumePos;
         if (info.needsRemux) {
           setStreamOffset(resumePos);
-        } else if (videoRef.current && resumePos > 0) {
+        } else if (videoRef.current && videoRef.current.readyState >= 1 && resumePos > 0) {
           videoRef.current.currentTime = resumePos;
+          pendingResumeRef.current = 0;
         }
       })
       .catch(() => {
@@ -222,20 +247,34 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
     if (v) v.playbackRate = playbackRate;
   }, [playbackRate]);
 
-  // Periodically save playback progress
+  const saveCurrentProgress = useCallback(
+    (force = false) => {
+      const pos = currentTimeRef.current;
+      const dur = durationRef.current;
+      if (pos < 1 || dur <= 0) return;
+      if (!force && Math.abs(pos - lastSavedRef.current) < 1.5) return;
+      lastSavedRef.current = pos;
+      window.emberAPI
+        .updateProgress(series.id, episode.id, pos, dur)
+        .then((updated) => {
+          if (updated) onSeriesUpdated(updated);
+        })
+        .catch(() => {});
+    },
+    [series.id, episode.id, onSeriesUpdated]
+  );
+
+  // Periodically save playback progress + save on unmount / window close
   useEffect(() => {
-    const interval = window.setInterval(() => {
-      if (currentTime > 2 && duration > 0) {
-        window.emberAPI.updateProgress(series.id, episode.id, currentTime, duration);
-      }
-    }, 5000);
+    const interval = window.setInterval(() => saveCurrentProgress(false), 3000);
+    const handleUnload = () => saveCurrentProgress(true);
+    window.addEventListener('beforeunload', handleUnload);
     return () => {
       window.clearInterval(interval);
-      if (currentTime > 2 && duration > 0) {
-        window.emberAPI.updateProgress(series.id, episode.id, currentTime, duration);
-      }
+      window.removeEventListener('beforeunload', handleUnload);
+      saveCurrentProgress(true);
     };
-  }, [series.id, episode.id, currentTime, duration]);
+  }, [saveCurrentProgress]);
 
   const showSeekFlash = (label: string) => {
     setSeekBadge(label);
@@ -306,9 +345,11 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
     if (!v) return;
     const actualTime = useStream ? streamOffset + v.currentTime : v.currentTime;
     setCurrentTime(actualTime);
+    currentTimeRef.current = actualTime;
 
     if (!useStream && v.duration && Number.isFinite(v.duration)) {
       setDuration(v.duration);
+      durationRef.current = v.duration;
     }
 
     // Automatic Intro Skip
@@ -332,7 +373,8 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
 
   const handleEnded = () => {
     setPlaying(false);
-    window.emberAPI.updateProgress(series.id, episode.id, duration, duration);
+    currentTimeRef.current = durationRef.current;
+    saveCurrentProgress(true);
     if (settings.autoPlayNext && nextEp) {
       onSelectEpisode(nextEp);
     }
@@ -360,13 +402,18 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
   const handleDetectWm = async () => {
     setDetectingWm(true);
     try {
-      const detected = await window.emberAPI.detectWatermarks(episode.filePath);
+      // Sample current episode + up to 2 other episodes so shared/moving corner watermarks are detected accurately
+      const samplePaths = [
+        episode.filePath,
+        ...series.episodes.filter((e) => e.id !== episode.id).slice(0, 2).map((e) => e.filePath),
+      ];
+      const detected = await window.emberAPI.detectWatermarks(samplePaths);
       if (detected.length > 0) {
         const manualKept = activeRegions.filter((r) => r.source === 'manual');
         await persistWatermarks([...detected, ...manualKept], true, wmMode);
         setWmEditMode(true);
       } else {
-        setWmEditMode(true);
+        showSeekFlash('No Corner Watermark Found');
       }
     } finally {
       setDetectingWm(false);
@@ -560,8 +607,19 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
           autoPlay
           playsInline
           crossOrigin="anonymous"
+          onLoadedMetadata={() => {
+            const v = videoRef.current;
+            if (!v) return;
+            if (!useStream && pendingResumeRef.current > 1) {
+              v.currentTime = pendingResumeRef.current;
+              pendingResumeRef.current = 0;
+            }
+          }}
           onPlay={() => setPlaying(true)}
-          onPause={() => setPlaying(false)}
+          onPause={() => {
+            setPlaying(false);
+            saveCurrentProgress(true);
+          }}
           onTimeUpdate={handleTimeUpdate}
           onEnded={handleEnded}
           className="w-full h-full object-contain"
