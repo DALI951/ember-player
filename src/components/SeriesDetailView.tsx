@@ -14,6 +14,8 @@ import {
   Layers,
   Wand2,
   Square,
+  ChevronLeft,
+  Minimize,
 } from 'lucide-react';
 import { Episode, Series, SeriesFileHealth } from '../types';
 import { formatTime, getThumbUrl } from '../utils/format';
@@ -22,6 +24,9 @@ interface SeriesDetailViewProps {
   series: Series;
   health?: SeriesFileHealth;
   serverPort: number;
+  isFullscreen?: boolean;
+  onBack: () => void;
+  onExitFullscreen?: () => void;
   onPlayEpisode: (series: Series, episode: Episode) => void;
   onAddEpisodes: (seriesId: string) => Promise<void>;
   onAddFolder: (seriesId: string) => Promise<void>;
@@ -40,6 +45,9 @@ export const SeriesDetailView: React.FC<SeriesDetailViewProps> = ({
   series,
   health,
   serverPort,
+  isFullscreen = false,
+  onBack,
+  onExitFullscreen,
   onPlayEpisode,
   onAddEpisodes,
   onAddFolder,
@@ -222,6 +230,29 @@ export const SeriesDetailView: React.FC<SeriesDetailViewProps> = ({
           />
         )}
         <div className="absolute inset-0 bg-gradient-to-r from-surface-950 via-surface-950/85 to-surface-950/60 pointer-events-none" />
+
+        {/* Top Back / Fullscreen Navigation Row */}
+        <div className="relative flex items-center justify-between gap-3 mb-5">
+          <button
+            onClick={onBack}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-surface-900/90 hover:bg-white/10 text-zinc-200 hover:text-white border border-white/10 text-xs font-medium transition-colors"
+            title="Back to Library"
+          >
+            <ChevronLeft className="w-4 h-4" />
+            Back to Library
+          </button>
+
+          {isFullscreen && onExitFullscreen && (
+            <button
+              onClick={onExitFullscreen}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-surface-900/90 hover:bg-white/10 text-zinc-300 hover:text-white border border-white/10 text-xs font-medium transition-colors"
+              title="Exit Fullscreen"
+            >
+              <Minimize className="w-3.5 h-3.5" />
+              Exit Fullscreen
+            </button>
+          )}
+        </div>
 
         <div className="relative flex flex-col md:flex-row gap-6 items-start md:items-center">
           <div className="w-56 aspect-video rounded-xl overflow-hidden bg-surface-850 border border-white/10 shadow-2xl shrink-0">

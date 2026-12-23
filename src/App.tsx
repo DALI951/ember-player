@@ -427,6 +427,8 @@ export const App: React.FC = () => {
           seriesList={seriesList}
           fileHealth={fileHealth}
           serverPort={serverPort}
+          isFullscreen={isFullscreen}
+          onExitFullscreen={() => window.emberAPI.toggleFullscreen()}
           onOpenAddModal={() => setShowAddModal(true)}
           onSelectSeries={(s) => setView({ kind: 'series', seriesId: s.id })}
           onQuickPlay={handleQuickPlay}
@@ -440,6 +442,9 @@ export const App: React.FC = () => {
           series={activeSeries}
           health={fileHealth[activeSeries.id]}
           serverPort={serverPort}
+          isFullscreen={isFullscreen}
+          onBack={() => setView({ kind: 'library' })}
+          onExitFullscreen={() => window.emberAPI.toggleFullscreen()}
           onPlayEpisode={(s, ep) =>
             setView({ kind: 'player', seriesId: s.id, episodeId: ep.id })
           }

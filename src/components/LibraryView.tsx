@@ -12,6 +12,7 @@ import {
   Settings,
   AlertTriangle,
   Layers,
+  Minimize,
 } from 'lucide-react';
 import { Series, SeriesFileHealth } from '../types';
 import { getThumbUrl } from '../utils/format';
@@ -20,6 +21,8 @@ interface LibraryViewProps {
   seriesList: Series[];
   fileHealth: Record<string, SeriesFileHealth>;
   serverPort: number;
+  isFullscreen?: boolean;
+  onExitFullscreen?: () => void;
   onOpenAddModal: () => void;
   onSelectSeries: (series: Series) => void;
   onQuickPlay: (series: Series) => void;
@@ -31,6 +34,8 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
   seriesList,
   fileHealth,
   serverPort,
+  isFullscreen = false,
+  onExitFullscreen,
   onOpenAddModal,
   onSelectSeries,
   onQuickPlay,
@@ -72,6 +77,17 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
         </div>
 
         <div className="flex items-center gap-3">
+          {isFullscreen && onExitFullscreen && (
+            <button
+              onClick={onExitFullscreen}
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-surface-850 hover:bg-surface-800 border border-white/10 text-zinc-300 hover:text-white text-xs font-medium transition-colors"
+              title="Exit Fullscreen"
+            >
+              <Minimize className="w-3.5 h-3.5" />
+              Exit Fullscreen
+            </button>
+          )}
+
           {seriesList.length > 0 && (
             <div className="relative">
               <Search className="w-4 h-4 text-zinc-500 absolute left-3 top-1/2 -translate-y-1/2" />
