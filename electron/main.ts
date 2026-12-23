@@ -10,8 +10,6 @@ import {
   CancelToken,
   cinemaCleanEpisodeFile,
   createCancelToken,
-  detectEpisodeWatermarks,
-  detectWatermarks,
   exportCleanVideo,
 } from './watermarkDetector';
 import { detectBestGpuProfile } from './gpuAccel';
@@ -355,69 +353,6 @@ function registerIpcHandlers(): void {
 
   ipcMain.handle('media:probe', (_, filePath: string) => probeMedia(filePath));
 
-  ipcMain.handle('watermark:detect', async (_, filePaths: string[] | string) => {
-    const paths = Array.isArray(filePaths) ? filePaths : [filePaths];
-    const taskId = crypto.randomUUID();
-    try {
-      const regions = await detectWatermarks(paths, (progress, message) => {
-        sendProgress({
-          taskId,
-          type: 'watermark-detect',
-          status: progress >= 100 ? 'done' : 'running',
-          progress,
-          message,
-        });
-      });
-      return regions;
-    } catch (err: any) {
-      sendProgress({
-        taskId,
-        type: 'watermark-detect',
-        status: 'error',
-        progress: 100,
-        message: err?.message || 'Watermark detection failed',
-      });
-      throw err;
-    }
-  });
-
-  ipcMain.handle(
-    'watermark:detect-episode',
-    async (_, payload: { seriesId: string; episodeId: string }) => {
-      const series = store.getSeries(payload.seriesId);
-      const ep = series?.episodes.find((e) => e.id === payload.episodeId);
-      if (!series || !ep || !fs.existsSync(ep.filePath)) return null;
-
-      const taskId = crypto.randomUUID();
-      try {
-        const detected = await detectEpisodeWatermarks(ep.filePath, (progress, message) => {
-          sendProgress({
-            taskId,
-            type: 'watermark-detect',
-            status: progress >= 100 ? 'done' : 'running',
-            progress,
-            message,
-          });
-        });
-        const cleanRegions: WatermarkRegion[] = detected.map(
-          ({ sampleMask: _m, sampleW: _w, sampleH: _h, ...r }) => r
-        );
-        const existingManual = (ep.watermarkOverride ?? []).filter((r) => r.source === 'manual');
-        const merged = [...cleanRegions, ...existingManual];
-        return store.updateEpisodeWatermarks(series.id, ep.id, merged) || null;
-      } catch (err: any) {
-        sendProgress({
-          taskId,
-          type: 'watermark-detect',
-          status: 'error',
-          progress: 100,
-          message: err?.message || 'Episode watermark detection failed',
-        });
-        throw err;
-      }
-    }
-  );
-
   ipcMain.handle(
     'watermark:update',
     (
@@ -427,13 +362,15 @@ function registerIpcHandlers(): void {
         watermarks: WatermarkRegion[];
         enabled?: boolean;
         mode?: WatermarkMode;
+        clearEpisodeId?: string;
       }
     ) =>
       store.updateSeriesWatermarks(
         payload.seriesId,
         payload.watermarks,
         payload.enabled,
-        payload.mode
+        payload.mode,
+        payload.clearEpisodeId
       ) || null
   );
 
@@ -519,7 +456,12 @@ function registerIpcHandlers(): void {
     'watermark:cinema-clean-episode',
     async (
       _,
-      payload: { seriesId: string; episodeId: string; replaceOriginal?: boolean }
+      payload: {
+        seriesId: string;
+        episodeId: string;
+        replaceOriginal?: boolean;
+        regions?: WatermarkRegion[];
+      }
     ) => {
       if (activeCleanToken) {
         return { busy: true };
@@ -534,10 +476,13 @@ function registerIpcHandlers(): void {
       activeCleanTaskId = taskId;
 
       const replaceOriginal = payload.replaceOriginal !== false;
-      const manualRegions = [
-        ...series.watermarks.filter((w) => w.source === 'manual' && w.enabled),
-        ...(ep.watermarkOverride || []).filter((w) => w.source === 'manual' && w.enabled),
-      ];
+      const sourceRegions =
+        payload.regions !== undefined
+          ? payload.regions
+          : ep.watermarkOverride !== undefined
+          ? ep.watermarkOverride
+          : series.watermarks;
+      const manualRegions = sourceRegions.filter((w) => w.enabled);
 
       try {
         const res = await cinemaCleanEpisodeFile({
@@ -654,10 +599,9 @@ function registerIpcHandlers(): void {
           const basePct = (i / targets.length) * 100;
           const slicePct = 100 / targets.length;
 
-          const manualRegions = [
-            ...series.watermarks.filter((w) => w.source === 'manual' && w.enabled),
-            ...(ep.watermarkOverride || []).filter((w) => w.source === 'manual' && w.enabled),
-          ];
+          const epSourceRegions =
+            ep.watermarkOverride !== undefined ? ep.watermarkOverride : series.watermarks;
+          const manualRegions = epSourceRegions.filter((w) => w.enabled);
 
           try {
             const res = await cinemaCleanEpisodeFile({

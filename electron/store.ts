@@ -304,7 +304,8 @@ export class LibraryStore {
     seriesId: string,
     watermarks: WatermarkRegion[],
     enabled?: boolean,
-    mode?: WatermarkMode
+    mode?: WatermarkMode,
+    clearEpisodeId?: string
   ): Series | undefined {
     const series = this.getSeries(seriesId);
     if (!series) return undefined;
@@ -314,6 +315,12 @@ export class LibraryStore {
     }
     if (mode) {
       series.watermarkMode = mode;
+    }
+    if (clearEpisodeId) {
+      const ep = series.episodes.find((e) => e.id === clearEpisodeId);
+      if (ep) {
+        ep.watermarkOverride = undefined;
+      }
     }
     series.updatedAt = Date.now();
     this.save();

@@ -187,13 +187,12 @@ export interface EmberAPI {
     duration?: number
   ) => Promise<Series | null>;
   probeFile: (filePath: string) => Promise<MediaInfo>;
-  detectWatermarks: (filePaths: string[]) => Promise<WatermarkRegion[]>;
-  detectEpisodeWatermarks: (seriesId: string, episodeId: string) => Promise<Series | null>;
   updateWatermarks: (
     seriesId: string,
     watermarks: WatermarkRegion[],
     enabled?: boolean,
-    mode?: WatermarkMode
+    mode?: WatermarkMode,
+    clearEpisodeId?: string
   ) => Promise<Series | null>;
   updateEpisodeWatermarks: (
     seriesId: string,
@@ -208,7 +207,8 @@ export interface EmberAPI {
   cinemaCleanEpisode: (
     seriesId: string,
     episodeId: string,
-    replaceOriginal?: boolean
+    replaceOriginal?: boolean,
+    regions?: WatermarkRegion[]
   ) => Promise<{
     series?: Series;
     detectedCount?: number;

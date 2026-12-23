@@ -60,13 +60,12 @@ export interface EmberAPI {
     duration?: number
   ) => Promise<Series | null>;
   probeFile: (filePath: string) => Promise<MediaInfo>;
-  detectWatermarks: (filePaths: string[]) => Promise<WatermarkRegion[]>;
-  detectEpisodeWatermarks: (seriesId: string, episodeId: string) => Promise<Series | null>;
   updateWatermarks: (
     seriesId: string,
     watermarks: WatermarkRegion[],
     enabled?: boolean,
-    mode?: WatermarkMode
+    mode?: WatermarkMode,
+    clearEpisodeId?: string
   ) => Promise<Series | null>;
   updateEpisodeWatermarks: (
     seriesId: string,
@@ -81,7 +80,8 @@ export interface EmberAPI {
   cinemaCleanEpisode: (
     seriesId: string,
     episodeId: string,
-    replaceOriginal?: boolean
+    replaceOriginal?: boolean,
+    regions?: WatermarkRegion[]
   ) => Promise<{
     series?: Series;
     detectedCount?: number;
@@ -152,19 +152,17 @@ const api: EmberAPI = {
       duration,
     }),
   probeFile: (filePath) => ipcRenderer.invoke('media:probe', filePath),
-  detectWatermarks: (filePaths) => ipcRenderer.invoke('watermark:detect', filePaths),
-  detectEpisodeWatermarks: (seriesId, episodeId) =>
-    ipcRenderer.invoke('watermark:detect-episode', { seriesId, episodeId }),
-  updateWatermarks: (seriesId, watermarks, enabled, mode) =>
-    ipcRenderer.invoke('watermark:update', { seriesId, watermarks, enabled, mode }),
+  updateWatermarks: (seriesId, watermarks, enabled, mode, clearEpisodeId) =>
+    ipcRenderer.invoke('watermark:update', { seriesId, watermarks, enabled, mode, clearEpisodeId }),
   updateEpisodeWatermarks: (seriesId, episodeId, watermarks) =>
     ipcRenderer.invoke('watermark:update-episode', { seriesId, episodeId, watermarks }),
   exportCleanVideo: (payload) => ipcRenderer.invoke('watermark:export', payload),
-  cinemaCleanEpisode: (seriesId, episodeId, replaceOriginal = true) =>
+  cinemaCleanEpisode: (seriesId, episodeId, replaceOriginal = true, regions) =>
     ipcRenderer.invoke('watermark:cinema-clean-episode', {
       seriesId,
       episodeId,
       replaceOriginal,
+      regions,
     }),
   cinemaCleanSeries: (seriesId, replaceOriginal = true, forceReclean = false) =>
     ipcRenderer.invoke('watermark:cinema-clean-series', {
