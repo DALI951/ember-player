@@ -56,11 +56,13 @@ interface PlayerViewProps {
   onSeriesUpdated: (updated: Series) => void;
   onOpenSettings: () => void;
   onRelocateSeries: (seriesId: string) => Promise<void>;
+  onWmEditModeChange?: (editing: boolean) => void;
   isCleaning: boolean;
   onCinemaCleanEpisode: (
     seriesId: string,
     episodeId: string,
-    replaceOriginal?: boolean
+    replaceOriginal?: boolean,
+    regions?: WatermarkRegion[]
   ) => Promise<{
     series?: Series;
     detectedCount?: number;
@@ -83,6 +85,7 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
   onSeriesUpdated,
   onOpenSettings,
   onRelocateSeries,
+  onWmEditModeChange,
   isCleaning,
   onCinemaCleanEpisode,
   onCinemaCleanAll,
@@ -125,7 +128,9 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
 
   // Watermark states
   const [wmEditMode, setWmEditMode] = useState(false);
-  const [detectingWm, setDetectingWm] = useState(false);
+  const [saveWmToAnime, setSaveWmToAnime] = useState(true);
+  const [tempRegions, setTempRegions] = useState<WatermarkRegion[] | null>(null);
+  const [isDraggingWm, setIsDraggingWm] = useState(false);
   const [exporting, setExporting] = useState(false);
   const [videoVersion, setVideoVersion] = useState(0);
 
@@ -147,12 +152,27 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
       ? series.episodes[epIndex + 1]
       : null;
 
-  const activeRegions =
+  const savedRegions =
     episode.watermarkOverride !== undefined ? episode.watermarkOverride : series.watermarks;
-  const wmEnabled = episode.watermarkCleaned
-    ? activeRegions.some((r) => r.enabled)
-    : series.watermarkRemovalEnabled;
+  const activeRegions = tempRegions !== null ? tempRegions : savedRegions;
+  const wmEnabled =
+    tempRegions !== null
+      ? tempRegions.some((r) => r.enabled)
+      : episode.watermarkCleaned
+      ? activeRegions.some((r) => r.enabled)
+      : series.watermarkRemovalEnabled;
   const wmMode = series.watermarkMode || settings.watermarkDefaultMode;
+
+  // Notify parent when entering/leaving clean watermark box selection mode (hides TitleBar too)
+  useEffect(() => {
+    onWmEditModeChange?.(wmEditMode);
+  }, [wmEditMode, onWmEditModeChange]);
+
+  useEffect(() => {
+    return () => {
+      onWmEditModeChange?.(false);
+    };
+  }, [onWmEditModeChange]);
 
   // Keep fullscreen state synced with Electron window events
   useEffect(() => {
@@ -164,6 +184,9 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
     let cancelled = false;
     introSkippedForEpRef.current = null;
     setSkippedToast(null);
+    setTempRegions(null);
+    setWmEditMode(false);
+    setIsDraggingWm(false);
     setSelectedAudioTrack(0);
     setSelectedSubTrack(-1);
     setExternalSubPath(null);
@@ -350,11 +373,12 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
     setIsFullscreen(next);
   }, []);
 
-  // Auto-hide controls on mouse inactivity
+  // Auto-hide controls on mouse inactivity (and keep completely hidden in watermark box selection mode)
   const bumpControls = useCallback(() => {
+    if (wmEditMode) return;
     setControlsVisible(true);
     if (hideTimerRef.current) window.clearTimeout(hideTimerRef.current);
-    if (!wmEditMode && !showWatermarkPanel && !showEpisodes && !showIntroPopover) {
+    if (!showWatermarkPanel && !showEpisodes && !showIntroPopover) {
       hideTimerRef.current = window.setTimeout(() => {
         if (videoRef.current && !videoRef.current.paused) {
           setControlsVisible(false);
@@ -364,7 +388,10 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
   }, [wmEditMode, showWatermarkPanel, showEpisodes, showIntroPopover]);
 
   useEffect(() => {
-    if (wmEditMode || showWatermarkPanel || showEpisodes || showIntroPopover) {
+    if (wmEditMode) {
+      setControlsVisible(false);
+      if (hideTimerRef.current) window.clearTimeout(hideTimerRef.current);
+    } else if (showWatermarkPanel || showEpisodes || showIntroPopover) {
       setControlsVisible(true);
       if (hideTimerRef.current) window.clearTimeout(hideTimerRef.current);
     }
@@ -411,71 +438,106 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
     }
   };
 
-  // Watermark handlers (per-episode by default so different episodes can have different/moving watermarks)
-  const persistEpisodeWatermarks = async (nextRegions: WatermarkRegion[]) => {
-    const updated = await window.emberAPI.updateEpisodeWatermarks(
-      series.id,
-      episode.id,
-      nextRegions
-    );
-    if (updated) onSeriesUpdated(updated);
+  // Watermark handlers (saved per anime by default unless user selects "Don't save")
+  const enterWmEditMode = () => {
+    setShowWatermarkPanel(false);
+    setShowIntroPopover(false);
+    setShowEpisodes(false);
+    setShowAudioMenu(false);
+    setShowSubMenu(false);
+    setControlsVisible(false);
+    setWmEditMode(true);
   };
 
-  const persistWatermarks = async (
+  const exitWmEditMode = () => {
+    setWmEditMode(false);
+    setIsDraggingWm(false);
+    setControlsVisible(true);
+  };
+
+  const persistAnimeWatermarks = async (
     nextRegions: WatermarkRegion[],
     nextEnabled = wmEnabled,
-    nextMode: WatermarkMode = wmMode
+    nextMode: WatermarkMode = wmMode,
+    clearEpisodeId?: string
   ) => {
     const updated = await window.emberAPI.updateWatermarks(
       series.id,
       nextRegions,
       nextEnabled,
-      nextMode
+      nextMode,
+      clearEpisodeId
     );
     if (updated) onSeriesUpdated(updated);
   };
 
-  const handleToggleWm = () => {
-    persistWatermarks(series.watermarks, !series.watermarkRemovalEnabled, wmMode);
+  const handleChangeRegions = (nextRegions: WatermarkRegion[]) => {
+    if (saveWmToAnime) {
+      setTempRegions(null);
+      const shouldEnable = nextRegions.some((r) => r.enabled)
+        ? true
+        : series.watermarkRemovalEnabled;
+      persistAnimeWatermarks(nextRegions, shouldEnable, wmMode, episode.id);
+    } else {
+      setTempRegions(nextRegions);
+    }
   };
 
-  const handleDetectWm = async () => {
-    setDetectingWm(true);
-    try {
-      const updated = await window.emberAPI.detectEpisodeWatermarks(series.id, episode.id);
-      if (updated) {
-        onSeriesUpdated(updated);
-        const ep = updated.episodes.find((e) => e.id === episode.id);
-        const count = ep?.watermarkOverride?.length || 0;
-        if (count > 0) {
-          setWmEditMode(true);
-          showSeekFlash(`Detected ${count} Watermark${count > 1 ? 's' : ''}`);
-        } else {
-          showSeekFlash('No Watermark Found');
-        }
-      }
-    } finally {
-      setDetectingWm(false);
+  const handleToggleSaveToAnime = (nextSave: boolean) => {
+    setSaveWmToAnime(nextSave);
+    if (nextSave && tempRegions !== null) {
+      const toSave = tempRegions;
+      setTempRegions(null);
+      persistAnimeWatermarks(
+        toSave,
+        toSave.some((r) => r.enabled) ? true : series.watermarkRemovalEnabled,
+        wmMode,
+        episode.id
+      );
+      showSeekFlash('Saved for this anime');
     }
+  };
+
+  const handleClearBoxes = () => {
+    if (saveWmToAnime) {
+      setTempRegions(null);
+      persistAnimeWatermarks([], series.watermarkRemovalEnabled, wmMode, episode.id);
+    } else {
+      setTempRegions([]);
+    }
+  };
+
+  const handleToggleWm = () => {
+    if (tempRegions !== null) {
+      const anyEnabled = tempRegions.some((r) => r.enabled);
+      setTempRegions(tempRegions.map((r) => ({ ...r, enabled: !anyEnabled })));
+      return;
+    }
+    persistAnimeWatermarks(series.watermarks, !series.watermarkRemovalEnabled, wmMode);
   };
 
   const handleCinemaCleanEpisode = async () => {
     if (isCleaning) return;
+    if (!activeRegions.some((r) => r.enabled)) {
+      alert('Please select at least one watermark box first (Watermark → Select Area).');
+      return;
+    }
     if (
       !confirm(
-        `Cinema Clean "${episode.title}"?\n\nEmber Player will detect all static, multiple, and moving watermarks on your GPU and permanently remove them using pixel-exact mask inpainting.`
+        `Cinema Clean "${episode.title}"?\n\nEmber Player will permanently remove your selected watermark box(es) on your GPU.`
       )
     ) {
       return;
     }
     videoRef.current?.pause();
     try {
-      const res = await onCinemaCleanEpisode(series.id, episode.id, true);
+      const res = await onCinemaCleanEpisode(series.id, episode.id, true, activeRegions);
       if (res && !res.cancelled && !res.busy) {
+        setTempRegions(null);
         setVideoVersion((v) => v + 1);
         showSeekFlash(
           res.skippedClean
-            ? 'Already Clean!'
+            ? 'No Watermark Box Selected'
             : `Cinema Cleaned (${res.detectedCount || 0} removed)!`
         );
       }
@@ -486,9 +548,16 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
 
   const handleCinemaCleanAll = async () => {
     if (isCleaning) return;
+    const hasSavedBoxes =
+      series.watermarks.some((w) => w.enabled) ||
+      series.episodes.some((e) => (e.watermarkOverride || []).some((w) => w.enabled));
+    if (!hasSavedBoxes) {
+      alert('Please select and save a watermark box for this anime first.');
+      return;
+    }
     if (
       !confirm(
-        `Cinema Clean ALL ${series.episodes.length} episodes in "${series.title}"?\n\nEach episode is analyzed individually on your GPU for different positions, multiple logos, and moving watermarks, then cleaned permanently.`
+        `Cinema Clean ALL ${series.episodes.length} episodes in "${series.title}"?\n\nYour saved watermark box(es) will be permanently removed from every episode on your GPU.`
       )
     ) {
       return;
@@ -504,7 +573,7 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
 
   const handleExportClean = async () => {
     if (!activeRegions.some((r) => r.enabled)) {
-      alert('Please detect or draw at least one watermark box before exporting.');
+      alert('Please select at least one watermark box before exporting.');
       return;
     }
     setExporting(true);
@@ -630,8 +699,14 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
         case 'W':
           handleToggleWm();
           break;
+        case 'Enter':
+          if (wmEditMode) {
+            e.preventDefault();
+            exitWmEditMode();
+          }
+          break;
         case 'Escape':
-          if (wmEditMode) setWmEditMode(false);
+          if (wmEditMode) exitWmEditMode();
           else if (isFullscreen) toggleFullscreen();
           break;
       }
@@ -726,8 +801,51 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
             mode={wmMode}
             editMode={wmEditMode}
             currentTime={currentTime}
-            onChangeRegions={(next) => persistEpisodeWatermarks(next)}
+            onChangeRegions={handleChangeRegions}
+            onDraggingChange={setIsDraggingWm}
           />
+        )}
+
+        {/* Minimal Floating Action Bar during Clean Full-Screen Box Selection */}
+        {wmEditMode && (
+          <div
+            onClick={(e) => e.stopPropagation()}
+            onPointerDown={(e) => e.stopPropagation()}
+            className={`absolute bottom-4 left-1/2 -translate-x-1/2 z-40 flex items-center gap-2.5 px-3.5 py-2 rounded-2xl bg-black/80 backdrop-blur-md border border-white/15 shadow-2xl transition-opacity duration-150 ${
+              isDraggingWm ? 'opacity-0 pointer-events-none' : 'opacity-100'
+            }`}
+          >
+            <label className="flex items-center gap-1.5 text-xs text-zinc-200 cursor-pointer select-none whitespace-nowrap">
+              <input
+                type="checkbox"
+                checked={saveWmToAnime}
+                onChange={(e) => handleToggleSaveToAnime(e.target.checked)}
+                className="accent-ember-500"
+              />
+              <span>
+                {saveWmToAnime ? 'Save for this anime' : "Don't save (this session only)"}
+              </span>
+            </label>
+
+            {activeRegions.length > 0 && (
+              <button
+                type="button"
+                onClick={handleClearBoxes}
+                className="px-2.5 py-1 rounded-lg bg-red-500/20 hover:bg-red-500/35 border border-red-500/40 text-xs font-medium text-red-200 transition-colors"
+              >
+                Clear
+              </button>
+            )}
+
+            <button
+              type="button"
+              onClick={exitWmEditMode}
+              className="inline-flex items-center gap-1 px-3 py-1 rounded-lg bg-ember-500 hover:bg-ember-400 text-white text-xs font-semibold shadow transition-colors"
+            >
+              <Check className="w-3.5 h-3.5" />
+              Done
+            </button>
+          </div>
         )}
 
         {/* Dislocated / Missing File Overlay */}
@@ -760,14 +878,14 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
         )}
 
         {/* Seek / Action center badge */}
-        {seekBadge && (
+        {!wmEditMode && seekBadge && (
           <div className="absolute z-30 pointer-events-none px-5 py-2.5 rounded-2xl bg-black/75 border border-ember-500/40 text-ember-300 font-semibold text-base shadow-2xl backdrop-blur-md">
             {seekBadge}
           </div>
         )}
 
         {/* Manual "Skip Intro" Button (when in button mode) */}
-        {inIntroWindow && settings.introSkipMode === 'button' && episode.intro && (
+        {!wmEditMode && inIntroWindow && settings.introSkipMode === 'button' && episode.intro && (
           <button
             onClick={(e) => {
               e.stopPropagation();
@@ -781,7 +899,7 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
         )}
 
         {/* Auto-Skip Intro Toast with Undo */}
-        {skippedToast && (
+        {!wmEditMode && skippedToast && (
           <div
             onClick={(e) => e.stopPropagation()}
             className="absolute bottom-24 right-7 z-30 flex items-center gap-3 px-4 py-2.5 rounded-xl bg-surface-900/95 border border-ember-500/50 text-xs text-zinc-100 shadow-2xl backdrop-blur-md"
@@ -803,6 +921,7 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
       </div>
 
       {/* Top Overlay Bar */}
+      {!wmEditMode && (
       <div
         className={`absolute top-0 inset-x-0 z-30 bg-gradient-to-b from-black/85 via-black/45 to-transparent px-5 py-4 flex items-center justify-between transition-opacity duration-200 ${
           controlsVisible ? 'opacity-100' : 'opacity-0 pointer-events-none'
@@ -886,9 +1005,10 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
           </button>
         </div>
       </div>
+      )}
 
       {/* Watermark Control Floating Panel */}
-      {showWatermarkPanel && (
+      {!wmEditMode && showWatermarkPanel && (
         <div
           onClick={(e) => e.stopPropagation()}
           className="absolute top-16 right-5 z-40 w-80 rounded-2xl bg-surface-900/95 backdrop-blur-xl border border-white/15 shadow-2xl p-4 space-y-3.5"
@@ -909,32 +1029,50 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
             </button>
           </div>
 
-          {/* Toggle + AI Detect + Draw Box */}
-          <div className="grid grid-cols-2 gap-2">
-            <button
-              onClick={handleDetectWm}
-              disabled={detectingWm}
-              className="inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl bg-gradient-to-r from-ember-500 to-ember-600 hover:from-ember-400 hover:to-ember-500 text-white text-xs font-medium disabled:opacity-50"
-            >
-              {detectingWm ? (
-                <Loader2 className="w-3.5 h-3.5 animate-spin" />
-              ) : (
-                <Wand2 className="w-3.5 h-3.5" />
-              )}
-              {detectingWm ? 'Scanning...' : 'AI Detect'}
-            </button>
+          {/* Select Watermark Area (hides all UI for clean full-screen selection) */}
+          <button
+            onClick={enterWmEditMode}
+            className="w-full inline-flex items-center justify-center gap-2 px-3 py-2.5 rounded-xl bg-gradient-to-r from-ember-500 to-ember-600 hover:from-ember-400 hover:to-ember-500 text-white text-xs font-semibold shadow-md shadow-ember-600/25 transition-all"
+          >
+            <Crosshair className="w-3.5 h-3.5" />
+            {activeRegions.length > 0 ? 'Change Watermark Box' : 'Select Watermark Area'}
+          </button>
 
-            <button
-              onClick={() => setWmEditMode((v) => !v)}
-              className={`inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl border text-xs font-medium transition-colors ${
-                wmEditMode
-                  ? 'bg-ember-500/20 border-ember-500 text-ember-200'
-                  : 'bg-surface-850 border-white/10 text-zinc-200 hover:border-ember-500/50'
-              }`}
-            >
-              <Crosshair className="w-3.5 h-3.5" />
-              {wmEditMode ? 'Done Editing' : 'Select Area'}
-            </button>
+          {/* Save per anime toggle */}
+          <div className="p-2.5 rounded-xl bg-surface-850 border border-white/10 space-y-1.5">
+            <label className="flex items-center gap-2 text-xs text-zinc-200 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={saveWmToAnime}
+                onChange={(e) => handleToggleSaveToAnime(e.target.checked)}
+                className="accent-ember-500"
+              />
+              <span>Save box position for this anime</span>
+            </label>
+            <p className="text-[11px] text-zinc-400 leading-snug">
+              {saveWmToAnime
+                ? 'Selected box position is remembered across all episodes of this anime.'
+                : "Don't save: changes apply only to this session and won't overwrite saved boxes."}
+            </p>
+            {tempRegions !== null && (
+              <div className="flex items-center justify-between pt-1 border-t border-white/10 text-[11px]">
+                <span className="text-amber-300 font-medium">Unsaved box active</span>
+                <div className="flex items-center gap-2">
+                  <button
+                    onClick={() => handleToggleSaveToAnime(true)}
+                    className="text-ember-300 hover:text-ember-200 font-medium"
+                  >
+                    Save to Anime
+                  </button>
+                  <button
+                    onClick={() => setTempRegions(null)}
+                    className="text-zinc-400 hover:text-zinc-200"
+                  >
+                    Discard
+                  </button>
+                </div>
+              </div>
+            )}
           </div>
 
           {/* Removal style */}
@@ -950,7 +1088,7 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
               ).map((m) => (
                 <button
                   key={m.id}
-                  onClick={() => persistWatermarks(activeRegions, wmEnabled, m.id)}
+                  onClick={() => persistAnimeWatermarks(series.watermarks, series.watermarkRemovalEnabled, m.id)}
                   className={`py-1.5 rounded-lg text-xs font-medium border transition-colors ${
                     wmMode === m.id
                       ? 'bg-ember-500/20 border-ember-500 text-ember-300'
@@ -976,10 +1114,10 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
             </label>
             {activeRegions.length > 0 && (
               <button
-                onClick={() => persistEpisodeWatermarks([])}
+                onClick={handleClearBoxes}
                 className="text-xs text-red-400 hover:text-red-300"
               >
-                Clear Ep Boxes
+                {saveWmToAnime ? 'Clear Saved Boxes' : 'Clear Temp Boxes'}
               </button>
             )}
           </div>
@@ -1042,7 +1180,7 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
       )}
 
       {/* Intro Manual Adjustment Popover */}
-      {showIntroPopover && (
+      {!wmEditMode && showIntroPopover && (
         <div
           onClick={(e) => e.stopPropagation()}
           className="absolute top-16 right-5 z-40 w-72 rounded-2xl bg-surface-900/95 backdrop-blur-xl border border-white/15 shadow-2xl p-4 space-y-3"
@@ -1102,7 +1240,7 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
       )}
 
       {/* Episode Drawer */}
-      {showEpisodes && (
+      {!wmEditMode && showEpisodes && (
         <div
           onClick={(e) => e.stopPropagation()}
           className="absolute top-16 bottom-24 right-5 z-40 w-80 rounded-2xl bg-surface-900/95 backdrop-blur-xl border border-white/15 shadow-2xl flex flex-col overflow-hidden"
@@ -1165,6 +1303,7 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
       )}
 
       {/* Bottom Controls Bar */}
+      {!wmEditMode && (
       <div
         onClick={(e) => e.stopPropagation()}
         className={`absolute bottom-0 inset-x-0 z-30 bg-gradient-to-t from-black/95 via-black/75 to-transparent px-5 pt-10 pb-4 transition-opacity duration-200 ${
@@ -1415,6 +1554,7 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
           </div>
         </div>
       </div>
+      )}
     </div>
   );
 };

@@ -3,7 +3,6 @@ import {
   Play,
   Plus,
   Sparkles,
-  Eraser,
   CheckCircle2,
   Clock,
   Trash2,
@@ -32,7 +31,6 @@ interface SeriesDetailViewProps {
   onDeleteSeries: (seriesId: string) => Promise<void>;
   onOpenSeriesSettings: (series: Series) => void;
   onScanIntros: (seriesId: string) => Promise<void>;
-  onDetectWatermarks: (series: Series) => Promise<void>;
   onCinemaCleanAll: (seriesId: string) => Promise<void>;
   isCleaning: boolean;
   onCancelClean: () => Promise<void>;
@@ -51,13 +49,11 @@ export const SeriesDetailView: React.FC<SeriesDetailViewProps> = ({
   onDeleteSeries,
   onOpenSeriesSettings,
   onScanIntros,
-  onDetectWatermarks,
   onCinemaCleanAll,
   isCleaning,
   onCancelClean,
 }) => {
   const [scanningIntros, setScanningIntros] = useState(false);
-  const [detectingWm, setDetectingWm] = useState(false);
   const [relocating, setRelocating] = useState(false);
 
   const missingSet = useMemo(
@@ -125,20 +121,15 @@ export const SeriesDetailView: React.FC<SeriesDetailViewProps> = ({
     }
   };
 
-  const handleDetectWm = async () => {
-    setDetectingWm(true);
-    try {
-      await onDetectWatermarks(series);
-    } finally {
-      setDetectingWm(false);
-    }
-  };
-
   const handleCinemaCleanAll = async () => {
     if (isCleaning) return;
+    if (activeWatermarks === 0 && !series.episodes.some((e) => (e.watermarkOverride || []).some((w) => w.enabled))) {
+      alert('No watermark box saved for this anime yet. Open an episode, click Watermark → Select Area, and draw a box around the watermark first.');
+      return;
+    }
     if (
       !confirm(
-        `Cinema Clean all episodes in "${series.title}"?\n\nEach episode will be analyzed on your GPU for static, multiple, and moving watermarks and cleaned with pixel-exact mask inpainting.`
+        `Cinema Clean all episodes in "${series.title}"?\n\nYour saved watermark box(es) will be permanently removed from every episode using GPU acceleration.`
       )
     ) {
       return;
@@ -313,7 +304,7 @@ export const SeriesDetailView: React.FC<SeriesDetailViewProps> = ({
                 <button
                   onClick={handleCinemaCleanAll}
                   disabled={isCleaning || missingCount === series.episodes.length}
-                  title="Auto-detect static, multiple, and moving watermarks per episode using GPU and permanently clean all videos"
+                  title="Permanently remove the saved watermark box(es) from all episodes using GPU acceleration"
                   className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-ember-500/15 hover:bg-ember-500/25 border border-ember-500/40 text-ember-200 text-xs font-semibold disabled:opacity-40 disabled:pointer-events-none transition-all"
                 >
                   <Wand2 className="w-3.5 h-3.5 text-ember-400" />
@@ -332,19 +323,6 @@ export const SeriesDetailView: React.FC<SeriesDetailViewProps> = ({
                   <Sparkles className="w-3.5 h-3.5 text-ember-400" />
                 )}
                 {scanningIntros ? 'Scanning Intros...' : 'Scan Intros'}
-              </button>
-
-              <button
-                onClick={handleDetectWm}
-                disabled={detectingWm || series.episodes.length === 0}
-                className="inline-flex items-center gap-2 px-3.5 py-2.5 rounded-xl bg-surface-850 hover:bg-surface-800 border border-white/10 hover:border-ember-500/50 text-zinc-200 text-xs font-medium disabled:opacity-40 transition-all"
-              >
-                {detectingWm ? (
-                  <Loader2 className="w-3.5 h-3.5 animate-spin text-ember-400" />
-                ) : (
-                  <Eraser className="w-3.5 h-3.5 text-ember-400" />
-                )}
-                {detectingWm ? 'Detecting...' : 'Live AI Detect'}
               </button>
 
               <button

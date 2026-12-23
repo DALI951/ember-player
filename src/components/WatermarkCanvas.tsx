@@ -11,6 +11,7 @@ interface WatermarkCanvasProps {
   editMode: boolean;
   currentTime?: number;
   onChangeRegions: (next: WatermarkRegion[]) => void;
+  onDraggingChange?: (dragging: boolean) => void;
 }
 
 const VERT_SRC = `
@@ -203,6 +204,7 @@ export const WatermarkCanvas: React.FC<WatermarkCanvasProps> = ({
   editMode,
   currentTime = 0,
   onChangeRegions,
+  onDraggingChange,
 }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const overlayRef = useRef<HTMLDivElement | null>(null);
@@ -406,6 +408,7 @@ export const WatermarkCanvas: React.FC<WatermarkCanvasProps> = ({
       startNormY: ny,
     };
     setDraftBox({ x: nx, y: ny, width: 0, height: 0 });
+    onDraggingChange?.(true);
     (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
   };
 
@@ -425,6 +428,7 @@ export const WatermarkCanvas: React.FC<WatermarkCanvasProps> = ({
       startNormY: ny,
       origBox: { x: region.x, y: region.y, width: region.width, height: region.height },
     };
+    onDraggingChange?.(true);
     overlayRef.current?.setPointerCapture(e.pointerId);
   };
 
@@ -483,6 +487,7 @@ export const WatermarkCanvas: React.FC<WatermarkCanvasProps> = ({
     }
     setDraftBox(null);
     dragStateRef.current = null;
+    onDraggingChange?.(false);
   };
 
   const hasActiveRegions =
@@ -513,12 +518,9 @@ export const WatermarkCanvas: React.FC<WatermarkCanvasProps> = ({
 
       {editMode && (
         <>
-          <div className="absolute top-3 left-1/2 -translate-x-1/2 px-3.5 py-1.5 rounded-full bg-black/80 border border-ember-500/60 text-xs text-ember-200 pointer-events-none shadow-lg">
-            Drag to draw watermark boxes (supports multiple & moving watermarks)
-          </div>
-
           {regions.map((r, idx) => {
             const isTimed = typeof r.startTime === 'number' && typeof r.endTime === 'number';
+            const toolbarBelow = r.y < 0.08;
             return (
               <div
                 key={r.id}
@@ -540,10 +542,12 @@ export const WatermarkCanvas: React.FC<WatermarkCanvasProps> = ({
               >
                 <div
                   data-wm-handle="toolbar"
-                  className="absolute -top-7 left-0 flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-black/85 border border-white/15 text-[10px] text-white whitespace-nowrap"
+                  className={`absolute ${
+                    toolbarBelow ? 'top-full mt-1' : '-top-7'
+                  } left-0 flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-black/85 border border-white/15 text-[10px] text-white whitespace-nowrap`}
                 >
                   <span className={isTimed ? 'text-amber-300 font-semibold' : 'text-ember-300 font-semibold'}>
-                    {r.source === 'ai' ? `AI #${idx + 1}` : `Box #${idx + 1}`}
+                    Box #{idx + 1}
                     {isTimed ? ` (${formatTime(r.startTime!)}–${formatTime(r.endTime!)})` : ''}
                   </span>
                   <button

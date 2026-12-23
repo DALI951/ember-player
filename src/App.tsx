@@ -6,6 +6,7 @@ import {
   SeriesFileHealth,
   TaskProgress,
   UpdateInfo,
+  WatermarkRegion,
 } from './types';
 import { TitleBar } from './components/TitleBar';
 import { LibraryView } from './components/LibraryView';
@@ -44,6 +45,7 @@ export const App: React.FC = () => {
   const cleanLockRef = useRef(false);
   const [toast, setToast] = useState<string | null>(null);
   const [isFullscreen, setIsFullscreen] = useState(false);
+  const [wmEditMode, setWmEditMode] = useState(false);
   const [isUpdating, setIsUpdating] = useState(false);
   const updateLockRef = useRef(false);
   const [updateInfo, setUpdateInfo] = useState<UpdateInfo | null>(null);
@@ -287,27 +289,6 @@ export const App: React.FC = () => {
     if (updated) replaceSeriesInState(updated);
   };
 
-  const handleDetectWatermarksForSeries = async (series: Series) => {
-    if (series.episodes.length === 0) return;
-    const missingSet = new Set(fileHealth[series.id]?.missingEpisodeIds || []);
-    const available = series.episodes.filter((e) => !missingSet.has(e.id));
-    if (available.length === 0) {
-      showToast('No available files — relocate folder first');
-      return;
-    }
-    const samplePaths = available.slice(0, 3).map((e) => e.filePath);
-    const detected = await window.emberAPI.detectWatermarks(samplePaths);
-    if (detected.length > 0) {
-      const updated = await window.emberAPI.updateWatermarks(
-        series.id,
-        detected,
-        true,
-        series.watermarkMode
-      );
-      if (updated) replaceSeriesInState(updated);
-    }
-  };
-
   const handleCinemaCleanAll = async (
     seriesId: string,
     replaceOriginal = true,
@@ -342,7 +323,8 @@ export const App: React.FC = () => {
   const handleCinemaCleanEpisode = async (
     seriesId: string,
     episodeId: string,
-    replaceOriginal = true
+    replaceOriginal = true,
+    regions?: WatermarkRegion[]
   ) => {
     if (cleanLockRef.current) {
       showToast('Cinema Clean is already running — stop it first or wait for it to finish.');
@@ -354,7 +336,8 @@ export const App: React.FC = () => {
       const res = await window.emberAPI.cinemaCleanEpisode(
         seriesId,
         episodeId,
-        replaceOriginal
+        replaceOriginal,
+        regions
       );
       if (res?.busy) {
         showToast('Cinema Clean is already running.');
@@ -436,7 +419,7 @@ export const App: React.FC = () => {
         updateInfo={updateInfo}
         isUpdating={isUpdating}
         onInstallUpdate={handleInstallUpdate}
-        hidden={isFullscreen}
+        hidden={isFullscreen || (view.kind === 'player' && wmEditMode)}
       />
 
       {view.kind === 'library' && (
@@ -468,7 +451,6 @@ export const App: React.FC = () => {
           onDeleteSeries={handleDeleteSeries}
           onOpenSeriesSettings={(s) => setSettingsSeriesId(s.id)}
           onScanIntros={handleScanIntros}
-          onDetectWatermarks={handleDetectWatermarksForSeries}
           onCinemaCleanAll={(id) => handleCinemaCleanAll(id, true, false)}
           isCleaning={isCleaning}
           onCancelClean={handleCancelCinemaClean}
@@ -482,13 +464,17 @@ export const App: React.FC = () => {
           settings={settings}
           serverPort={serverPort}
           isFileMissing={activeEpisodeMissing}
-          onBack={() => setView({ kind: 'series', seriesId: activeSeries.id })}
+          onBack={() => {
+            setWmEditMode(false);
+            setView({ kind: 'series', seriesId: activeSeries.id });
+          }}
           onSelectEpisode={(ep: Episode) =>
             setView({ kind: 'player', seriesId: activeSeries.id, episodeId: ep.id })
           }
           onSeriesUpdated={replaceSeriesInState}
           onOpenSettings={() => setShowSettings(true)}
           onRelocateSeries={(id) => handleRelocateSeries(id, true)}
+          onWmEditModeChange={setWmEditMode}
           isCleaning={isCleaning}
           onCinemaCleanEpisode={handleCinemaCleanEpisode}
           onCinemaCleanAll={(id) => handleCinemaCleanAll(id, true, false)}

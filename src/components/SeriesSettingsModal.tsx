@@ -90,9 +90,18 @@ export const SeriesSettingsModal: React.FC<SeriesSettingsModalProps> = ({
 
   const handleCleanAll = async () => {
     if (isCleaning) return;
+    const hasBoxes =
+      series.watermarks.some((w) => w.enabled) ||
+      series.episodes.some((e) => (e.watermarkOverride || []).some((w) => w.enabled));
+    if (!hasBoxes) {
+      alert(
+        'No watermark box saved for this anime yet. Open an episode, click Watermark → Select Area, and draw a box around the watermark first.'
+      );
+      return;
+    }
     const modeDesc = replaceOriginals
-      ? 'This will detect static, multiple, and moving watermarks per episode using GPU acceleration and cleanly replace each video with a watermark-free cinema-grade version.'
-      : 'This will detect watermarks per episode using GPU acceleration and save a watermark-free "_clean" copy next to each original video.';
+      ? 'This will permanently remove your saved watermark box(es) from each episode using GPU acceleration and cleanly replace each video.'
+      : 'This will remove your saved watermark box(es) from each episode using GPU acceleration and save a watermark-free "_clean" copy next to each original video.';
     if (!confirm(`Start Cinema Clean on "${series.title}"?\n\n${modeDesc}`)) {
       return;
     }
@@ -249,10 +258,8 @@ export const SeriesSettingsModal: React.FC<SeriesSettingsModalProps> = ({
               )}
             </div>
             <p className="text-xs text-zinc-400 leading-relaxed">
-              Automatically analyzes <strong>every episode individually</strong> to detect
-              different watermark positions, multiple simultaneous logos, and moving watermarks,
-              then removes them with pixel-exact mask inpainting so it looks like they were never
-              there.
+              Permanently removes your <strong>saved watermark box(es)</strong> across all episodes
+              using GPU acceleration. Draw and save a watermark box on any episode first.
             </p>
 
             <div className="space-y-1.5">
