@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   X,
   FastForward,
@@ -12,8 +12,14 @@ import {
   Database,
   Upload,
   Download,
+  Palette,
+  Subtitles,
+  Sliders,
+  Cpu,
+  Check,
 } from 'lucide-react';
-import { AppSettings, UpdateInfo, WatermarkMode } from '../types';
+import { AppSettings, SubtitleStyle, ThemePreset, UpdateInfo, WatermarkMode } from '../types';
+import { THEME_PRESETS } from '../utils/format';
 
 interface SettingsModalProps {
   settings: AppSettings;
@@ -28,6 +34,14 @@ interface SettingsModalProps {
 }
 
 const SEEK_PRESETS = [5, 10, 15, 20, 30];
+const SUB_COLORS = [
+  { label: 'Pure White', value: '#ffffff' },
+  { label: 'Cinema Amber', value: '#fde047' },
+  { label: 'Soft Cream', value: '#fef3c7' },
+  { label: 'Anime Cyan', value: '#67e8f9' },
+];
+
+type SettingsTab = 'general' | 'appearance' | 'subtitles' | 'system' | 'shortcuts';
 
 export const SettingsModal: React.FC<SettingsModalProps> = ({
   settings,
@@ -40,18 +54,40 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onClose,
   onSave,
 }) => {
+  const [tab, setTab] = useState<SettingsTab>('general');
   const [seekSeconds, setSeekSeconds] = useState(settings.seekSeconds);
   const [introSkipMode, setIntroSkipMode] = useState(settings.introSkipMode);
+  const [outroSkipMode, setOutroSkipMode] = useState(settings.outroSkipMode || 'button');
   const [autoPlayNext, setAutoPlayNext] = useState(settings.autoPlayNext);
+  const [upNextCountdownSeconds, setUpNextCountdownSeconds] = useState(
+    settings.upNextCountdownSeconds ?? 10
+  );
   const [watermarkDefaultMode, setWatermarkDefaultMode] = useState<WatermarkMode>(
     settings.watermarkDefaultMode
   );
   const [introScanMaxMinutes, setIntroScanMaxMinutes] = useState(
     settings.introScanMaxMinutes
   );
+  const [theme, setTheme] = useState<ThemePreset>(settings.theme || 'ember');
+  const [ambilightEnabled, setAmbilightEnabled] = useState(settings.ambilightEnabled ?? true);
+  const [showHoverThumbnails, setShowHoverThumbnails] = useState(
+    settings.showHoverThumbnails ?? true
+  );
+  const [subStyle, setSubStyle] = useState<SubtitleStyle>(settings.subtitleStyle);
+
   const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [updateMsg, setUpdateMsg] = useState<string | null>(null);
   const [backupMsg, setBackupMsg] = useState<string | null>(null);
+  const [gpuInfo, setGpuInfo] = useState<{ label: string; encoder: string; isGpu: boolean } | null>(
+    null
+  );
+
+  useEffect(() => {
+    window.emberAPI
+      .getGpuInfo()
+      .then(setGpuInfo)
+      .catch(() => {});
+  }, []);
 
   const handleExportBackup = async () => {
     try {
@@ -80,9 +116,15 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     await onSave({
       seekSeconds: Math.max(1, Math.min(120, Number(seekSeconds) || 10)),
       introSkipMode,
+      outroSkipMode,
       autoPlayNext,
+      upNextCountdownSeconds,
       watermarkDefaultMode,
       introScanMaxMinutes,
+      theme,
+      ambilightEnabled,
+      showHoverThumbnails,
+      subtitleStyle: subStyle,
     });
     onClose();
   };
@@ -106,271 +148,607 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     }
   };
 
+  const tabs: Array<{ id: SettingsTab; label: string; icon: React.FC<{ className?: string }> }> = [
+    { id: 'general', label: 'Playback', icon: Sliders },
+    { id: 'appearance', label: 'Themes & Cinema', icon: Palette },
+    { id: 'subtitles', label: 'Subtitle Studio', icon: Subtitles },
+    { id: 'system', label: 'Backup & Updates', icon: Database },
+    { id: 'shortcuts', label: 'Shortcuts', icon: Keyboard },
+  ];
+
+  const previewFontCss =
+    subStyle.fontFamily === 'serif'
+      ? 'Georgia, serif'
+      : subStyle.fontFamily === 'mono'
+      ? '"JetBrains Mono", monospace'
+      : '"Plus Jakarta Sans", sans-serif';
+
   return (
-    <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
-      <div className="bg-surface-900 border border-white/10 rounded-2xl w-full max-w-lg shadow-2xl overflow-hidden">
+    <div
+      onClick={onClose}
+      className="fixed inset-0 z-50 bg-black/75 backdrop-blur-md flex items-center justify-center p-4"
+    >
+      <div
+        onClick={(e) => e.stopPropagation()}
+        className="cinema-glass-strong animate-modal-in rounded-3xl w-full max-w-2xl overflow-hidden flex flex-col max-h-[86vh]"
+      >
+        {/* Header */}
         <div className="flex items-center justify-between px-6 py-4 border-b border-white/[0.07]">
-          <h2 className="text-lg font-semibold text-white">Player Settings</h2>
+          <div>
+            <h2 className="font-display text-lg font-bold text-white">Player Settings</h2>
+            <p className="text-[11px] text-zinc-400">
+              Ember Player v{appVersion} • Changes sync automatically to your protected backup
+            </p>
+          </div>
           <button
+            type="button"
             onClick={onClose}
-            className="p-1.5 rounded-lg text-zinc-400 hover:text-white hover:bg-white/10"
+            className="tactile p-1.5 rounded-lg text-zinc-400 hover:text-white hover:bg-white/10"
           >
             <X className="w-5 h-5" />
           </button>
         </div>
 
-        <div className="p-6 space-y-5 max-h-[75vh] overflow-y-auto">
-          {/* App Updates */}
-          <div className="p-3.5 rounded-xl bg-surface-850 border border-white/[0.08] space-y-2.5">
-            <div className="flex items-center justify-between">
-              <div>
-                <div className="text-sm font-medium text-zinc-200">
-                  Ember Player Updates
-                </div>
-                <div className="text-xs text-zinc-400">
-                  Installed version: <span className="text-ember-400 font-mono">v{appVersion}</span>
-                </div>
-              </div>
-
-              {updateInfo?.hasUpdate ? (
-                <button
-                  type="button"
-                  onClick={onInstallUpdate}
-                  disabled={isUpdating}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-gradient-to-r from-ember-500 to-ember-600 hover:from-ember-400 hover:to-ember-500 disabled:opacity-50 disabled:pointer-events-none text-white text-xs font-semibold shadow-md shadow-ember-600/30"
-                >
-                  {isUpdating ? (
-                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                  ) : (
-                    <DownloadCloud className="w-3.5 h-3.5" />
-                  )}
-                  {isUpdating ? 'Downloading...' : `Install v${updateInfo.latestVersion}`}
-                </button>
-              ) : (
-                <button
-                  type="button"
-                  onClick={handleCheck}
-                  disabled={checkingUpdate}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-surface-800 hover:bg-surface-700 border border-white/10 text-xs text-zinc-200 disabled:opacity-50"
-                >
-                  {checkingUpdate ? (
-                    <Loader2 className="w-3.5 h-3.5 animate-spin text-ember-400" />
-                  ) : (
-                    <RefreshCw className="w-3.5 h-3.5 text-ember-400" />
-                  )}
-                  Check for Updates
-                </button>
-              )}
-            </div>
-            {updateMsg && (
-              <div className="flex items-center gap-1.5 text-xs text-ember-300">
-                <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
-                {updateMsg}
-              </div>
-            )}
-          </div>
-
-          {/* Seek step */}
-          <div className="space-y-2">
-            <div className="flex items-center gap-2 text-sm font-medium text-zinc-200">
-              <FastForward className="w-4 h-4 text-ember-400" />
-              Skip Forward / Backward Interval
-            </div>
-            <div className="flex items-center gap-2 flex-wrap">
-              {SEEK_PRESETS.map((sec) => (
-                <button
-                  key={sec}
-                  type="button"
-                  onClick={() => setSeekSeconds(sec)}
-                  className={`px-3 py-1.5 rounded-lg text-xs font-medium border transition-colors ${
-                    seekSeconds === sec
-                      ? 'bg-ember-500/20 border-ember-500 text-ember-300'
-                      : 'bg-surface-850 border-white/10 text-zinc-400 hover:text-white'
-                  }`}
-                >
-                  {sec}s
-                </button>
-              ))}
-              <div className="flex items-center gap-1.5 ml-auto">
-                <span className="text-xs text-zinc-400">Custom:</span>
-                <input
-                  type="number"
-                  min={1}
-                  max={120}
-                  value={seekSeconds}
-                  onChange={(e) => setSeekSeconds(Number(e.target.value))}
-                  className="w-16 px-2 py-1 rounded-lg bg-surface-850 border border-white/10 text-xs text-white text-center focus:outline-none focus:border-ember-500"
-                />
-                <span className="text-xs text-zinc-500">sec</span>
-              </div>
-            </div>
-          </div>
-
-          {/* Intro skip behavior */}
-          <div className="space-y-2">
-            <div className="flex items-center gap-2 text-sm font-medium text-zinc-200">
-              <Sparkles className="w-4 h-4 text-ember-400" />
-              Intro Skip Behavior
-            </div>
-            <div className="grid grid-cols-3 gap-2">
-              {(
-                [
-                  { id: 'auto', label: 'Auto-Skip', desc: 'Skips automatically + undo' },
-                  { id: 'button', label: 'Skip Button', desc: 'Click to skip' },
-                  { id: 'off', label: 'Off', desc: 'Do not skip' },
-                ] as const
-              ).map((opt) => (
-                <button
-                  key={opt.id}
-                  type="button"
-                  onClick={() => setIntroSkipMode(opt.id)}
-                  className={`p-2.5 rounded-xl border text-left transition-all ${
-                    introSkipMode === opt.id
-                      ? 'bg-ember-500/15 border-ember-500 text-ember-200'
-                      : 'bg-surface-850 border-white/10 text-zinc-400 hover:text-white'
-                  }`}
-                >
-                  <div className="text-xs font-semibold">{opt.label}</div>
-                  <div className="text-[11px] text-zinc-400 mt-0.5">{opt.desc}</div>
-                </button>
-              ))}
-            </div>
-          </div>
-
-          {/* Intro scan window */}
-          <div className="flex items-center justify-between">
-            <div>
-              <div className="text-sm font-medium text-zinc-200">
-                Intro Scan Window
-              </div>
-              <div className="text-xs text-zinc-400">
-                How many minutes from the start of each episode to scan
-              </div>
-            </div>
-            <select
-              value={introScanMaxMinutes}
-              onChange={(e) => setIntroScanMaxMinutes(Number(e.target.value))}
-              className="px-3 py-1.5 rounded-lg bg-surface-850 border border-white/10 text-xs text-white focus:outline-none focus:border-ember-500"
-            >
-              <option value={4}>First 4 min</option>
-              <option value={6}>First 6 min (Recommended)</option>
-              <option value={8}>First 8 min</option>
-              <option value={10}>First 10 min</option>
-            </select>
-          </div>
-
-          {/* Default watermark removal mode */}
-          <div className="space-y-2">
-            <div className="flex items-center gap-2 text-sm font-medium text-zinc-200">
-              <Eraser className="w-4 h-4 text-ember-400" />
-              Default Watermark Removal Style
-            </div>
-            <div className="grid grid-cols-3 gap-2">
-              {(
-                [
-                  { id: 'inpaint', label: 'Smart Inpaint', desc: 'Crisp texture-guided fill' },
-                  { id: 'patch', label: 'Edge Patch', desc: 'Clone nearby background' },
-                  { id: 'blur', label: 'Soft Blur', desc: 'Smooth Gaussian blend' },
-                ] as const
-              ).map((m) => (
-                <button
-                  key={m.id}
-                  type="button"
-                  onClick={() => setWatermarkDefaultMode(m.id)}
-                  className={`p-2.5 rounded-xl border text-left transition-all ${
-                    watermarkDefaultMode === m.id
-                      ? 'bg-ember-500/15 border-ember-500 text-ember-200'
-                      : 'bg-surface-850 border-white/10 text-zinc-400 hover:text-white'
-                  }`}
-                >
-                  <div className="text-xs font-semibold">{m.label}</div>
-                  <div className="text-[11px] text-zinc-400 mt-0.5">{m.desc}</div>
-                </button>
-              ))}
-            </div>
-          </div>
-
-          {/* Auto play next */}
-          <label className="flex items-center justify-between p-3 rounded-xl bg-surface-850 border border-white/[0.07] cursor-pointer">
-            <div>
-              <div className="text-sm font-medium text-zinc-200">
-                Auto-play Next Episode
-              </div>
-              <div className="text-xs text-zinc-400">
-                Automatically start the next episode when the current one finishes
-              </div>
-            </div>
-            <input
-              type="checkbox"
-              checked={autoPlayNext}
-              onChange={(e) => setAutoPlayNext(e.target.checked)}
-              className="w-4 h-4 accent-ember-500 cursor-pointer"
-            />
-          </label>
-
-          {/* Persistent Library Metadata Backup */}
-          <div className="p-3.5 rounded-xl bg-surface-850 border border-white/[0.08] space-y-2.5">
-            <div className="flex items-center gap-2 text-sm font-medium text-zinc-200">
-              <Database className="w-4 h-4 text-ember-400" />
-              Library Metadata Protection
-            </div>
-            <p className="text-xs text-zinc-400 leading-relaxed">
-              Your anime, series, watch progress, intros, and watermark settings are automatically
-              mirrored to <span className="font-mono text-zinc-300">~/.ember-player/library.json</span>{' '}
-              so updates never erase your library. You can also export or restore a manual backup anytime.
-            </p>
-            <div className="flex items-center gap-2 pt-0.5">
+        {/* Tab Bar */}
+        <div className="px-6 pt-3 pb-2 border-b border-white/[0.06] flex items-center gap-1.5 overflow-x-auto no-scrollbar">
+          {tabs.map((t) => {
+            const Icon = t.icon;
+            const active = tab === t.id;
+            return (
               <button
+                key={t.id}
                 type="button"
-                onClick={handleExportBackup}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-surface-800 hover:bg-surface-700 border border-white/10 text-xs text-zinc-200"
+                onClick={() => setTab(t.id)}
+                className={`tactile inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-medium whitespace-nowrap ${
+                  active
+                    ? 'bg-ember-500/20 text-ember-200 border border-ember-500/35'
+                    : 'text-zinc-400 hover:text-zinc-100 hover:bg-white/[0.05] border border-transparent'
+                }`}
               >
-                <Download className="w-3.5 h-3.5 text-ember-400" />
-                Export Backup (.json)
+                <Icon className="w-3.5 h-3.5" />
+                {t.label}
               </button>
-              <button
-                type="button"
-                onClick={handleImportBackup}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-surface-800 hover:bg-surface-700 border border-white/10 text-xs text-zinc-200"
-              >
-                <Upload className="w-3.5 h-3.5 text-ember-400" />
-                Restore Backup
-              </button>
-            </div>
-            {backupMsg && (
-              <div className="text-xs text-emerald-300 truncate" title={backupMsg}>
-                {backupMsg}
-              </div>
-            )}
-          </div>
-
-          {/* Keyboard shortcuts */}
-          <div className="p-3.5 rounded-xl bg-surface-850/70 border border-white/[0.06]">
-            <div className="flex items-center gap-2 text-xs font-semibold text-zinc-300 mb-2">
-              <Keyboard className="w-3.5 h-3.5 text-ember-400" />
-              Keyboard Shortcuts
-            </div>
-            <div className="grid grid-cols-2 gap-y-1.5 gap-x-4 text-[11px] text-zinc-400">
-              <div><kbd className="text-zinc-200 font-mono">Space</kbd> Play / Pause</div>
-              <div><kbd className="text-zinc-200 font-mono">← / →</kbd> Skip ±{seekSeconds}s</div>
-              <div><kbd className="text-zinc-200 font-mono">N / P</kbd> Next / Previous Ep</div>
-              <div><kbd className="text-zinc-200 font-mono">F</kbd> Fullscreen</div>
-              <div><kbd className="text-zinc-200 font-mono">M</kbd> Mute / Unmute</div>
-              <div><kbd className="text-zinc-200 font-mono">W</kbd> Toggle Watermark Removal</div>
-            </div>
-          </div>
+            );
+          })}
         </div>
 
-        <div className="flex items-center justify-end gap-2 px-6 py-4 border-t border-white/[0.07]">
+        {/* Body */}
+        <div className="p-6 space-y-5 overflow-y-auto flex-1">
+          {tab === 'general' && (
+            <>
+              {/* Seek step */}
+              <div className="space-y-2">
+                <div className="flex items-center gap-2 text-sm font-semibold text-zinc-100">
+                  <FastForward className="w-4 h-4 text-ember-400" />
+                  Skip Forward / Backward Interval
+                </div>
+                <div className="flex items-center gap-2 flex-wrap">
+                  {SEEK_PRESETS.map((sec) => (
+                    <button
+                      key={sec}
+                      type="button"
+                      onClick={() => setSeekSeconds(sec)}
+                      className={`tactile px-3 py-1.5 rounded-xl text-xs font-medium border tabular-nums ${
+                        seekSeconds === sec
+                          ? 'bg-ember-500/20 border-ember-500 text-ember-200'
+                          : 'bg-surface-850 border-white/10 text-zinc-400 hover:text-white'
+                      }`}
+                    >
+                      {sec}s
+                    </button>
+                  ))}
+                  <div className="flex items-center gap-1.5 ml-auto">
+                    <span className="text-xs text-zinc-400">Custom:</span>
+                    <input
+                      type="number"
+                      min={1}
+                      max={120}
+                      value={seekSeconds}
+                      onChange={(e) => setSeekSeconds(Number(e.target.value))}
+                      className="w-16 px-2 py-1 rounded-lg bg-surface-850 border border-white/10 text-xs text-white text-center font-mono tabular-nums focus:outline-none focus:border-ember-500"
+                    />
+                    <span className="text-xs text-zinc-500">sec</span>
+                  </div>
+                </div>
+              </div>
+
+              {/* Intro & Outro skip */}
+              <div className="space-y-2">
+                <div className="flex items-center gap-2 text-sm font-semibold text-zinc-100">
+                  <Sparkles className="w-4 h-4 text-ember-400" />
+                  Intro Skip Behavior
+                </div>
+                <div className="grid grid-cols-3 gap-2">
+                  {(
+                    [
+                      { id: 'auto', label: 'Auto-Skip', desc: 'Skips automatically + undo' },
+                      { id: 'button', label: 'Skip Button', desc: 'Floating skip pill' },
+                      { id: 'off', label: 'Off', desc: 'Do not skip' },
+                    ] as const
+                  ).map((opt) => (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => setIntroSkipMode(opt.id)}
+                      className={`tactile p-3 rounded-xl border text-left ${
+                        introSkipMode === opt.id
+                          ? 'bg-ember-500/15 border-ember-500 text-ember-200'
+                          : 'bg-surface-850 border-white/[0.08] text-zinc-400 hover:text-white'
+                      }`}
+                    >
+                      <div className="text-xs font-semibold">{opt.label}</div>
+                      <div className="text-[11px] text-zinc-400 mt-0.5">{opt.desc}</div>
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div className="p-3.5 rounded-xl bg-surface-850/80 border border-white/[0.07] flex items-center justify-between gap-2">
+                  <div>
+                    <div className="text-xs font-semibold text-zinc-200">Outro / Credits Skip</div>
+                    <div className="text-[11px] text-zinc-400">When outro marker is reached</div>
+                  </div>
+                  <select
+                    value={outroSkipMode}
+                    onChange={(e) => setOutroSkipMode(e.target.value as any)}
+                    className="px-2.5 py-1.5 rounded-lg bg-surface-900 border border-white/10 text-xs text-white focus:outline-none focus:border-ember-500"
+                  >
+                    <option value="button">Show Button</option>
+                    <option value="auto">Auto Next Ep</option>
+                    <option value="off">Off</option>
+                  </select>
+                </div>
+
+                <div className="p-3.5 rounded-xl bg-surface-850/80 border border-white/[0.07] flex items-center justify-between gap-2">
+                  <div>
+                    <div className="text-xs font-semibold text-zinc-200">Intro Scan Window</div>
+                    <div className="text-[11px] text-zinc-400">Scanned from episode start</div>
+                  </div>
+                  <select
+                    value={introScanMaxMinutes}
+                    onChange={(e) => setIntroScanMaxMinutes(Number(e.target.value))}
+                    className="px-2.5 py-1.5 rounded-lg bg-surface-900 border border-white/10 text-xs text-white focus:outline-none focus:border-ember-500"
+                  >
+                    <option value={4}>4 min</option>
+                    <option value={6}>6 min</option>
+                    <option value={8}>8 min</option>
+                    <option value={10}>10 min</option>
+                  </select>
+                </div>
+              </div>
+
+              {/* Watermark Default */}
+              <div className="space-y-2">
+                <div className="flex items-center gap-2 text-sm font-semibold text-zinc-100">
+                  <Eraser className="w-4 h-4 text-ember-400" />
+                  Default Watermark Removal Shader
+                </div>
+                <div className="grid grid-cols-3 gap-2">
+                  {(
+                    [
+                      { id: 'inpaint', label: 'Cinema Inpaint', desc: '8-dir texture diffusion' },
+                      { id: 'patch', label: 'Edge Patch', desc: 'Clone nearby background' },
+                      { id: 'blur', label: 'Soft Blur', desc: 'Smooth Gaussian blend' },
+                    ] as const
+                  ).map((m) => (
+                    <button
+                      key={m.id}
+                      type="button"
+                      onClick={() => setWatermarkDefaultMode(m.id)}
+                      className={`tactile p-3 rounded-xl border text-left ${
+                        watermarkDefaultMode === m.id
+                          ? 'bg-ember-500/15 border-ember-500 text-ember-200'
+                          : 'bg-surface-850 border-white/[0.08] text-zinc-400 hover:text-white'
+                      }`}
+                    >
+                      <div className="text-xs font-semibold">{m.label}</div>
+                      <div className="text-[11px] text-zinc-400 mt-0.5">{m.desc}</div>
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {/* Auto play next & Up Next countdown */}
+              <div className="p-3.5 rounded-xl bg-surface-850/80 border border-white/[0.07] space-y-3">
+                <label className="flex items-center justify-between cursor-pointer">
+                  <div>
+                    <div className="text-sm font-medium text-zinc-100">
+                      Auto-Play Next Episode & Up-Next Overlay
+                    </div>
+                    <div className="text-xs text-zinc-400">
+                      Displays a sleek countdown preview card before advancing to the next episode
+                    </div>
+                  </div>
+                  <input
+                    type="checkbox"
+                    checked={autoPlayNext}
+                    onChange={(e) => setAutoPlayNext(e.target.checked)}
+                    className="w-4 h-4 accent-ember-500 cursor-pointer"
+                  />
+                </label>
+
+                {autoPlayNext && (
+                  <div className="flex items-center justify-between pt-2 border-t border-white/[0.06] text-xs">
+                    <span className="text-zinc-400">Up-Next Countdown Duration</span>
+                    <select
+                      value={upNextCountdownSeconds}
+                      onChange={(e) => setUpNextCountdownSeconds(Number(e.target.value))}
+                      className="px-2.5 py-1 rounded-lg bg-surface-900 border border-white/10 text-zinc-200"
+                    >
+                      <option value={5}>5 seconds</option>
+                      <option value={10}>10 seconds</option>
+                      <option value={15}>15 seconds</option>
+                    </select>
+                  </div>
+                )}
+              </div>
+            </>
+          )}
+
+          {tab === 'appearance' && (
+            <>
+              <div className="space-y-2.5">
+                <div className="text-sm font-semibold text-zinc-100">Cinema Atmosphere Theme</div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  {THEME_PRESETS.map((t) => {
+                    const active = theme === t.id;
+                    return (
+                      <button
+                        key={t.id}
+                        type="button"
+                        onClick={() => setTheme(t.id)}
+                        className={`tactile p-3.5 rounded-2xl border text-left flex items-center gap-3 ${
+                          active
+                            ? 'bg-ember-500/15 border-ember-500'
+                            : 'bg-surface-850/80 border-white/[0.08] hover:border-white/20'
+                        }`}
+                      >
+                        <div
+                          className="w-10 h-10 rounded-xl shrink-0 border border-white/15 flex items-center justify-center"
+                          style={{ backgroundColor: t.bg }}
+                        >
+                          <span
+                            className="w-4 h-4 rounded-full"
+                            style={{
+                              backgroundColor: t.swatch,
+                              boxShadow: `0 0 14px ${t.swatch}`,
+                            }}
+                          />
+                        </div>
+                        <div className="flex-1 min-w-0">
+                          <div className="text-xs font-semibold text-white flex items-center gap-1.5">
+                            {t.name}
+                            {active && <Check className="w-3.5 h-3.5 text-ember-400" />}
+                          </div>
+                          <div className="text-[11px] text-zinc-400 truncate mt-0.5">{t.desc}</div>
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <label className="flex items-center justify-between p-4 rounded-2xl bg-surface-850/80 border border-white/[0.07] cursor-pointer">
+                <div>
+                  <div className="text-sm font-medium text-zinc-100">
+                    Real-Time Ambilight Cinema Glow
+                  </div>
+                  <div className="text-xs text-zinc-400 mt-0.5">
+                    Samples edge colors from playing video to project a warm theater aura behind the frame
+                  </div>
+                </div>
+                <input
+                  type="checkbox"
+                  checked={ambilightEnabled}
+                  onChange={(e) => setAmbilightEnabled(e.target.checked)}
+                  className="w-4 h-4 accent-ember-500 cursor-pointer"
+                />
+              </label>
+
+              <label className="flex items-center justify-between p-4 rounded-2xl bg-surface-850/80 border border-white/[0.07] cursor-pointer">
+                <div>
+                  <div className="text-sm font-medium text-zinc-100">
+                    Live Timeline Scrubbing Previews
+                  </div>
+                  <div className="text-xs text-zinc-400 mt-0.5">
+                    Shows instant thumbnail frames when hovering across the player timeline
+                  </div>
+                </div>
+                <input
+                  type="checkbox"
+                  checked={showHoverThumbnails}
+                  onChange={(e) => setShowHoverThumbnails(e.target.checked)}
+                  className="w-4 h-4 accent-ember-500 cursor-pointer"
+                />
+              </label>
+            </>
+          )}
+
+          {tab === 'subtitles' && (
+            <>
+              {/* Live Subtitle Preview Canvas */}
+              <div className="relative h-32 rounded-2xl bg-gradient-to-br from-surface-800 via-zinc-900 to-black border border-white/10 overflow-hidden flex items-end justify-center p-4">
+                <div className="absolute top-2.5 left-3 text-[10px] uppercase tracking-wider text-zinc-500">
+                  Live Subtitle Preview
+                </div>
+                <span
+                  style={{
+                    fontSize: `${(subStyle.fontSize / 100) * 16}px`,
+                    color: subStyle.color,
+                    backgroundColor: `rgba(9, 8, 10, ${subStyle.bgOpacity})`,
+                    fontFamily: previewFontCss,
+                    fontWeight: subStyle.fontFamily === 'bold' ? 700 : 500,
+                    textShadow: '0 2px 6px rgba(0,0,0,0.95)',
+                  }}
+                  className="px-3 py-1 rounded-lg text-center max-w-[90%]"
+                >
+                  "Throughout heaven and earth, I alone am the honored one."
+                </span>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between text-xs">
+                    <span className="text-zinc-300 font-medium">Font Size</span>
+                    <span className="font-mono tabular-nums text-ember-300">
+                      {subStyle.fontSize}%
+                    </span>
+                  </div>
+                  <input
+                    type="range"
+                    min={75}
+                    max={175}
+                    step={5}
+                    value={subStyle.fontSize}
+                    onChange={(e) =>
+                      setSubStyle((s) => ({ ...s, fontSize: Number(e.target.value) }))
+                    }
+                    className="ember-slider w-full"
+                  />
+                </div>
+
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between text-xs">
+                    <span className="text-zinc-300 font-medium">Backdrop Opacity</span>
+                    <span className="font-mono tabular-nums text-ember-300">
+                      {Math.round(subStyle.bgOpacity * 100)}%
+                    </span>
+                  </div>
+                  <input
+                    type="range"
+                    min={0}
+                    max={0.95}
+                    step={0.05}
+                    value={subStyle.bgOpacity}
+                    onChange={(e) =>
+                      setSubStyle((s) => ({ ...s, bgOpacity: Number(e.target.value) }))
+                    }
+                    className="ember-slider w-full"
+                  />
+                </div>
+              </div>
+
+              <div className="space-y-2">
+                <div className="text-xs font-medium text-zinc-300">Text Color</div>
+                <div className="flex items-center gap-2 flex-wrap">
+                  {SUB_COLORS.map((c) => (
+                    <button
+                      key={c.value}
+                      type="button"
+                      onClick={() => setSubStyle((s) => ({ ...s, color: c.value }))}
+                      className={`tactile inline-flex items-center gap-2 px-3 py-1.5 rounded-xl text-xs border ${
+                        subStyle.color === c.value
+                          ? 'bg-ember-500/15 border-ember-500 text-white'
+                          : 'bg-surface-850 border-white/10 text-zinc-400 hover:text-white'
+                      }`}
+                    >
+                      <span
+                        className="w-3 h-3 rounded-full border border-black/40"
+                        style={{ backgroundColor: c.value }}
+                      />
+                      {c.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="space-y-2">
+                <div className="text-xs font-medium text-zinc-300">Typeface</div>
+                <div className="grid grid-cols-4 gap-2">
+                  {(
+                    [
+                      { id: 'sans', label: 'Clean Sans' },
+                      { id: 'bold', label: 'Cinema Bold' },
+                      { id: 'serif', label: 'Classic Serif' },
+                      { id: 'mono', label: 'Mono' },
+                    ] as const
+                  ).map((f) => (
+                    <button
+                      key={f.id}
+                      type="button"
+                      onClick={() => setSubStyle((s) => ({ ...s, fontFamily: f.id }))}
+                      className={`tactile py-2 rounded-xl text-xs font-medium border ${
+                        subStyle.fontFamily === f.id
+                          ? 'bg-ember-500/20 border-ember-500 text-ember-200'
+                          : 'bg-surface-850 border-white/10 text-zinc-400 hover:text-white'
+                      }`}
+                    >
+                      {f.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            </>
+          )}
+
+          {tab === 'system' && (
+            <>
+              {/* App Updates */}
+              <div className="p-4 rounded-2xl bg-surface-850/80 border border-white/[0.08] space-y-2.5">
+                <div className="flex items-center justify-between gap-3">
+                  <div>
+                    <div className="text-sm font-semibold text-white">Ember Player Updates</div>
+                    <div className="text-xs text-zinc-400 mt-0.5">
+                      Installed version:{' '}
+                      <span className="text-ember-400 font-mono">v{appVersion}</span>
+                    </div>
+                  </div>
+
+                  {updateInfo?.hasUpdate ? (
+                    <button
+                      type="button"
+                      onClick={onInstallUpdate}
+                      disabled={isUpdating}
+                      className="cinema-btn-primary inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl disabled:opacity-50 disabled:pointer-events-none text-white text-xs font-semibold"
+                    >
+                      {isUpdating ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      ) : (
+                        <DownloadCloud className="w-3.5 h-3.5" />
+                      )}
+                      {isUpdating ? 'Downloading...' : `Install v${updateInfo.latestVersion}`}
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={handleCheck}
+                      disabled={checkingUpdate}
+                      className="tactile inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-surface-800 hover:bg-surface-700 border border-white/10 text-xs text-zinc-200 disabled:opacity-50"
+                    >
+                      {checkingUpdate ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin text-ember-400" />
+                      ) : (
+                        <RefreshCw className="w-3.5 h-3.5 text-ember-400" />
+                      )}
+                      Check for Updates
+                    </button>
+                  )}
+                </div>
+                {updateMsg && (
+                  <div className="flex items-center gap-1.5 text-xs text-ember-300">
+                    <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                    {updateMsg}
+                  </div>
+                )}
+              </div>
+
+              {/* GPU Hardware Status */}
+              {gpuInfo && (
+                <div className="p-4 rounded-2xl bg-surface-850/80 border border-white/[0.08] flex items-center justify-between">
+                  <div className="flex items-center gap-3">
+                    <Cpu
+                      className={`w-5 h-5 ${
+                        gpuInfo.isGpu ? 'text-emerald-400' : 'text-amber-400'
+                      }`}
+                    />
+                    <div>
+                      <div className="text-sm font-semibold text-white">
+                        Hardware Acceleration Engine
+                      </div>
+                      <div className="text-xs text-zinc-400 mt-0.5">
+                        {gpuInfo.label} ({gpuInfo.encoder})
+                      </div>
+                    </div>
+                  </div>
+                  <span
+                    className={`px-2.5 py-1 rounded-full text-[11px] font-semibold ${
+                      gpuInfo.isGpu
+                        ? 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/30'
+                        : 'bg-amber-500/15 text-amber-300 border border-amber-500/30'
+                    }`}
+                  >
+                    {gpuInfo.isGpu ? 'GPU Ready' : 'CPU Fallback'}
+                  </span>
+                </div>
+              )}
+
+              {/* Persistent Library Metadata Backup */}
+              <div className="p-4 rounded-2xl bg-surface-850/80 border border-white/[0.08] space-y-2.5">
+                <div className="flex items-center gap-2 text-sm font-semibold text-white">
+                  <Database className="w-4 h-4 text-ember-400" />
+                  Library Metadata Protection
+                </div>
+                <p className="text-xs text-zinc-400 leading-relaxed">
+                  Your library, watch progress, bookmarks, intros, and watermark regions are
+                  automatically mirrored to{' '}
+                  <span className="font-mono text-zinc-300">~/.ember-player/library.json</span> so
+                  app updates never erase your data.
+                </p>
+                <div className="flex items-center gap-2 pt-1">
+                  <button
+                    type="button"
+                    onClick={handleExportBackup}
+                    className="tactile inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-surface-800 hover:bg-surface-700 border border-white/10 text-xs text-zinc-200"
+                  >
+                    <Download className="w-3.5 h-3.5 text-ember-400" />
+                    Export Backup (.json)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleImportBackup}
+                    className="tactile inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-surface-800 hover:bg-surface-700 border border-white/10 text-xs text-zinc-200"
+                  >
+                    <Upload className="w-3.5 h-3.5 text-ember-400" />
+                    Restore Backup
+                  </button>
+                </div>
+                {backupMsg && (
+                  <div className="text-xs text-emerald-300 truncate" title={backupMsg}>
+                    {backupMsg}
+                  </div>
+                )}
+              </div>
+            </>
+          )}
+
+          {tab === 'shortcuts' && (
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs">
+              {[
+                ['Space / K', 'Play / Pause'],
+                ['← / →', `Seek ±${seekSeconds}s (Shift ±5s)`],
+                [', / .', 'Frame Step Back / Forward'],
+                ['↑ / ↓', 'Volume ±5% (up to 200%)'],
+                ['[ / ] / \\', 'Playback Speed - / + / 1x'],
+                ['N / P', 'Next / Previous Episode'],
+                ['F', 'Toggle Fullscreen'],
+                ['M', 'Mute / Unmute'],
+                ['S', 'Save Full-Res Screenshot'],
+                ['L', 'Cycle A–B Loop (A → B → Off)'],
+                ['B', 'Pin Scene Bookmark'],
+                ['Z / X', 'Subtitle Delay -100ms / +100ms'],
+                ['W', 'Toggle Watermark Shield'],
+                ['T / I', 'Always-on-Top / PiP'],
+                ['Tab', 'Toggle Technical Stats HUD'],
+                ['Ctrl + K', 'Open Command Palette'],
+              ].map(([key, label]) => (
+                <div
+                  key={key}
+                  className="flex items-center justify-between px-3.5 py-2.5 rounded-xl bg-surface-850/80 border border-white/[0.06]"
+                >
+                  <span className="text-zinc-300">{label}</span>
+                  <kbd className="font-mono text-[11px] px-2 py-0.5 rounded-md bg-white/[0.08] text-ember-300 border border-white/10">
+                    {key}
+                  </kbd>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+
+        {/* Footer */}
+        <div className="flex items-center justify-end gap-2.5 px-6 py-4 border-t border-white/[0.07] bg-surface-950/50">
           <button
+            type="button"
             onClick={onClose}
-            className="px-4 py-2 rounded-xl text-sm text-zinc-300 hover:text-white hover:bg-white/5"
+            className="tactile px-4 py-2 rounded-xl text-xs font-medium text-zinc-300 hover:text-white hover:bg-white/[0.06]"
           >
             Cancel
           </button>
           <button
+            type="button"
             onClick={handleSave}
-            className="px-5 py-2 rounded-xl bg-gradient-to-r from-ember-500 to-ember-600 hover:from-ember-400 hover:to-ember-500 text-white text-sm font-medium shadow-lg shadow-ember-600/25"
+            className="cinema-btn-primary px-5 py-2 rounded-xl text-white text-xs font-semibold"
           >
             Save Settings
           </button>

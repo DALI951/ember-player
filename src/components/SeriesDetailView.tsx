@@ -4,6 +4,7 @@ import {
   Plus,
   Sparkles,
   CheckCircle2,
+  Circle,
   Clock,
   Trash2,
   Loader2,
@@ -16,9 +17,24 @@ import {
   Square,
   ChevronLeft,
   Minimize,
+  Heart,
+  Star,
+  Bookmark,
+  FolderOpen,
+  Search,
+  LayoutGrid,
+  List,
+  Image as ImageIcon,
+  CheckCheck,
 } from 'lucide-react';
 import { Episode, Series, SeriesFileHealth } from '../types';
-import { formatTime, getThumbUrl } from '../utils/format';
+import {
+  formatBytes,
+  formatDurationHuman,
+  formatResolutionBadge,
+  formatTime,
+  getThumbUrl,
+} from '../utils/format';
 
 interface SeriesDetailViewProps {
   series: Series;
@@ -27,7 +43,7 @@ interface SeriesDetailViewProps {
   isFullscreen?: boolean;
   onBack: () => void;
   onExitFullscreen?: () => void;
-  onPlayEpisode: (series: Series, episode: Episode) => void;
+  onPlayEpisode: (series: Series, episode: Episode, startAt?: number) => void;
   onAddEpisodes: (seriesId: string) => Promise<void>;
   onAddFolder: (seriesId: string) => Promise<void>;
   onRemoveEpisode: (seriesId: string, episodeId: string) => Promise<void>;
@@ -35,7 +51,19 @@ interface SeriesDetailViewProps {
   onRelocateSeries: (seriesId: string, includeNewFiles: boolean) => Promise<void>;
   onDeleteSeries: (seriesId: string) => Promise<void>;
   onOpenSeriesSettings: (series: Series) => void;
+  onUpdateSeriesMeta: (
+    seriesId: string,
+    patch: {
+      favorite?: boolean;
+      rating?: number;
+      customCoverPath?: string | null;
+    }
+  ) => Promise<void>;
+  onSetEpisodeWatched: (seriesId: string, episodeId: string, watched: boolean) => Promise<void>;
+  onSetSeriesWatched: (seriesId: string, watched: boolean, season?: string) => Promise<void>;
   onScanIntros: (seriesId: string) => Promise<void>;
+  isScanningIntros: boolean;
+  onCancelIntroScan: () => Promise<void>;
   onCinemaCleanAll: (seriesId: string) => Promise<void>;
   isCleaning: boolean;
   onCancelClean: () => Promise<void>;
@@ -56,21 +84,24 @@ export const SeriesDetailView: React.FC<SeriesDetailViewProps> = ({
   onRelocateSeries,
   onDeleteSeries,
   onOpenSeriesSettings,
+  onUpdateSeriesMeta,
+  onSetEpisodeWatched,
+  onSetSeriesWatched,
   onScanIntros,
+  isScanningIntros,
+  onCancelIntroScan,
   onCinemaCleanAll,
   isCleaning,
   onCancelClean,
 }) => {
-  const [scanningIntros, setScanningIntros] = useState(false);
   const [relocating, setRelocating] = useState(false);
+  const [epSearch, setEpSearch] = useState('');
+  const [statusFilter, setStatusFilter] = useState<'all' | 'unwatched' | 'watched'>('all');
+  const [epLayout, setEpLayout] = useState<'list' | 'grid'>('list');
 
-  const missingSet = useMemo(
-    () => new Set(health?.missingEpisodeIds || []),
-    [health]
-  );
+  const missingSet = useMemo(() => new Set(health?.missingEpisodeIds || []), [health]);
   const missingCount = health?.missingCount || 0;
 
-  // Compute unique seasons in natural order
   const seasons = useMemo(() => {
     const list: string[] = [];
     for (const ep of series.episodes) {
@@ -96,7 +127,6 @@ export const SeriesDetailView: React.FC<SeriesDetailViewProps> = ({
     () => nextToWatch?.season || seasons[0] || '__all__'
   );
 
-  // Keep selectedSeason valid if series changes or seasons update
   useEffect(() => {
     if (seasons.length <= 1) {
       setSelectedSeason('__all__');
@@ -106,33 +136,54 @@ export const SeriesDetailView: React.FC<SeriesDetailViewProps> = ({
   }, [series.id, seasons.join('|')]);
 
   const visibleEpisodes = useMemo(() => {
-    if (seasons.length <= 1 || selectedSeason === '__all__') {
-      return series.episodes;
+    let list =
+      seasons.length <= 1 || selectedSeason === '__all__'
+        ? series.episodes
+        : series.episodes.filter((e) => e.season === selectedSeason);
+
+    if (statusFilter === 'watched') list = list.filter((e) => e.watched);
+    if (statusFilter === 'unwatched') list = list.filter((e) => !e.watched);
+
+    const q = epSearch.trim().toLowerCase();
+    if (q) {
+      list = list.filter((e) =>
+        `${e.title} ep ${e.episodeNumber} ${e.season || ''}`.toLowerCase().includes(q)
+      );
     }
-    return series.episodes.filter((e) => e.season === selectedSeason);
-  }, [series.episodes, seasons.length, selectedSeason]);
+    return list;
+  }, [series.episodes, seasons.length, selectedSeason, statusFilter, epSearch]);
 
   const coverUrl = getThumbUrl(
     serverPort,
-    series.coverPath || series.episodes[0]?.thumbnailPath
+    series.customCoverPath || series.coverPath || series.episodes[0]?.thumbnailPath
   );
   const introDetectedCount = series.episodes.filter((e) => e.intro).length;
   const cleanedCount = series.episodes.filter((e) => e.watermarkCleaned).length;
+  const watchedCount = series.episodes.filter((e) => e.watched).length;
   const activeWatermarks = series.watermarks.filter((w) => w.enabled).length;
-
-  const handleScanIntros = async () => {
-    setScanningIntros(true);
-    try {
-      await onScanIntros(series.id);
-    } finally {
-      setScanningIntros(false);
-    }
-  };
+  const totalDuration = series.episodes.reduce((a, e) => a + (e.duration || 0), 0);
+  const totalBookmarks = series.episodes.reduce(
+    (a, e) => a + (e.bookmarks?.length || 0),
+    0
+  );
+  const progressPct =
+    series.episodes.length > 0
+      ? Math.round((watchedCount / series.episodes.length) * 100)
+      : 0;
+  const resBadge = formatResolutionBadge(
+    series.episodes[0]?.width,
+    series.episodes[0]?.height
+  );
 
   const handleCinemaCleanAll = async () => {
     if (isCleaning) return;
-    if (activeWatermarks === 0 && !series.episodes.some((e) => (e.watermarkOverride || []).some((w) => w.enabled))) {
-      alert('No watermark box saved for this anime yet. Open an episode, click Watermark → Select Area, and draw a box around the watermark first.');
+    if (
+      activeWatermarks === 0 &&
+      !series.episodes.some((e) => (e.watermarkOverride || []).some((w) => w.enabled))
+    ) {
+      alert(
+        'No watermark box saved for this anime yet. Open an episode, click Watermark → Select Area, and draw a box around the watermark first.'
+      );
       return;
     }
     if (
@@ -154,6 +205,13 @@ export const SeriesDetailView: React.FC<SeriesDetailViewProps> = ({
     }
   };
 
+  const handlePickCustomCover = async () => {
+    const imgPath = await window.emberAPI.pickImageFile();
+    if (imgPath) {
+      await onUpdateSeriesMeta(series.id, { customCoverPath: imgPath });
+    }
+  };
+
   const handleEpisodeClick = (ep: Episode) => {
     if (missingSet.has(ep.id)) {
       onOpenSeriesSettings(series);
@@ -162,30 +220,34 @@ export const SeriesDetailView: React.FC<SeriesDetailViewProps> = ({
     onPlayEpisode(series, ep);
   };
 
+  const allVisibleWatched =
+    visibleEpisodes.length > 0 && visibleEpisodes.every((e) => e.watched);
+
   return (
-    <div className="flex-1 overflow-y-auto">
+    <div className="flex-1 overflow-y-auto pb-12">
       {/* Dislocated Files Alert Banner */}
       {missingCount > 0 && (
-        <div className="mx-7 mt-5 p-4 rounded-2xl bg-red-500/10 border border-red-500/35 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+        <div className="mx-8 mt-5 p-4 rounded-2xl bg-red-500/10 border border-red-500/35 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
           <div className="flex items-start gap-3">
             <AlertTriangle className="w-5 h-5 text-red-400 shrink-0 mt-0.5" />
             <div>
               <h3 className="text-sm font-semibold text-red-200">
                 {missingCount === series.episodes.length
-                  ? 'All video files for this series are dislocated!'
+                  ? 'All video files for this series are dislocated'
                   : `${missingCount} of ${series.episodes.length} video files are dislocated`}
               </h3>
               <p className="text-xs text-red-200/75 mt-0.5">
-                The files were moved, renamed, or deleted on your PC. Relocate the new folder
-                to keep all your watch progress & metadata, or delete this entry.
+                Relocate the new folder to preserve all watch progress, intros, bookmarks, and
+                watermark settings.
               </p>
             </div>
           </div>
           <div className="flex items-center gap-2 shrink-0 flex-wrap">
             <button
+              type="button"
               onClick={handleRelocate}
               disabled={relocating}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-gradient-to-r from-ember-500 to-ember-600 hover:from-ember-400 hover:to-ember-500 text-white text-xs font-semibold shadow-md"
+              className="cinema-btn-primary inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-white text-xs font-semibold"
             >
               {relocating ? (
                 <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -196,23 +258,21 @@ export const SeriesDetailView: React.FC<SeriesDetailViewProps> = ({
             </button>
             {missingCount < series.episodes.length && health?.missingEpisodeIds && (
               <button
+                type="button"
                 onClick={() => onRemoveMissing(series.id, health.missingEpisodeIds)}
-                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-surface-850 hover:bg-surface-800 border border-white/10 text-zinc-200 text-xs font-medium"
+                className="tactile px-3 py-2 rounded-xl bg-surface-850 hover:bg-surface-800 border border-white/10 text-zinc-200 text-xs font-medium"
               >
                 Remove Missing
               </button>
             )}
             <button
+              type="button"
               onClick={() => {
-                if (
-                  confirm(
-                    `Delete "${series.title}" from your Ember Player library?`
-                  )
-                ) {
+                if (confirm(`Delete "${series.title}" from your Ember Player library?`)) {
                   onDeleteSeries(series.id);
                 }
               }}
-              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-red-500/20 hover:bg-red-500/30 border border-red-500/40 text-red-200 text-xs font-medium"
+              className="tactile inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-red-500/20 hover:bg-red-500/30 border border-red-500/40 text-red-200 text-xs font-medium"
             >
               <Trash2 className="w-3.5 h-3.5" />
               Delete Series
@@ -221,98 +281,183 @@ export const SeriesDetailView: React.FC<SeriesDetailViewProps> = ({
         </div>
       )}
 
-      {/* Hero Banner */}
-      <div className="relative px-7 py-7 border-b border-white/[0.06] overflow-hidden">
+      {/* Atmospheric Hero Banner */}
+      <div className="relative px-8 py-7 border-b border-white/[0.06] overflow-hidden">
         {coverUrl && (
           <div
-            className="absolute inset-0 bg-cover bg-center opacity-15 blur-2xl scale-110 pointer-events-none"
+            className="absolute inset-0 bg-cover bg-center opacity-25 blur-2xl scale-110 pointer-events-none"
             style={{ backgroundImage: `url(${coverUrl})` }}
           />
         )}
-        <div className="absolute inset-0 bg-gradient-to-r from-surface-950 via-surface-950/85 to-surface-950/60 pointer-events-none" />
+        <div className="absolute inset-0 bg-gradient-to-r from-surface-950 via-surface-950/88 to-surface-950/55 pointer-events-none" />
+        <div className="absolute inset-0 bg-gradient-to-t from-surface-950 via-transparent to-transparent pointer-events-none" />
 
-        {/* Top Back / Fullscreen Navigation Row */}
-        <div className="relative flex items-center justify-between gap-3 mb-5">
+        {/* Top Navigation Row */}
+        <div className="relative flex items-center justify-between gap-3 mb-6">
           <button
+            type="button"
             onClick={onBack}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-surface-900/90 hover:bg-white/10 text-zinc-200 hover:text-white border border-white/10 text-xs font-medium transition-colors"
-            title="Back to Library"
+            className="tactile inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl cinema-glass text-zinc-200 hover:text-white text-xs font-medium"
           >
             <ChevronLeft className="w-4 h-4" />
             Back to Library
           </button>
 
-          {isFullscreen && onExitFullscreen && (
-            <button
-              onClick={onExitFullscreen}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-surface-900/90 hover:bg-white/10 text-zinc-300 hover:text-white border border-white/10 text-xs font-medium transition-colors"
-              title="Exit Fullscreen"
-            >
-              <Minimize className="w-3.5 h-3.5" />
-              Exit Fullscreen
-            </button>
-          )}
+          <div className="flex items-center gap-2">
+            {series.rootFolder && (
+              <button
+                type="button"
+                onClick={() => window.emberAPI.revealPath(series.rootFolder!)}
+                className="tactile inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl cinema-glass text-zinc-300 hover:text-white text-xs font-medium"
+                title={series.rootFolder}
+              >
+                <FolderOpen className="w-3.5 h-3.5 text-ember-400" />
+                Open Folder
+              </button>
+            )}
+            {isFullscreen && onExitFullscreen && (
+              <button
+                type="button"
+                onClick={onExitFullscreen}
+                className="tactile inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl cinema-glass text-zinc-300 hover:text-white text-xs font-medium"
+              >
+                <Minimize className="w-3.5 h-3.5" />
+                Exit Fullscreen
+              </button>
+            )}
+          </div>
         </div>
 
-        <div className="relative flex flex-col md:flex-row gap-6 items-start md:items-center">
-          <div className="w-56 aspect-video rounded-xl overflow-hidden bg-surface-850 border border-white/10 shadow-2xl shrink-0">
+        {/* Hero Main Content */}
+        <div className="relative flex flex-col md:flex-row gap-7 items-start">
+          {/* Cover Card with hover "Change Cover" */}
+          <div className="group relative w-64 aspect-video rounded-2xl overflow-hidden bg-surface-850 border border-white/15 shadow-[0_24px_48px_-14px_rgba(0,0,0,0.8)] shrink-0">
             {coverUrl ? (
-              <img
-                src={coverUrl}
-                alt={series.title}
-                className="w-full h-full object-cover"
-              />
+              <img src={coverUrl} alt={series.title} className="w-full h-full object-cover" />
             ) : (
               <div className="w-full h-full flex items-center justify-center text-zinc-600 text-xs">
-                No Preview
+                No Cover
+              </div>
+            )}
+            <button
+              type="button"
+              onClick={handlePickCustomCover}
+              className="absolute inset-0 bg-black/60 opacity-0 group-hover:opacity-100 transition-opacity flex flex-col items-center justify-center gap-1.5 text-xs font-medium text-white"
+            >
+              <ImageIcon className="w-5 h-5 text-ember-400" />
+              Change Cover Art
+            </button>
+            {progressPct > 0 && (
+              <div className="absolute bottom-0 inset-x-0 h-1.5 bg-black/70">
+                <div
+                  className="h-full bg-gradient-to-r from-ember-600 to-ember-400"
+                  style={{ width: `${progressPct}%` }}
+                />
               </div>
             )}
           </div>
 
           <div className="flex-1 min-w-0">
-            <div className="flex items-center gap-2 mb-1.5 flex-wrap">
-              <span className="px-2 py-0.5 rounded-md bg-ember-500/20 text-ember-300 text-[10px] font-semibold uppercase tracking-wider border border-ember-500/30">
+            {/* Eyebrow Metadata Row */}
+            <div className="flex items-center gap-2 mb-2 flex-wrap">
+              <span className="px-2.5 py-0.5 rounded-full bg-ember-500/20 text-ember-300 text-[10.5px] font-bold uppercase tracking-[0.12em] border border-ember-500/35">
                 {series.type}
               </span>
+              {resBadge && (
+                <span className="px-2 py-0.5 rounded-md bg-white/[0.08] border border-white/10 text-[10.5px] font-mono font-semibold text-zinc-200">
+                  {resBadge}
+                </span>
+              )}
               {seasons.length > 1 && (
                 <span className="inline-flex items-center gap-1 text-xs text-zinc-300">
-                  <Layers className="w-3 h-3 text-ember-400" />
+                  <Layers className="w-3.5 h-3.5 text-ember-400" />
                   {seasons.length} Seasons
                 </span>
               )}
-              <span className="text-xs text-zinc-400">
-                • {series.episodes.length}{' '}
-                {series.episodes.length === 1 ? 'Episode' : 'Episodes'}
+              <span className="text-xs text-zinc-400 tabular-nums">
+                • {watchedCount}/{series.episodes.length} Watched ({progressPct}%)
               </span>
+              {totalDuration > 0 && (
+                <span className="text-xs text-zinc-500 tabular-nums">
+                  • {formatDurationHuman(totalDuration)}
+                </span>
+              )}
               {cleanedCount > 0 && (
-                <span className="text-xs text-emerald-400">
+                <span className="text-xs text-emerald-400 tabular-nums">
                   • {cleanedCount} Cinema Cleaned
                 </span>
               )}
-              {activeWatermarks > 0 && (
-                <span className="text-xs text-ember-400">
-                  • {activeWatermarks} Watermark Box{activeWatermarks > 1 ? 'es' : ''} Active
+              {introDetectedCount > 0 && (
+                <span className="text-xs text-amber-400 tabular-nums">
+                  • {introDetectedCount} Intros
                 </span>
               )}
-              {introDetectedCount > 0 && (
-                <span className="text-xs text-amber-400">
-                  • {introDetectedCount} Intros Ready
+              {totalBookmarks > 0 && (
+                <span className="inline-flex items-center gap-1 text-xs text-ember-300 tabular-nums">
+                  • <Bookmark className="w-3 h-3" /> {totalBookmarks}
                 </span>
               )}
             </div>
 
-            <h1 className="text-2xl font-bold text-white truncate">
-              {series.title}
-            </h1>
+            <div className="flex items-center gap-3 flex-wrap">
+              <h1 className="font-display text-3xl font-extrabold tracking-tight text-white">
+                {series.title}
+              </h1>
+              {/* Inline Star Rating */}
+              <div className="flex items-center gap-0.5" title="Rate this title">
+                {[1, 2, 3, 4, 5].map((n) => (
+                  <button
+                    key={n}
+                    type="button"
+                    onClick={() =>
+                      onUpdateSeriesMeta(series.id, {
+                        rating: series.rating === n ? 0 : n,
+                      })
+                    }
+                    className="p-0.5 text-zinc-700 hover:text-amber-300 transition-colors"
+                  >
+                    <Star
+                      className={`w-4 h-4 ${
+                        n <= (series.rating || 0) ? 'fill-amber-400 text-amber-400' : ''
+                      }`}
+                    />
+                  </button>
+                ))}
+              </div>
+            </div>
 
-            {/* Action buttons */}
-            <div className="flex flex-wrap items-center gap-2.5 mt-4">
+            {/* Tags & Notes */}
+            {(series.tags?.length || series.notes) && (
+              <div className="mt-2.5 space-y-2">
+                {series.tags && series.tags.length > 0 && (
+                  <div className="flex items-center gap-1.5 flex-wrap">
+                    {series.tags.map((tag) => (
+                      <span
+                        key={tag}
+                        className="px-2 py-0.5 rounded-md bg-white/[0.06] border border-white/[0.08] text-[11px] text-zinc-300"
+                      >
+                        {tag}
+                      </span>
+                    ))}
+                  </div>
+                )}
+                {series.notes && (
+                  <p className="text-xs text-zinc-400 max-w-2xl leading-relaxed">
+                    {series.notes}
+                  </p>
+                )}
+              </div>
+            )}
+
+            {/* Primary & Secondary Action Cluster */}
+            <div className="flex flex-wrap items-center gap-2.5 mt-5">
               {nextToWatch && !missingSet.has(nextToWatch.id) && (
                 <button
+                  type="button"
                   onClick={() => onPlayEpisode(series, nextToWatch)}
-                  className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-gradient-to-r from-ember-500 to-ember-600 hover:from-ember-400 hover:to-ember-500 text-white text-sm font-semibold shadow-lg shadow-ember-600/30 transition-all"
+                  className="cinema-btn-primary inline-flex items-center gap-2 px-5 py-2.5 rounded-xl text-white text-sm font-semibold"
                 >
-                  <Play className="w-4 h-4 fill-white" />
+                  <Play className="w-4 h-4 fill-white ml-0.5" />
                   {nextToWatch.lastPosition > 3 && !nextToWatch.watched
                     ? `Resume ${nextToWatch.season ? `${nextToWatch.season} ` : ''}Ep ${
                         nextToWatch.episodeNumber
@@ -323,59 +468,86 @@ export const SeriesDetailView: React.FC<SeriesDetailViewProps> = ({
                 </button>
               )}
 
+              <button
+                type="button"
+                onClick={() => onUpdateSeriesMeta(series.id, { favorite: !series.favorite })}
+                className={`tactile p-2.5 rounded-xl border ${
+                  series.favorite
+                    ? 'bg-rose-500/20 border-rose-500/40 text-rose-300'
+                    : 'bg-surface-850 hover:bg-surface-800 border-white/10 text-zinc-300'
+                }`}
+                title={series.favorite ? 'Remove Favorite' : 'Add to Favorites'}
+              >
+                <Heart
+                  className={`w-4 h-4 ${series.favorite ? 'fill-rose-400 text-rose-400' : ''}`}
+                />
+              </button>
+
               {isCleaning ? (
                 <button
+                  type="button"
                   onClick={onCancelClean}
-                  className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-red-500/20 hover:bg-red-500/35 border border-red-500/50 text-red-200 text-xs font-semibold transition-all"
+                  className="tactile inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-red-500/20 hover:bg-red-500/35 border border-red-500/50 text-red-200 text-xs font-semibold"
                 >
                   <Square className="w-3.5 h-3.5 fill-red-400 text-red-400" />
                   Stop Cinema Clean
                 </button>
               ) : (
                 <button
+                  type="button"
                   onClick={handleCinemaCleanAll}
                   disabled={isCleaning || missingCount === series.episodes.length}
-                  title="Permanently remove the saved watermark box(es) from all episodes using GPU acceleration"
-                  className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-ember-500/15 hover:bg-ember-500/25 border border-ember-500/40 text-ember-200 text-xs font-semibold disabled:opacity-40 disabled:pointer-events-none transition-all"
+                  title="Permanently remove saved watermark box(es) from all episodes on GPU"
+                  className="tactile inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-ember-500/15 hover:bg-ember-500/25 border border-ember-500/35 text-ember-200 text-xs font-semibold disabled:opacity-40 disabled:pointer-events-none"
                 >
                   <Wand2 className="w-3.5 h-3.5 text-ember-400" />
-                  Cinema Clean All Videos (GPU)
+                  Cinema Clean All (GPU)
+                </button>
+              )}
+
+              {isScanningIntros ? (
+                <button
+                  type="button"
+                  onClick={onCancelIntroScan}
+                  className="tactile inline-flex items-center gap-2 px-3.5 py-2.5 rounded-xl bg-red-500/20 hover:bg-red-500/35 border border-red-500/50 text-red-200 text-xs font-semibold"
+                >
+                  <Square className="w-3.5 h-3.5 fill-red-400 text-red-400" />
+                  Stop Intro Scan
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => onScanIntros(series.id)}
+                  disabled={series.episodes.length < 2}
+                  className="tactile inline-flex items-center gap-2 px-3.5 py-2.5 rounded-xl bg-surface-850 hover:bg-surface-800 border border-white/10 hover:border-ember-500/40 text-zinc-200 text-xs font-medium disabled:opacity-40"
+                >
+                  <Sparkles className="w-3.5 h-3.5 text-ember-400" />
+                  Scan Intros
                 </button>
               )}
 
               <button
-                onClick={handleScanIntros}
-                disabled={scanningIntros || series.episodes.length < 2}
-                className="inline-flex items-center gap-2 px-3.5 py-2.5 rounded-xl bg-surface-850 hover:bg-surface-800 border border-white/10 hover:border-ember-500/50 text-zinc-200 text-xs font-medium disabled:opacity-40 transition-all"
-              >
-                {scanningIntros ? (
-                  <Loader2 className="w-3.5 h-3.5 animate-spin text-ember-400" />
-                ) : (
-                  <Sparkles className="w-3.5 h-3.5 text-ember-400" />
-                )}
-                {scanningIntros ? 'Scanning Intros...' : 'Scan Intros'}
-              </button>
-
-              <button
+                type="button"
                 onClick={() => onAddFolder(series.id)}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-surface-850 hover:bg-surface-800 border border-white/10 text-zinc-300 hover:text-white text-xs font-medium transition-all"
+                className="tactile inline-flex items-center gap-1.5 px-3 py-2.5 rounded-xl bg-surface-850 hover:bg-surface-800 border border-white/10 text-zinc-300 hover:text-white text-xs font-medium"
               >
                 <FolderInput className="w-3.5 h-3.5" />
                 Add Folder
               </button>
 
               <button
+                type="button"
                 onClick={() => onAddEpisodes(series.id)}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-surface-850 hover:bg-surface-800 border border-white/10 text-zinc-300 hover:text-white text-xs font-medium transition-all"
+                className="tactile inline-flex items-center gap-1.5 px-3 py-2.5 rounded-xl bg-surface-850 hover:bg-surface-800 border border-white/10 text-zinc-300 hover:text-white text-xs font-medium"
               >
                 <Plus className="w-3.5 h-3.5" />
                 Add Files
               </button>
 
               <button
+                type="button"
                 onClick={() => onOpenSeriesSettings(series)}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-surface-850 hover:bg-surface-800 border border-white/10 hover:border-ember-500/40 text-zinc-300 hover:text-white text-xs font-medium transition-all"
-                title="Series Settings & Relocate Folder"
+                className="tactile inline-flex items-center gap-1.5 px-3 py-2.5 rounded-xl bg-surface-850 hover:bg-surface-800 border border-white/10 hover:border-ember-500/40 text-zinc-300 hover:text-white text-xs font-medium"
               >
                 <Settings className="w-3.5 h-3.5 text-ember-400" />
                 Settings
@@ -385,12 +557,12 @@ export const SeriesDetailView: React.FC<SeriesDetailViewProps> = ({
         </div>
       </div>
 
-      {/* Season Selector Bar (when series has multiple season folders) */}
+      {/* Season Selector Bar */}
       {seasons.length > 1 && (
-        <div className="px-7 pt-5 pb-1 flex items-center gap-2 flex-wrap">
-          <div className="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wider text-zinc-500 mr-2">
+        <div className="px-8 pt-5 pb-1 flex items-center gap-2 flex-wrap">
+          <div className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-[0.12em] text-zinc-500 mr-2">
             <Layers className="w-3.5 h-3.5 text-ember-400" />
-            Seasons:
+            Seasons
           </div>
           {seasons.map((seasonName) => {
             const count = series.episodes.filter((e) => e.season === seasonName).length;
@@ -398,26 +570,26 @@ export const SeriesDetailView: React.FC<SeriesDetailViewProps> = ({
             return (
               <button
                 key={seasonName}
+                type="button"
                 onClick={() => setSelectedSeason(seasonName)}
-                className={`px-3.5 py-1.5 rounded-xl text-xs font-medium border transition-all ${
+                className={`tactile px-3.5 py-1.5 rounded-xl text-xs font-medium border tabular-nums ${
                   active
                     ? 'bg-ember-500 text-white border-ember-400 shadow-md shadow-ember-600/30'
-                    : 'bg-surface-850 text-zinc-300 border-white/10 hover:text-white hover:border-ember-500/40'
+                    : 'bg-surface-900 text-zinc-300 border-white/[0.08] hover:text-white hover:border-ember-500/40'
                 }`}
               >
                 {seasonName}{' '}
-                <span className={active ? 'text-ember-100/80' : 'text-zinc-500'}>
-                  ({count})
-                </span>
+                <span className={active ? 'text-white/75' : 'text-zinc-500'}>({count})</span>
               </button>
             );
           })}
           <button
+            type="button"
             onClick={() => setSelectedSeason('__all__')}
-            className={`px-3 py-1.5 rounded-xl text-xs font-medium border transition-all ${
+            className={`tactile px-3 py-1.5 rounded-xl text-xs font-medium border tabular-nums ${
               selectedSeason === '__all__'
                 ? 'bg-ember-500/20 text-ember-200 border-ember-500'
-                : 'bg-surface-900 text-zinc-400 border-white/10 hover:text-white'
+                : 'bg-surface-900 text-zinc-400 border-white/[0.08] hover:text-white'
             }`}
           >
             All ({series.episodes.length})
@@ -425,134 +597,330 @@ export const SeriesDetailView: React.FC<SeriesDetailViewProps> = ({
         </div>
       )}
 
-      {/* Episodes List */}
-      <div className="px-7 py-5">
-        <h2 className="text-sm font-semibold uppercase tracking-wider text-zinc-400 mb-4">
-          {seasons.length > 1 && selectedSeason !== '__all__'
-            ? `${selectedSeason} — Episodes (${visibleEpisodes.length})`
-            : `Episodes (${visibleEpisodes.length})`}
-        </h2>
+      {/* Episodes Toolbar + List/Grid */}
+      <div className="px-8 py-5">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-4">
+          <h2 className="font-display text-sm font-bold uppercase tracking-[0.12em] text-zinc-400 tabular-nums">
+            {seasons.length > 1 && selectedSeason !== '__all__'
+              ? `${selectedSeason} — Episodes (${visibleEpisodes.length})`
+              : `Episodes (${visibleEpisodes.length})`}
+          </h2>
 
-        <div className="space-y-2.5">
-          {visibleEpisodes.map((ep) => {
-            const thumb = getThumbUrl(serverPort, ep.thumbnailPath);
-            const isMissing = missingSet.has(ep.id);
-            const pct =
-              ep.duration > 0
-                ? Math.min(100, Math.round((ep.lastPosition / ep.duration) * 100))
-                : 0;
+          <div className="flex items-center gap-2 flex-wrap">
+            <div className="relative">
+              <Search className="w-3.5 h-3.5 text-zinc-500 absolute left-2.5 top-1/2 -translate-y-1/2" />
+              <input
+                type="text"
+                value={epSearch}
+                onChange={(e) => setEpSearch(e.target.value)}
+                placeholder="Filter episodes..."
+                className="pl-8 pr-3 py-1.5 w-44 rounded-xl bg-surface-900 border border-white/[0.08] text-xs text-white placeholder-zinc-500 focus:outline-none focus:border-ember-500"
+              />
+            </div>
 
-            return (
-              <div
-                key={ep.id}
-                onClick={() => handleEpisodeClick(ep)}
-                className={`group flex items-center gap-4 p-3 rounded-2xl border cursor-pointer transition-all ${
-                  isMissing
-                    ? 'bg-red-500/5 border-red-500/30 hover:bg-red-500/10'
-                    : 'bg-surface-900/90 hover:bg-surface-850 border-white/[0.06] hover:border-ember-500/40'
+            <div className="flex items-center p-0.5 rounded-xl bg-surface-900 border border-white/[0.07]">
+              {(
+                [
+                  { id: 'all', label: 'All' },
+                  { id: 'unwatched', label: 'Unwatched' },
+                  { id: 'watched', label: 'Watched' },
+                ] as const
+              ).map((st) => (
+                <button
+                  key={st.id}
+                  type="button"
+                  onClick={() => setStatusFilter(st.id)}
+                  className={`px-2.5 py-1 rounded-[10px] text-[11px] font-medium transition-colors ${
+                    statusFilter === st.id
+                      ? 'bg-ember-500 text-white'
+                      : 'text-zinc-400 hover:text-white'
+                  }`}
+                >
+                  {st.label}
+                </button>
+              ))}
+            </div>
+
+            <button
+              type="button"
+              onClick={() =>
+                onSetSeriesWatched(
+                  series.id,
+                  !allVisibleWatched,
+                  selectedSeason !== '__all__' ? selectedSeason : undefined
+                )
+              }
+              className="tactile inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-surface-900 hover:bg-surface-850 border border-white/[0.08] text-[11px] text-zinc-300 hover:text-white"
+              title={
+                allVisibleWatched
+                  ? 'Mark displayed episodes unwatched'
+                  : 'Mark displayed episodes watched'
+              }
+            >
+              <CheckCheck className="w-3.5 h-3.5 text-ember-400" />
+              {allVisibleWatched ? 'Mark Unwatched' : 'Mark All Watched'}
+            </button>
+
+            <div className="flex items-center p-0.5 rounded-xl bg-surface-900 border border-white/[0.07]">
+              <button
+                type="button"
+                onClick={() => setEpLayout('list')}
+                className={`p-1.5 rounded-[10px] ${
+                  epLayout === 'list' ? 'bg-ember-500/20 text-ember-300' : 'text-zinc-500'
                 }`}
+                title="List View"
               >
-                <div className="relative w-36 aspect-video rounded-xl overflow-hidden bg-surface-800 shrink-0">
-                  {thumb ? (
-                    <img
-                      src={thumb}
-                      alt={ep.title}
-                      className={`w-full h-full object-cover transition-transform duration-200 ${
-                        isMissing ? 'opacity-40 grayscale' : 'group-hover:scale-105'
-                      }`}
-                    />
-                  ) : (
-                    <div className="w-full h-full flex items-center justify-center text-zinc-600 text-xs">
-                      Ep {ep.episodeNumber}
-                    </div>
-                  )}
-                  {isMissing ? (
-                    <div className="absolute inset-0 bg-black/50 flex items-center justify-center">
-                      <AlertTriangle className="w-6 h-6 text-red-400" />
-                    </div>
-                  ) : (
-                    <div className="absolute inset-0 bg-black/30 opacity-0 group-hover:opacity-100 flex items-center justify-center transition-opacity">
-                      <div className="w-9 h-9 rounded-full bg-ember-500 text-white flex items-center justify-center shadow-lg">
-                        <Play className="w-4 h-4 fill-white ml-0.5" />
-                      </div>
-                    </div>
-                  )}
-                  {pct > 0 && !isMissing && (
-                    <div className="absolute bottom-0 inset-x-0 h-1 bg-black/60">
-                      <div
-                        className="h-full bg-ember-500"
-                        style={{ width: `${pct}%` }}
-                      />
-                    </div>
-                  )}
-                </div>
+                <List className="w-3.5 h-3.5" />
+              </button>
+              <button
+                type="button"
+                onClick={() => setEpLayout('grid')}
+                className={`p-1.5 rounded-[10px] ${
+                  epLayout === 'grid' ? 'bg-ember-500/20 text-ember-300' : 'text-zinc-500'
+                }`}
+                title="Grid View"
+              >
+                <LayoutGrid className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          </div>
+        </div>
 
-                <div className="flex-1 min-w-0">
-                  <div className="flex items-center gap-2">
-                    {ep.season && selectedSeason === '__all__' && seasons.length > 1 && (
-                      <span className="px-1.5 py-0.5 rounded bg-surface-800 text-[10px] font-medium text-zinc-300 shrink-0">
-                        {ep.season}
-                      </span>
+        {visibleEpisodes.length === 0 ? (
+          <div className="py-12 text-center text-xs text-zinc-500 rounded-2xl bg-surface-900/50 border border-white/[0.05]">
+            No episodes match this filter.
+          </div>
+        ) : epLayout === 'grid' ? (
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
+            {visibleEpisodes.map((ep) => {
+              const thumb = getThumbUrl(serverPort, ep.thumbnailPath);
+              const isMissing = missingSet.has(ep.id);
+              const pct =
+                ep.duration > 0
+                  ? Math.min(100, Math.round((ep.lastPosition / ep.duration) * 100))
+                  : 0;
+              return (
+                <div
+                  key={ep.id}
+                  onClick={() => handleEpisodeClick(ep)}
+                  className={`cinema-card group rounded-2xl overflow-hidden cursor-pointer ${
+                    isMissing ? '!border-red-500/40' : ''
+                  }`}
+                >
+                  <div className="relative aspect-video bg-surface-850 overflow-hidden">
+                    {thumb ? (
+                      <img
+                        src={thumb}
+                        alt={ep.title}
+                        className={`w-full h-full object-cover transition-transform duration-300 ease-expo ${
+                          isMissing ? 'opacity-40 grayscale' : 'group-hover:scale-105'
+                        }`}
+                      />
+                    ) : (
+                      <div className="w-full h-full flex items-center justify-center text-zinc-600 text-xs">
+                        Ep {ep.episodeNumber}
+                      </div>
                     )}
-                    <span className="text-xs font-bold text-ember-400 shrink-0">
+                    <div className="absolute inset-0 bg-gradient-to-t from-surface-900 via-black/10 to-transparent" />
+                    <span className="absolute top-2 left-2 px-2 py-0.5 rounded-md bg-black/75 font-mono text-[10.5px] font-bold text-ember-300">
                       EP {String(ep.episodeNumber).padStart(2, '0')}
                     </span>
-                    <h3 className="text-sm font-medium text-zinc-100 truncate group-hover:text-white">
-                      {ep.title}
-                    </h3>
-                    {ep.watched && !isMissing && (
-                      <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+                    {ep.duration > 0 && (
+                      <span className="absolute bottom-2 right-2 px-1.5 py-0.5 rounded bg-black/75 font-mono tabular-nums text-[10px] text-zinc-200">
+                        {formatTime(ep.duration)}
+                      </span>
+                    )}
+                    {pct > 0 && !isMissing && (
+                      <div className="absolute bottom-0 inset-x-0 h-1 bg-white/15">
+                        <div className="h-full bg-ember-500" style={{ width: `${pct}%` }} />
+                      </div>
                     )}
                   </div>
-
-                  <div className="flex items-center gap-3 mt-1.5 text-xs text-zinc-400 flex-wrap">
-                    {isMissing ? (
-                      <span className="inline-flex items-center gap-1 text-red-400 font-medium">
-                        <AlertTriangle className="w-3 h-3" />
-                        File missing / dislocated — click to relocate
-                      </span>
-                    ) : (
-                      <>
-                        <span className="inline-flex items-center gap-1">
-                          <Clock className="w-3 h-3 text-zinc-500" />
-                          {ep.duration > 0 ? formatTime(ep.duration) : '--:--'}
-                        </span>
-                        {ep.width > 0 && (
-                          <span className="text-zinc-500">
-                            {ep.width}×{ep.height}
-                          </span>
+                  <div className="p-3">
+                    <div className="flex items-center justify-between gap-2">
+                      <h3 className="text-xs font-semibold text-zinc-100 truncate group-hover:text-ember-300">
+                        {ep.title}
+                      </h3>
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onSetEpisodeWatched(series.id, ep.id, !ep.watched);
+                        }}
+                        className="shrink-0 text-zinc-500 hover:text-emerald-400"
+                        title={ep.watched ? 'Mark unwatched' : 'Mark watched'}
+                      >
+                        {ep.watched ? (
+                          <CheckCircle2 className="w-4 h-4 text-emerald-400" />
+                        ) : (
+                          <Circle className="w-4 h-4" />
                         )}
-                        {ep.watermarkCleaned && (
-                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-500/15 text-emerald-300 text-[11px] border border-emerald-500/25">
-                            <Wand2 className="w-2.5 h-2.5" />
-                            Cinema Clean
-                          </span>
-                        )}
-                        {ep.intro && (
-                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-ember-500/15 text-ember-300 text-[11px] border border-ember-500/25">
-                            <Sparkles className="w-2.5 h-2.5" />
-                            Intro {formatTime(ep.intro.start)} – {formatTime(ep.intro.end)}
-                          </span>
-                        )}
-                      </>
-                    )}
+                      </button>
+                    </div>
                   </div>
                 </div>
+              );
+            })}
+          </div>
+        ) : (
+          <div className="space-y-2.5">
+            {visibleEpisodes.map((ep) => {
+              const thumb = getThumbUrl(serverPort, ep.thumbnailPath);
+              const isMissing = missingSet.has(ep.id);
+              const pct =
+                ep.duration > 0
+                  ? Math.min(100, Math.round((ep.lastPosition / ep.duration) * 100))
+                  : 0;
+              const epRes = formatResolutionBadge(ep.width, ep.height);
 
-                <button
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    onRemoveEpisode(series.id, ep.id);
-                  }}
-                  className="p-2 rounded-lg text-zinc-500 hover:text-red-400 hover:bg-white/5 opacity-0 group-hover:opacity-100 transition-all"
-                  title="Remove episode from series"
+              return (
+                <div
+                  key={ep.id}
+                  onClick={() => handleEpisodeClick(ep)}
+                  className={`group flex items-center gap-4 p-3 rounded-2xl border cursor-pointer transition-all duration-200 ${
+                    isMissing
+                      ? 'bg-red-500/5 border-red-500/30 hover:bg-red-500/10'
+                      : 'bg-surface-900/85 hover:bg-surface-850 border-white/[0.06] hover:border-ember-500/40 shadow-[inset_0_1px_0_rgba(255,255,255,0.04)]'
+                  }`}
                 >
-                  <Trash2 className="w-4 h-4" />
-                </button>
-              </div>
-            );
-          })}
-        </div>
+                  <div className="relative w-36 aspect-video rounded-xl overflow-hidden bg-surface-800 shrink-0">
+                    {thumb ? (
+                      <img
+                        src={thumb}
+                        alt={ep.title}
+                        className={`w-full h-full object-cover transition-transform duration-300 ease-expo ${
+                          isMissing ? 'opacity-40 grayscale' : 'group-hover:scale-105'
+                        }`}
+                      />
+                    ) : (
+                      <div className="w-full h-full flex items-center justify-center text-zinc-600 text-xs">
+                        Ep {ep.episodeNumber}
+                      </div>
+                    )}
+                    {isMissing ? (
+                      <div className="absolute inset-0 bg-black/50 flex items-center justify-center">
+                        <AlertTriangle className="w-6 h-6 text-red-400" />
+                      </div>
+                    ) : (
+                      <div className="absolute inset-0 bg-black/30 opacity-0 group-hover:opacity-100 flex items-center justify-center transition-opacity">
+                        <div className="w-9 h-9 rounded-full bg-ember-500 text-white flex items-center justify-center shadow-lg">
+                          <Play className="w-4 h-4 fill-white ml-0.5" />
+                        </div>
+                      </div>
+                    )}
+                    {pct > 0 && !isMissing && (
+                      <div className="absolute bottom-0 inset-x-0 h-1 bg-black/60">
+                        <div className="h-full bg-ember-500" style={{ width: `${pct}%` }} />
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="flex-1 min-w-0">
+                    <div className="flex items-center gap-2">
+                      {ep.season && selectedSeason === '__all__' && seasons.length > 1 && (
+                        <span className="px-1.5 py-0.5 rounded bg-surface-800 text-[10px] font-medium text-zinc-300 shrink-0">
+                          {ep.season}
+                        </span>
+                      )}
+                      <span className="font-mono text-xs font-bold text-ember-400 shrink-0 tabular-nums">
+                        EP {String(ep.episodeNumber).padStart(2, '0')}
+                      </span>
+                      <h3 className="text-sm font-semibold text-zinc-100 truncate group-hover:text-white">
+                        {ep.title}
+                      </h3>
+                    </div>
+
+                    <div className="flex items-center gap-2.5 mt-1.5 text-xs text-zinc-400 flex-wrap">
+                      {isMissing ? (
+                        <span className="inline-flex items-center gap-1 text-red-400 font-medium">
+                          <AlertTriangle className="w-3 h-3" />
+                          File missing — click to relocate
+                        </span>
+                      ) : (
+                        <>
+                          <span className="inline-flex items-center gap-1 font-mono tabular-nums text-[11px]">
+                            <Clock className="w-3 h-3 text-zinc-500" />
+                            {ep.duration > 0 ? formatTime(ep.duration) : '--:--'}
+                          </span>
+                          {epRes && (
+                            <span className="px-1.5 py-0.5 rounded bg-white/[0.06] font-mono text-[10px] text-zinc-300">
+                              {epRes}
+                            </span>
+                          )}
+                          {ep.fileSize && (
+                            <span className="text-[11px] text-zinc-500 font-mono tabular-nums">
+                              {formatBytes(ep.fileSize)}
+                            </span>
+                          )}
+                          {ep.watermarkCleaned && (
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-500/15 text-emerald-300 text-[10.5px] border border-emerald-500/25">
+                              <Wand2 className="w-2.5 h-2.5" />
+                              Cinema Clean
+                            </span>
+                          )}
+                          {ep.intro && (
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-500/15 text-amber-300 text-[10.5px] border border-amber-500/25 font-mono tabular-nums">
+                              <Sparkles className="w-2.5 h-2.5" />
+                              OP {formatTime(ep.intro.start)}–{formatTime(ep.intro.end)}
+                            </span>
+                          )}
+                          {ep.outro && (
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-violet-500/15 text-violet-300 text-[10.5px] border border-violet-500/25 font-mono tabular-nums">
+                              ED {formatTime(ep.outro.start)}
+                            </span>
+                          )}
+                          {ep.bookmarks && ep.bookmarks.length > 0 && (
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-ember-500/15 text-ember-300 text-[10.5px] border border-ember-500/25 tabular-nums">
+                              <Bookmark className="w-2.5 h-2.5" />
+                              {ep.bookmarks.length}
+                            </span>
+                          )}
+                        </>
+                      )}
+                    </div>
+                  </div>
+
+                  {/* Episode actions */}
+                  <div className="flex items-center gap-1 shrink-0">
+                    {!isMissing && (
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onSetEpisodeWatched(series.id, ep.id, !ep.watched);
+                        }}
+                        className={`p-2 rounded-lg transition-colors ${
+                          ep.watched
+                            ? 'text-emerald-400 hover:bg-emerald-500/10'
+                            : 'text-zinc-600 hover:text-emerald-300 hover:bg-white/[0.05] opacity-0 group-hover:opacity-100'
+                        }`}
+                        title={ep.watched ? 'Mark as unwatched' : 'Mark as watched'}
+                      >
+                        {ep.watched ? (
+                          <CheckCircle2 className="w-4 h-4" />
+                        ) : (
+                          <Circle className="w-4 h-4" />
+                        )}
+                      </button>
+                    )}
+
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onRemoveEpisode(series.id, ep.id);
+                      }}
+                      className="p-2 rounded-lg text-zinc-500 hover:text-red-400 hover:bg-white/[0.05] opacity-0 group-hover:opacity-100 transition-all"
+                      title="Remove episode from series"
+                    >
+                      <Trash2 className="w-4 h-4" />
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
       </div>
     </div>
   );

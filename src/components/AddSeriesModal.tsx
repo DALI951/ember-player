@@ -1,13 +1,26 @@
 import React, { useMemo, useState } from 'react';
-import { FolderOpen, FolderInput, Film, Tv, X, Sparkles, Loader2, Trash2, Layers } from 'lucide-react';
+import {
+  FolderOpen,
+  FolderInput,
+  Film,
+  Tv,
+  X,
+  Sparkles,
+  Loader2,
+  Trash2,
+  Layers,
+} from 'lucide-react';
 
-interface SelectedFileItem {
+export interface SelectedFileItem {
   filePath: string;
   relativePath?: string;
   season?: string;
 }
 
 interface AddSeriesModalProps {
+  initialTitle?: string;
+  initialFiles?: SelectedFileItem[];
+  initialRootFolder?: string;
   onClose: () => void;
   onCreate: (payload: {
     title: string;
@@ -18,11 +31,17 @@ interface AddSeriesModalProps {
   }) => Promise<void>;
 }
 
-export const AddSeriesModal: React.FC<AddSeriesModalProps> = ({ onClose, onCreate }) => {
-  const [title, setTitle] = useState('');
+export const AddSeriesModal: React.FC<AddSeriesModalProps> = ({
+  initialTitle = '',
+  initialFiles = [],
+  initialRootFolder,
+  onClose,
+  onCreate,
+}) => {
+  const [title, setTitle] = useState(initialTitle);
   const [type, setType] = useState<'anime' | 'series'>('anime');
-  const [files, setFiles] = useState<SelectedFileItem[]>([]);
-  const [rootFolder, setRootFolder] = useState<string | undefined>(undefined);
+  const [files, setFiles] = useState<SelectedFileItem[]>(initialFiles);
+  const [rootFolder, setRootFolder] = useState<string | undefined>(initialRootFolder);
   const [autoScanIntros, setAutoScanIntros] = useState(true);
   const [loading, setLoading] = useState(false);
 
@@ -89,19 +108,26 @@ export const AddSeriesModal: React.FC<AddSeriesModalProps> = ({ onClose, onCreat
   };
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
-      <div className="bg-surface-900 border border-white/10 rounded-2xl w-full max-w-xl shadow-2xl overflow-hidden">
+    <div
+      onClick={() => !loading && onClose()}
+      className="fixed inset-0 z-50 bg-black/75 backdrop-blur-md flex items-center justify-center p-4"
+    >
+      <div
+        onClick={(e) => e.stopPropagation()}
+        className="cinema-glass-strong animate-modal-in rounded-3xl w-full max-w-xl overflow-hidden"
+      >
         <div className="flex items-center justify-between px-6 py-4 border-b border-white/[0.07]">
           <div>
-            <h2 className="text-lg font-semibold text-white">Add Anime or Series</h2>
+            <h2 className="font-display text-lg font-bold text-white">Add Anime or Series</h2>
             <p className="text-xs text-zinc-400 mt-0.5">
               Select a folder (auto-imports all videos & season subfolders) or pick individual files.
             </p>
           </div>
           <button
+            type="button"
             onClick={onClose}
             disabled={loading}
-            className="p-1.5 rounded-lg text-zinc-400 hover:text-white hover:bg-white/10 transition-colors"
+            className="tactile p-1.5 rounded-lg text-zinc-400 hover:text-white hover:bg-white/10"
           >
             <X className="w-5 h-5" />
           </button>
@@ -113,9 +139,9 @@ export const AddSeriesModal: React.FC<AddSeriesModalProps> = ({ onClose, onCreat
             <button
               type="button"
               onClick={() => setType('anime')}
-              className={`flex items-center justify-center gap-2 py-2.5 rounded-xl border text-sm font-medium transition-all ${
+              className={`tactile flex items-center justify-center gap-2 py-2.5 rounded-xl border text-sm font-medium ${
                 type === 'anime'
-                  ? 'bg-ember-500/15 border-ember-500 text-ember-300'
+                  ? 'bg-ember-500/15 border-ember-500 text-ember-200'
                   : 'bg-surface-850 border-white/10 text-zinc-400 hover:text-white hover:border-white/20'
               }`}
             >
@@ -125,9 +151,9 @@ export const AddSeriesModal: React.FC<AddSeriesModalProps> = ({ onClose, onCreat
             <button
               type="button"
               onClick={() => setType('series')}
-              className={`flex items-center justify-center gap-2 py-2.5 rounded-xl border text-sm font-medium transition-all ${
+              className={`tactile flex items-center justify-center gap-2 py-2.5 rounded-xl border text-sm font-medium ${
                 type === 'series'
-                  ? 'bg-ember-500/15 border-ember-500 text-ember-300'
+                  ? 'bg-ember-500/15 border-ember-500 text-ember-200'
                   : 'bg-surface-850 border-white/10 text-zinc-400 hover:text-white hover:border-white/20'
               }`}
             >
@@ -138,14 +164,12 @@ export const AddSeriesModal: React.FC<AddSeriesModalProps> = ({ onClose, onCreat
 
           {/* Series name */}
           <div>
-            <label className="block text-xs font-medium text-zinc-400 mb-1.5">
-              Series Name
-            </label>
+            <label className="block text-xs font-medium text-zinc-400 mb-1.5">Series Name</label>
             <input
               type="text"
               value={title}
               onChange={(e) => setTitle(e.target.value)}
-              placeholder="e.g. Jujutsu Kaisen, Breaking Bad..."
+              placeholder="e.g. Jujutsu Kaisen, Frieren, Breaking Bad..."
               className="w-full px-3.5 py-2.5 rounded-xl bg-surface-850 border border-white/10 text-sm text-white placeholder-zinc-500 focus:outline-none focus:border-ember-500 transition-colors"
             />
           </div>
@@ -153,7 +177,7 @@ export const AddSeriesModal: React.FC<AddSeriesModalProps> = ({ onClose, onCreat
           {/* Folder / Video picker */}
           <div>
             <div className="flex items-center justify-between mb-2">
-              <label className="text-xs font-medium text-zinc-400">
+              <label className="text-xs font-medium text-zinc-400 tabular-nums">
                 Episodes ({files.length} selected
                 {seasonsSummary.length > 0 ? ` • ${seasonsSummary.length} seasons` : ''})
               </label>
@@ -182,23 +206,23 @@ export const AddSeriesModal: React.FC<AddSeriesModalProps> = ({ onClose, onCreat
                 <button
                   type="button"
                   onClick={handlePickFolder}
-                  className="py-7 px-4 rounded-xl border-2 border-dashed border-ember-500/40 hover:border-ember-400 bg-ember-500/5 hover:bg-ember-500/10 transition-all flex flex-col items-center justify-center gap-2 text-ember-200"
+                  className="tactile py-7 px-4 rounded-2xl border border-dashed border-ember-500/45 hover:border-ember-400 bg-ember-500/[0.06] hover:bg-ember-500/12 flex flex-col items-center justify-center gap-2 text-ember-200"
                 >
                   <FolderInput className="w-7 h-7 text-ember-400" />
                   <span className="text-sm font-semibold">Select Folder</span>
                   <span className="text-[11px] text-zinc-400 text-center">
-                    Auto-imports all videos & detects Season subfolders
+                    Auto-imports videos & Season subfolders
                   </span>
                 </button>
                 <button
                   type="button"
                   onClick={handlePickFiles}
-                  className="py-7 px-4 rounded-xl border-2 border-dashed border-white/10 hover:border-ember-500/50 bg-surface-850/60 hover:bg-white/[0.04] transition-all flex flex-col items-center justify-center gap-2 text-zinc-300 hover:text-white"
+                  className="tactile py-7 px-4 rounded-2xl border border-dashed border-white/15 hover:border-ember-500/50 bg-surface-850/60 hover:bg-white/[0.04] flex flex-col items-center justify-center gap-2 text-zinc-300 hover:text-white"
                 >
                   <FolderOpen className="w-7 h-7 text-zinc-400" />
                   <span className="text-sm font-medium">Select Video Files</span>
                   <span className="text-[11px] text-zinc-500 text-center">
-                    Choose individual MKV, MP4, AVI, WebM files
+                    MKV, MP4, AVI, WebM, MOV, TS
                   </span>
                 </button>
               </div>
@@ -210,7 +234,7 @@ export const AddSeriesModal: React.FC<AddSeriesModalProps> = ({ onClose, onCreat
                     {seasonsSummary.map(([seasonName, count]) => (
                       <span
                         key={seasonName}
-                        className="px-2 py-0.5 rounded-md bg-ember-500/15 border border-ember-500/30 text-[11px] text-ember-200 font-medium"
+                        className="px-2 py-0.5 rounded-md bg-ember-500/15 border border-ember-500/30 text-[11px] text-ember-200 font-medium tabular-nums"
                       >
                         {seasonName} ({count})
                       </span>
@@ -253,15 +277,15 @@ export const AddSeriesModal: React.FC<AddSeriesModalProps> = ({ onClose, onCreat
 
           {/* Auto intro scan toggle */}
           {files.length >= 2 && (
-            <label className="flex items-center justify-between p-3 rounded-xl bg-ember-500/10 border border-ember-500/25 cursor-pointer">
+            <label className="flex items-center justify-between p-3.5 rounded-xl bg-ember-500/10 border border-ember-500/25 cursor-pointer">
               <div className="flex items-center gap-2.5">
                 <Sparkles className="w-4 h-4 text-ember-400 shrink-0" />
                 <div>
-                  <div className="text-xs font-medium text-ember-100">
+                  <div className="text-xs font-semibold text-ember-100">
                     Auto-scan repeated intros after import
                   </div>
                   <div className="text-[11px] text-zinc-400">
-                    Compares episodes to detect and auto-skip the opening intro
+                    Fingerprints episode audio to detect and auto-skip the opening intro
                   </div>
                 </div>
               </div>
@@ -280,16 +304,16 @@ export const AddSeriesModal: React.FC<AddSeriesModalProps> = ({ onClose, onCreat
               type="button"
               onClick={onClose}
               disabled={loading}
-              className="px-4 py-2 rounded-xl text-sm text-zinc-300 hover:text-white hover:bg-white/5 transition-colors"
+              className="tactile px-4 py-2 rounded-xl text-xs font-medium text-zinc-300 hover:text-white hover:bg-white/5"
             >
               Cancel
             </button>
             <button
               type="submit"
               disabled={loading || files.length === 0}
-              className="inline-flex items-center gap-2 px-5 py-2 rounded-xl bg-gradient-to-r from-ember-500 to-ember-600 hover:from-ember-400 hover:to-ember-500 disabled:opacity-40 disabled:pointer-events-none text-white text-sm font-medium shadow-lg shadow-ember-600/25 transition-all"
+              className="cinema-btn-primary inline-flex items-center gap-2 px-5 py-2.5 rounded-xl disabled:opacity-40 disabled:pointer-events-none text-white text-xs font-semibold"
             >
-              {loading && <Loader2 className="w-4 h-4 animate-spin" />}
+              {loading && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
               {loading ? 'Importing Episodes...' : 'Import to Library'}
             </button>
           </div>

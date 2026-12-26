@@ -13,6 +13,10 @@ import {
   Wand2,
   Folder,
   Square,
+  Image as ImageIcon,
+  Star,
+  Tag,
+  RotateCcw,
 } from 'lucide-react';
 import { Series, SeriesFileHealth } from '../types';
 
@@ -20,7 +24,17 @@ interface SeriesSettingsModalProps {
   series: Series;
   health?: SeriesFileHealth;
   onClose: () => void;
-  onRename: (seriesId: string, title: string, type: 'anime' | 'series') => Promise<void>;
+  onUpdateMetadata: (
+    seriesId: string,
+    patch: {
+      title?: string;
+      type?: 'anime' | 'series';
+      rating?: number;
+      tags?: string[];
+      notes?: string;
+      customCoverPath?: string | null;
+    }
+  ) => Promise<void>;
   onRelocate: (seriesId: string, includeNewFiles: boolean) => Promise<void>;
   onRescanFolder: (seriesId: string) => Promise<void>;
   onRemoveMissing: (seriesId: string, episodeIds: string[]) => Promise<void>;
@@ -38,7 +52,7 @@ export const SeriesSettingsModal: React.FC<SeriesSettingsModalProps> = ({
   series,
   health,
   onClose,
-  onRename,
+  onUpdateMetadata,
   onRelocate,
   onRescanFolder,
   onRemoveMissing,
@@ -49,6 +63,13 @@ export const SeriesSettingsModal: React.FC<SeriesSettingsModalProps> = ({
 }) => {
   const [title, setTitle] = useState(series.title);
   const [type, setType] = useState<'anime' | 'series'>(series.type);
+  const [rating, setRating] = useState<number>(series.rating || 0);
+  const [tagsInput, setTagsInput] = useState<string>((series.tags || []).join(', '));
+  const [notes, setNotes] = useState<string>(series.notes || '');
+  const [customCoverPath, setCustomCoverPath] = useState<string | null | undefined>(
+    series.customCoverPath
+  );
+
   const [includeNewOnRelocate, setIncludeNewOnRelocate] = useState(true);
   const [replaceOriginals, setReplaceOriginals] = useState(true);
   const [forceReclean, setForceReclean] = useState(false);
@@ -60,10 +81,26 @@ export const SeriesSettingsModal: React.FC<SeriesSettingsModalProps> = ({
   const missingCount = health?.missingCount || 0;
   const cleanedCount = series.episodes.filter((e) => e.watermarkCleaned).length;
 
+  const handlePickCover = async () => {
+    const imgPath = await window.emberAPI.pickImageFile();
+    if (imgPath) setCustomCoverPath(imgPath);
+  };
+
   const handleSaveMeta = async () => {
     setSaving(true);
     try {
-      await onRename(series.id, title, type);
+      const tags = tagsInput
+        .split(',')
+        .map((t) => t.trim())
+        .filter(Boolean);
+      await onUpdateMetadata(series.id, {
+        title,
+        type,
+        rating,
+        tags,
+        notes,
+        customCoverPath,
+      });
       onClose();
     } finally {
       setSaving(false);
@@ -122,22 +159,21 @@ export const SeriesSettingsModal: React.FC<SeriesSettingsModalProps> = ({
   return (
     <div
       onClick={onClose}
-      className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4"
+      className="fixed inset-0 z-50 bg-black/75 backdrop-blur-md flex items-center justify-center p-4"
     >
       <div
         onClick={(e) => e.stopPropagation()}
-        className="bg-surface-900 border border-white/10 rounded-2xl w-full max-w-xl shadow-2xl overflow-hidden"
+        className="cinema-glass-strong animate-modal-in rounded-3xl w-full max-w-xl overflow-hidden"
       >
         <div className="flex items-center justify-between px-6 py-4 border-b border-white/[0.07]">
           <div>
-            <h2 className="text-lg font-semibold text-white">Series Settings</h2>
-            <p className="text-xs text-zinc-400 mt-0.5 truncate max-w-md">
-              {series.title}
-            </p>
+            <h2 className="font-display text-lg font-bold text-white">Series Settings</h2>
+            <p className="text-xs text-zinc-400 mt-0.5 truncate max-w-md">{series.title}</p>
           </div>
           <button
+            type="button"
             onClick={onClose}
-            className="p-1.5 rounded-lg text-zinc-400 hover:text-white hover:bg-white/10"
+            className="tactile p-1.5 rounded-lg text-zinc-400 hover:text-white hover:bg-white/10"
           >
             <X className="w-5 h-5" />
           </button>
@@ -146,10 +182,10 @@ export const SeriesSettingsModal: React.FC<SeriesSettingsModalProps> = ({
         <div className="p-6 space-y-5 max-h-[76vh] overflow-y-auto">
           {/* File Location & Health */}
           <div
-            className={`p-4 rounded-xl border space-y-3 ${
+            className={`p-4 rounded-2xl border space-y-3 ${
               missingCount > 0
                 ? 'bg-red-500/10 border-red-500/35'
-                : 'bg-surface-850 border-white/[0.08]'
+                : 'bg-surface-850/80 border-white/[0.08]'
             }`}
           >
             <div className="flex items-start justify-between gap-3">
@@ -159,15 +195,13 @@ export const SeriesSettingsModal: React.FC<SeriesSettingsModalProps> = ({
                     <>
                       <AlertTriangle className="w-4 h-4 text-red-400 shrink-0" />
                       <span className="text-red-300">
-                        {missingCount} of {series.episodes.length} Files Dislocated / Missing
+                        {missingCount} of {series.episodes.length} Files Dislocated
                       </span>
                     </>
                   ) : (
                     <>
                       <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
-                      <span>
-                        All {series.episodes.length} Files Located
-                      </span>
+                      <span>All {series.episodes.length} Files Located</span>
                     </>
                   )}
                 </div>
@@ -181,14 +215,6 @@ export const SeriesSettingsModal: React.FC<SeriesSettingsModalProps> = ({
                 )}
               </div>
             </div>
-
-            {missingCount > 0 && (
-              <p className="text-xs text-red-200/80 leading-relaxed">
-                Some video files were moved or renamed on your PC. Click{' '}
-                <strong>Relocate Folder</strong> to point Ember Player to the new folder — all
-                watch progress, seasons, intros, and watermark settings will be preserved!
-              </p>
-            )}
 
             <label className="flex items-center gap-2 text-xs text-zinc-300 cursor-pointer">
               <input
@@ -205,7 +231,7 @@ export const SeriesSettingsModal: React.FC<SeriesSettingsModalProps> = ({
                 type="button"
                 onClick={handleRelocate}
                 disabled={relocating}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-gradient-to-r from-ember-500 to-ember-600 hover:from-ember-400 hover:to-ember-500 text-white text-xs font-semibold shadow-md shadow-ember-600/25 disabled:opacity-50"
+                className="cinema-btn-primary inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-white text-xs font-semibold disabled:opacity-50"
               >
                 {relocating ? (
                   <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -220,14 +246,14 @@ export const SeriesSettingsModal: React.FC<SeriesSettingsModalProps> = ({
                   type="button"
                   onClick={handleRescan}
                   disabled={rescanning}
-                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-surface-800 hover:bg-surface-700 border border-white/10 text-zinc-200 text-xs font-medium disabled:opacity-50"
+                  className="tactile inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-surface-800 hover:bg-surface-700 border border-white/10 text-zinc-200 text-xs font-medium disabled:opacity-50"
                 >
                   {rescanning ? (
                     <Loader2 className="w-3.5 h-3.5 animate-spin text-ember-400" />
                   ) : (
                     <FolderSearch className="w-3.5 h-3.5 text-ember-400" />
                   )}
-                  {rescanning ? 'Scanning...' : 'Rescan Folder for New Episodes'}
+                  {rescanning ? 'Scanning...' : 'Rescan for New Episodes'}
                 </button>
               )}
 
@@ -235,7 +261,7 @@ export const SeriesSettingsModal: React.FC<SeriesSettingsModalProps> = ({
                 <button
                   type="button"
                   onClick={() => onRemoveMissing(series.id, health.missingEpisodeIds)}
-                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-red-500/15 hover:bg-red-500/25 border border-red-500/30 text-red-300 text-xs font-medium"
+                  className="tactile inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-red-500/15 hover:bg-red-500/25 border border-red-500/30 text-red-300 text-xs font-medium"
                 >
                   <Trash2 className="w-3.5 h-3.5" />
                   Remove Missing ({missingCount})
@@ -245,21 +271,21 @@ export const SeriesSettingsModal: React.FC<SeriesSettingsModalProps> = ({
           </div>
 
           {/* Cinema Clean All Videos */}
-          <div className="p-4 rounded-xl bg-surface-850 border border-ember-500/25 space-y-3">
+          <div className="p-4 rounded-2xl bg-surface-850/80 border border-ember-500/25 space-y-3">
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-2 text-sm font-semibold text-white">
                 <Wand2 className="w-4 h-4 text-ember-400" />
-                Cinema Clean All Videos (Permanent)
+                Cinema Clean All Videos (GPU)
               </div>
               {cleanedCount > 0 && (
-                <span className="px-2 py-0.5 rounded-md bg-emerald-500/15 text-emerald-300 text-[10px] font-medium border border-emerald-500/25">
+                <span className="px-2 py-0.5 rounded-md bg-emerald-500/15 text-emerald-300 text-[10px] font-medium border border-emerald-500/25 tabular-nums">
                   {cleanedCount}/{series.episodes.length} Cleaned
                 </span>
               )}
             </div>
             <p className="text-xs text-zinc-400 leading-relaxed">
-              Permanently removes your <strong>saved watermark box(es)</strong> across all episodes
-              using GPU acceleration. Draw and save a watermark box on any episode first.
+              Permanently removes your saved watermark box(es) across all episodes using GPU
+              acceleration.
             </p>
 
             <div className="space-y-1.5">
@@ -270,7 +296,7 @@ export const SeriesSettingsModal: React.FC<SeriesSettingsModalProps> = ({
                   onChange={(e) => setReplaceOriginals(e.target.checked)}
                   className="accent-ember-500"
                 />
-                Replace original files in-place (saves disk space, safe atomic swap)
+                Replace original files in-place (atomic safe swap)
               </label>
               {cleanedCount > 0 && (
                 <label className="flex items-center gap-2 text-xs text-zinc-400 cursor-pointer">
@@ -285,12 +311,12 @@ export const SeriesSettingsModal: React.FC<SeriesSettingsModalProps> = ({
               )}
             </div>
 
-            <div className="flex items-center gap-2">
+            <div>
               {isCleaning ? (
                 <button
                   type="button"
                   onClick={onCancelClean}
-                  className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-red-500/20 hover:bg-red-500/35 border border-red-500/50 text-red-200 text-xs font-semibold transition-colors"
+                  className="tactile inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-red-500/20 hover:bg-red-500/35 border border-red-500/50 text-red-200 text-xs font-semibold"
                 >
                   <Square className="w-3.5 h-3.5 fill-red-400 text-red-400" />
                   Stop Cinema Clean
@@ -300,7 +326,7 @@ export const SeriesSettingsModal: React.FC<SeriesSettingsModalProps> = ({
                   type="button"
                   onClick={handleCleanAll}
                   disabled={isCleaning || missingCount === series.episodes.length}
-                  className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-ember-500/20 hover:bg-ember-500/30 border border-ember-500/40 text-ember-200 text-xs font-semibold disabled:opacity-40 disabled:pointer-events-none transition-colors"
+                  className="tactile inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-ember-500/20 hover:bg-ember-500/30 border border-ember-500/40 text-ember-200 text-xs font-semibold disabled:opacity-40 disabled:pointer-events-none"
                 >
                   <Sparkles className="w-3.5 h-3.5 text-ember-400" />
                   Cinema Clean All Episodes (GPU)
@@ -309,12 +335,10 @@ export const SeriesSettingsModal: React.FC<SeriesSettingsModalProps> = ({
             </div>
           </div>
 
-          {/* Series Title & Type */}
-          <div className="space-y-3">
+          {/* Series Title, Type, Cover, Rating, Tags & Notes */}
+          <div className="space-y-3.5">
             <div>
-              <label className="block text-xs font-medium text-zinc-400 mb-1.5">
-                Series Name
-              </label>
+              <label className="block text-xs font-medium text-zinc-400 mb-1.5">Series Name</label>
               <input
                 type="text"
                 value={title}
@@ -327,9 +351,9 @@ export const SeriesSettingsModal: React.FC<SeriesSettingsModalProps> = ({
               <button
                 type="button"
                 onClick={() => setType('anime')}
-                className={`flex items-center justify-center gap-2 py-2 rounded-xl border text-xs font-medium transition-all ${
+                className={`tactile flex items-center justify-center gap-2 py-2 rounded-xl border text-xs font-medium ${
                   type === 'anime'
-                    ? 'bg-ember-500/15 border-ember-500 text-ember-300'
+                    ? 'bg-ember-500/15 border-ember-500 text-ember-200'
                     : 'bg-surface-850 border-white/10 text-zinc-400 hover:text-white'
                 }`}
               >
@@ -339,9 +363,9 @@ export const SeriesSettingsModal: React.FC<SeriesSettingsModalProps> = ({
               <button
                 type="button"
                 onClick={() => setType('series')}
-                className={`flex items-center justify-center gap-2 py-2 rounded-xl border text-xs font-medium transition-all ${
+                className={`tactile flex items-center justify-center gap-2 py-2 rounded-xl border text-xs font-medium ${
                   type === 'series'
-                    ? 'bg-ember-500/15 border-ember-500 text-ember-300'
+                    ? 'bg-ember-500/15 border-ember-500 text-ember-200'
                     : 'bg-surface-850 border-white/10 text-zinc-400 hover:text-white'
                 }`}
               >
@@ -349,14 +373,95 @@ export const SeriesSettingsModal: React.FC<SeriesSettingsModalProps> = ({
                 TV Series
               </button>
             </div>
+
+            {/* Cover & Rating row */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div className="p-3 rounded-xl bg-surface-850/80 border border-white/[0.08] space-y-2">
+                <div className="text-[11px] font-medium text-zinc-400">Custom Cover Artwork</div>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={handlePickCover}
+                    className="tactile inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-surface-800 hover:bg-surface-700 border border-white/10 text-xs text-zinc-200"
+                  >
+                    <ImageIcon className="w-3.5 h-3.5 text-ember-400" />
+                    Choose Image
+                  </button>
+                  {customCoverPath && (
+                    <button
+                      type="button"
+                      onClick={() => setCustomCoverPath(null)}
+                      className="tactile inline-flex items-center gap-1 px-2 py-1.5 rounded-lg text-[11px] text-zinc-400 hover:text-red-300"
+                      title="Reset to auto thumbnail"
+                    >
+                      <RotateCcw className="w-3 h-3" />
+                      Reset
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              <div className="p-3 rounded-xl bg-surface-850/80 border border-white/[0.08] space-y-2">
+                <div className="text-[11px] font-medium text-zinc-400">Personal Rating</div>
+                <div className="flex items-center gap-1">
+                  {[1, 2, 3, 4, 5].map((n) => (
+                    <button
+                      key={n}
+                      type="button"
+                      onClick={() => setRating(rating === n ? 0 : n)}
+                      className="p-1 text-zinc-600 hover:text-amber-300 transition-colors"
+                      title={`${n} star${n > 1 ? 's' : ''}`}
+                    >
+                      <Star
+                        className={`w-4 h-4 ${
+                          n <= rating ? 'fill-amber-400 text-amber-400' : ''
+                        }`}
+                      />
+                    </button>
+                  ))}
+                  {rating > 0 && (
+                    <span className="ml-1.5 text-xs font-mono text-amber-300">{rating}/5</span>
+                  )}
+                </div>
+              </div>
+            </div>
+
+            {/* Tags */}
+            <div>
+              <label className="flex items-center gap-1.5 text-xs font-medium text-zinc-400 mb-1.5">
+                <Tag className="w-3.5 h-3.5 text-ember-400" />
+                Genre Tags (comma-separated)
+              </label>
+              <input
+                type="text"
+                value={tagsInput}
+                onChange={(e) => setTagsInput(e.target.value)}
+                placeholder="Shonen, Action, Fantasy, 4K..."
+                className="w-full px-3.5 py-2 rounded-xl bg-surface-850 border border-white/10 text-xs text-white placeholder-zinc-500 focus:outline-none focus:border-ember-500"
+              />
+            </div>
+
+            {/* Notes */}
+            <div>
+              <label className="block text-xs font-medium text-zinc-400 mb-1.5">
+                Personal Notes
+              </label>
+              <textarea
+                rows={2}
+                value={notes}
+                onChange={(e) => setNotes(e.target.value)}
+                placeholder="Arc notes, favorite episodes, watch order..."
+                className="w-full px-3.5 py-2 rounded-xl bg-surface-850 border border-white/10 text-xs text-white placeholder-zinc-500 focus:outline-none focus:border-ember-500 resize-none"
+              />
+            </div>
           </div>
 
-          {/* Danger Zone */}
+          {/* Footer / Danger Zone */}
           <div className="pt-3 border-t border-white/[0.07] flex items-center justify-between">
             <button
               type="button"
               onClick={handleDelete}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-red-500/10 hover:bg-red-500/20 border border-red-500/30 text-red-400 text-xs font-medium transition-colors"
+              className="tactile inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-red-500/10 hover:bg-red-500/20 border border-red-500/30 text-red-400 text-xs font-medium"
             >
               <Trash2 className="w-3.5 h-3.5" />
               Delete from Library
@@ -366,7 +471,7 @@ export const SeriesSettingsModal: React.FC<SeriesSettingsModalProps> = ({
               <button
                 type="button"
                 onClick={onClose}
-                className="px-4 py-2 rounded-xl text-xs text-zinc-300 hover:text-white hover:bg-white/5"
+                className="tactile px-4 py-2 rounded-xl text-xs text-zinc-300 hover:text-white hover:bg-white/5"
               >
                 Close
               </button>
@@ -374,7 +479,7 @@ export const SeriesSettingsModal: React.FC<SeriesSettingsModalProps> = ({
                 type="button"
                 onClick={handleSaveMeta}
                 disabled={saving || !title.trim()}
-                className="px-4 py-2 rounded-xl bg-gradient-to-r from-ember-500 to-ember-600 hover:from-ember-400 hover:to-ember-500 text-white text-xs font-semibold shadow-md shadow-ember-600/25 disabled:opacity-50"
+                className="cinema-btn-primary px-4 py-2 rounded-xl text-white text-xs font-semibold disabled:opacity-50"
               >
                 {saving ? 'Saving...' : 'Save Changes'}
               </button>
