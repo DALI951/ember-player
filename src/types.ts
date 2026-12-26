@@ -19,12 +19,21 @@ export interface IntroSegment {
   source: 'auto' | 'manual';
 }
 
+export interface SceneBookmark {
+  id: string;
+  time: number;
+  label: string;
+  createdAt: number;
+  thumbDataUrl?: string;
+}
+
 export interface AudioTrack {
   index: number;
   streamIndex: number;
   language: string;
   title: string;
   codec: string;
+  channels?: number;
 }
 
 export interface SubtitleTrack {
@@ -36,11 +45,20 @@ export interface SubtitleTrack {
   isText: boolean;
 }
 
+export interface SidecarSubtitle {
+  filePath: string;
+  label: string;
+  ext: string;
+}
+
 export interface MediaInfo {
   duration: number;
   width: number;
   height: number;
   videoCodec: string;
+  fileSize?: number;
+  bitrate?: number;
+  fps?: number;
   audioTracks: AudioTrack[];
   subtitleTracks: SubtitleTrack[];
   needsRemux: boolean;
@@ -57,16 +75,41 @@ export interface Episode {
   duration: number;
   width: number;
   height: number;
+  videoCodec?: string;
+  fileSize?: number;
   thumbnailPath?: string;
   lastPosition: number;
   watched: boolean;
+  watchedAt?: number;
   intro?: IntroSegment;
+  outro?: IntroSegment;
+  bookmarks?: SceneBookmark[];
   watermarkOverride?: WatermarkRegion[];
   watermarkCleaned?: boolean;
   originalFilePath?: string;
 }
 
 export type WatermarkMode = 'inpaint' | 'blur' | 'patch';
+export type ThemePreset = 'ember' | 'gold' | 'crimson' | 'cyan' | 'oled';
+export type AudioPreset = 'flat' | 'cinema' | 'vocal' | 'bass' | 'night';
+export type VideoPreset = 'original' | 'anime-vivid' | 'cinema' | 'oled' | 'night' | 'hdr';
+
+export interface SubtitleStyle {
+  fontSize: number;
+  color: string;
+  bgOpacity: number;
+  fontFamily: 'sans' | 'bold' | 'serif' | 'mono';
+  bottomOffset: number;
+}
+
+export interface VideoFilters {
+  brightness: number;
+  contrast: number;
+  saturate: number;
+  hue: number;
+  warmth: number;
+  sharpen: number;
+}
 
 export interface Series {
   id: string;
@@ -74,6 +117,13 @@ export interface Series {
   type: 'anime' | 'series';
   rootFolder?: string;
   coverPath?: string;
+  customCoverPath?: string;
+  favorite?: boolean;
+  rating?: number;
+  tags?: string[];
+  notes?: string;
+  totalWatchSeconds?: number;
+  lastWatchedAt?: number;
   createdAt: number;
   updatedAt: number;
   lastWatchedEpisodeId?: string;
@@ -109,18 +159,35 @@ export interface RelocateResult {
   addedCount: number;
 }
 
+export interface WatchHistoryDay {
+  date: string;
+  seconds: number;
+  episodesCompleted: number;
+}
+
 export interface AppSettings {
   seekSeconds: number;
   introSkipMode: 'auto' | 'button' | 'off';
+  outroSkipMode: 'auto' | 'button' | 'off';
   autoPlayNext: boolean;
+  upNextCountdownSeconds: number;
   defaultVolume: number;
   watermarkDefaultMode: WatermarkMode;
   introScanMaxMinutes: number;
+  theme: ThemePreset;
+  ambilightEnabled: boolean;
+  showHoverThumbnails: boolean;
+  subtitleStyle: SubtitleStyle;
+  audioPreset: AudioPreset;
+  audioEq: number[];
+  videoPreset: VideoPreset;
+  videoFilters: VideoFilters;
 }
 
 export interface LibraryData {
   series: Series[];
   settings: AppSettings;
+  watchHistory?: WatchHistoryDay[];
 }
 
 export interface UpdateInfo {
@@ -152,6 +219,14 @@ export interface EmberAPI {
   pickVideoFiles: () => Promise<{ filePaths: string[]; suggestedName: string }>;
   pickFolder: () => Promise<FolderScanResult | null>;
   pickSubtitleFile: () => Promise<string | null>;
+  pickImageFile: () => Promise<string | null>;
+  scanDroppedPath: (targetPath: string) => Promise<{
+    kind: 'folder' | 'video' | 'subtitle' | 'image' | 'unknown';
+    folderScan?: FolderScanResult;
+    filePath: string;
+    suggestedName?: string;
+  }>;
+  getPathForFile: (file: File) => string;
   createSeries: (payload: {
     title: string;
     type: 'anime' | 'series';
@@ -178,6 +253,47 @@ export interface EmberAPI {
     title: string,
     type?: 'anime' | 'series'
   ) => Promise<Series | null>;
+  updateSeriesMetadata: (
+    seriesId: string,
+    patch: {
+      title?: string;
+      type?: 'anime' | 'series';
+      favorite?: boolean;
+      rating?: number;
+      tags?: string[];
+      notes?: string;
+      customCoverPath?: string | null;
+    }
+  ) => Promise<Series | null>;
+  saveSeriesCoverFromDataUrl: (
+    seriesId: string,
+    dataUrl: string
+  ) => Promise<Series | null>;
+  setEpisodeWatched: (
+    seriesId: string,
+    episodeId: string,
+    watched: boolean
+  ) => Promise<Series | null>;
+  setSeriesWatched: (
+    seriesId: string,
+    watched: boolean,
+    season?: string
+  ) => Promise<Series | null>;
+  addBookmark: (
+    seriesId: string,
+    episodeId: string,
+    bookmark: { time: number; label: string; thumbDataUrl?: string }
+  ) => Promise<Series | null>;
+  removeBookmark: (
+    seriesId: string,
+    episodeId: string,
+    bookmarkId: string
+  ) => Promise<Series | null>;
+  recordWatchTime: (
+    seriesId: string,
+    deltaSeconds: number,
+    episodeCompleted?: boolean
+  ) => Promise<WatchHistoryDay[]>;
   removeEpisode: (seriesId: string, episodeId: string) => Promise<Series | null>;
   removeMissingEpisodes: (seriesId: string, episodeIds: string[]) => Promise<Series | null>;
   updateProgress: (
@@ -187,6 +303,14 @@ export interface EmberAPI {
     duration?: number
   ) => Promise<Series | null>;
   probeFile: (filePath: string) => Promise<MediaInfo>;
+  findSidecarSubtitles: (videoPath: string) => Promise<SidecarSubtitle[]>;
+  saveScreenshot: (payload: {
+    dataUrl: string;
+    seriesTitle: string;
+    episodeNumber: number;
+    timeSeconds: number;
+  }) => Promise<{ filePath: string }>;
+  revealPath: (targetPath: string) => Promise<boolean>;
   updateWatermarks: (
     seriesId: string,
     watermarks: WatermarkRegion[],
@@ -231,10 +355,16 @@ export interface EmberAPI {
   cancelCinemaClean: () => Promise<boolean>;
   getGpuInfo: () => Promise<{ label: string; encoder: string; isGpu: boolean }>;
   scanSeriesIntros: (seriesId: string) => Promise<Series | null>;
+  cancelIntroScan: () => Promise<boolean>;
   updateEpisodeIntro: (
     seriesId: string,
     episodeId: string,
     intro?: IntroSegment
+  ) => Promise<Series | null>;
+  updateEpisodeOutro: (
+    seriesId: string,
+    episodeId: string,
+    outro?: IntroSegment
   ) => Promise<Series | null>;
   updateSettings: (partial: Partial<AppSettings>) => Promise<AppSettings>;
   checkForUpdates: () => Promise<UpdateInfo>;
@@ -245,6 +375,8 @@ export interface EmberAPI {
   windowMaximize: () => void;
   windowClose: () => void;
   toggleFullscreen: () => Promise<boolean>;
+  setAlwaysOnTop: (flag: boolean) => Promise<boolean>;
+  isAlwaysOnTop: () => Promise<boolean>;
 }
 
 declare global {

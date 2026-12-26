@@ -18,6 +18,20 @@ const TEXT_SUBTITLE_CODECS = new Set([
   'text',
 ]);
 
+function parseFrameRate(raw?: string): number | undefined {
+  if (!raw) return undefined;
+  const parts = raw.split('/');
+  if (parts.length === 2) {
+    const num = parseFloat(parts[0]);
+    const den = parseFloat(parts[1]);
+    if (den > 0 && Number.isFinite(num / den)) {
+      return Math.round((num / den) * 100) / 100;
+    }
+  }
+  const v = parseFloat(raw);
+  return Number.isFinite(v) && v > 0 ? Math.round(v * 100) / 100 : undefined;
+}
+
 export function probeMedia(filePath: string): Promise<MediaInfo> {
   return new Promise((resolve, reject) => {
     const ffprobe = getFfprobePath();
@@ -52,7 +66,9 @@ export function probeMedia(filePath: string): Promise<MediaInfo> {
         const streams: any[] = json.streams || [];
         const format = json.format || {};
 
-        const videoStream = streams.find((s) => s.codec_type === 'video' && s.disposition?.attached_pic !== 1);
+        const videoStream = streams.find(
+          (s) => s.codec_type === 'video' && s.disposition?.attached_pic !== 1
+        );
         const audioStreams = streams.filter((s) => s.codec_type === 'audio');
         const subStreams = streams.filter((s) => s.codec_type === 'subtitle');
 
@@ -60,6 +76,9 @@ export function probeMedia(filePath: string): Promise<MediaInfo> {
         const width = Number(videoStream?.width || 1280);
         const height = Number(videoStream?.height || 720);
         const videoCodec = String(videoStream?.codec_name || 'unknown').toLowerCase();
+        const fileSize = parseInt(format.size || '0', 10) || undefined;
+        const bitrate = parseInt(format.bit_rate || '0', 10) || undefined;
+        const fps = parseFrameRate(videoStream?.avg_frame_rate || videoStream?.r_frame_rate);
 
         const audioTracks: AudioTrack[] = audioStreams.map((s, idx) => ({
           index: idx,
@@ -70,6 +89,7 @@ export function probeMedia(filePath: string): Promise<MediaInfo> {
             s.tags?.TITLE ||
             `${(s.tags?.language || 'Audio').toUpperCase()} (${s.codec_name || 'audio'})`,
           codec: String(s.codec_name || 'unknown').toLowerCase(),
+          channels: Number(s.channels) || undefined,
         }));
 
         const subtitleTracks: SubtitleTrack[] = subStreams.map((s, idx) => {
@@ -101,6 +121,9 @@ export function probeMedia(filePath: string): Promise<MediaInfo> {
           width,
           height,
           videoCodec,
+          fileSize,
+          bitrate,
+          fps,
           audioTracks,
           subtitleTracks,
           needsRemux,
@@ -137,9 +160,9 @@ export function generateThumbnail(
       '-vframes',
       '1',
       '-vf',
-      'scale=480:-2',
+      'scale=640:-2',
       '-q:v',
-      '4',
+      '3',
       outPath,
     ];
 
@@ -149,10 +172,9 @@ export function generateThumbnail(
       if (code === 0 && fs.existsSync(outPath)) {
         resolve(outPath);
       } else {
-        // Fallback: try at 0s in case video is very short
         const fallback = spawn(
           ffmpeg,
-          ['-y', '-i', filePath, '-vframes', '1', '-vf', 'scale=480:-2', '-q:v', '4', outPath],
+          ['-y', '-i', filePath, '-vframes', '1', '-vf', 'scale=640:-2', '-q:v', '3', outPath],
           { windowsHide: true }
         );
         fallback.on('close', (c2) => {
@@ -174,17 +196,22 @@ export async function buildEpisodeFromFile(
   let duration = 0;
   let width = 1280;
   let height = 720;
+  let videoCodec: string | undefined;
+  let fileSize: number | undefined;
 
   try {
     const info = await probeMedia(filePath);
     duration = info.duration;
     width = info.width;
     height = info.height;
+    videoCodec = info.videoCodec;
+    fileSize = info.fileSize;
   } catch (err) {
     console.warn(`Could not probe ${filePath}:`, err);
   }
 
-  const seekThumb = duration > 40 ? Math.min(duration * 0.15, 60) : Math.max(1, duration * 0.2);
+  const seekThumb =
+    duration > 40 ? Math.min(duration * 0.15, 60) : Math.max(1, duration * 0.2);
   const thumbnailPath = await generateThumbnail(filePath, userDataPath, seekThumb);
 
   return {
@@ -197,6 +224,8 @@ export async function buildEpisodeFromFile(
     duration,
     width,
     height,
+    videoCodec,
+    fileSize,
     thumbnailPath,
     lastPosition: 0,
     watched: false,

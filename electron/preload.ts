@@ -1,4 +1,4 @@
-import { contextBridge, ipcRenderer } from 'electron';
+import { contextBridge, ipcRenderer, webUtils } from 'electron';
 import {
   AppSettings,
   FolderScanResult,
@@ -8,8 +8,10 @@ import {
   RelocateResult,
   Series,
   SeriesFileHealth,
+  SidecarSubtitle,
   TaskProgress,
   UpdateInfo,
+  WatchHistoryDay,
   WatermarkMode,
   WatermarkRegion,
 } from './types';
@@ -25,6 +27,14 @@ export interface EmberAPI {
   pickVideoFiles: () => Promise<{ filePaths: string[]; suggestedName: string }>;
   pickFolder: () => Promise<FolderScanResult | null>;
   pickSubtitleFile: () => Promise<string | null>;
+  pickImageFile: () => Promise<string | null>;
+  scanDroppedPath: (targetPath: string) => Promise<{
+    kind: 'folder' | 'video' | 'subtitle' | 'image' | 'unknown';
+    folderScan?: FolderScanResult;
+    filePath: string;
+    suggestedName?: string;
+  }>;
+  getPathForFile: (file: File) => string;
   createSeries: (payload: {
     title: string;
     type: 'anime' | 'series';
@@ -51,6 +61,47 @@ export interface EmberAPI {
     title: string,
     type?: 'anime' | 'series'
   ) => Promise<Series | null>;
+  updateSeriesMetadata: (
+    seriesId: string,
+    patch: {
+      title?: string;
+      type?: 'anime' | 'series';
+      favorite?: boolean;
+      rating?: number;
+      tags?: string[];
+      notes?: string;
+      customCoverPath?: string | null;
+    }
+  ) => Promise<Series | null>;
+  saveSeriesCoverFromDataUrl: (
+    seriesId: string,
+    dataUrl: string
+  ) => Promise<Series | null>;
+  setEpisodeWatched: (
+    seriesId: string,
+    episodeId: string,
+    watched: boolean
+  ) => Promise<Series | null>;
+  setSeriesWatched: (
+    seriesId: string,
+    watched: boolean,
+    season?: string
+  ) => Promise<Series | null>;
+  addBookmark: (
+    seriesId: string,
+    episodeId: string,
+    bookmark: { time: number; label: string; thumbDataUrl?: string }
+  ) => Promise<Series | null>;
+  removeBookmark: (
+    seriesId: string,
+    episodeId: string,
+    bookmarkId: string
+  ) => Promise<Series | null>;
+  recordWatchTime: (
+    seriesId: string,
+    deltaSeconds: number,
+    episodeCompleted?: boolean
+  ) => Promise<WatchHistoryDay[]>;
   removeEpisode: (seriesId: string, episodeId: string) => Promise<Series | null>;
   removeMissingEpisodes: (seriesId: string, episodeIds: string[]) => Promise<Series | null>;
   updateProgress: (
@@ -60,6 +111,14 @@ export interface EmberAPI {
     duration?: number
   ) => Promise<Series | null>;
   probeFile: (filePath: string) => Promise<MediaInfo>;
+  findSidecarSubtitles: (videoPath: string) => Promise<SidecarSubtitle[]>;
+  saveScreenshot: (payload: {
+    dataUrl: string;
+    seriesTitle: string;
+    episodeNumber: number;
+    timeSeconds: number;
+  }) => Promise<{ filePath: string }>;
+  revealPath: (targetPath: string) => Promise<boolean>;
   updateWatermarks: (
     seriesId: string,
     watermarks: WatermarkRegion[],
@@ -104,10 +163,16 @@ export interface EmberAPI {
   cancelCinemaClean: () => Promise<boolean>;
   getGpuInfo: () => Promise<{ label: string; encoder: string; isGpu: boolean }>;
   scanSeriesIntros: (seriesId: string) => Promise<Series | null>;
+  cancelIntroScan: () => Promise<boolean>;
   updateEpisodeIntro: (
     seriesId: string,
     episodeId: string,
     intro?: IntroSegment
+  ) => Promise<Series | null>;
+  updateEpisodeOutro: (
+    seriesId: string,
+    episodeId: string,
+    outro?: IntroSegment
   ) => Promise<Series | null>;
   updateSettings: (partial: Partial<AppSettings>) => Promise<AppSettings>;
   checkForUpdates: () => Promise<UpdateInfo>;
@@ -118,6 +183,8 @@ export interface EmberAPI {
   windowMaximize: () => void;
   windowClose: () => void;
   toggleFullscreen: () => Promise<boolean>;
+  setAlwaysOnTop: (flag: boolean) => Promise<boolean>;
+  isAlwaysOnTop: () => Promise<boolean>;
 }
 
 const api: EmberAPI = {
@@ -131,6 +198,15 @@ const api: EmberAPI = {
   pickVideoFiles: () => ipcRenderer.invoke('dialog:pick-videos'),
   pickFolder: () => ipcRenderer.invoke('dialog:pick-folder'),
   pickSubtitleFile: () => ipcRenderer.invoke('dialog:pick-subtitle'),
+  pickImageFile: () => ipcRenderer.invoke('dialog:pick-image'),
+  scanDroppedPath: (targetPath) => ipcRenderer.invoke('folder:scan-path', targetPath),
+  getPathForFile: (file: File) => {
+    try {
+      return webUtils.getPathForFile(file) || '';
+    } catch {
+      return (file as any)?.path || '';
+    }
+  },
   createSeries: (payload) => ipcRenderer.invoke('library:create-series', payload),
   addEpisodes: (seriesId, filePaths, files, rootFolder) =>
     ipcRenderer.invoke('library:add-episodes', { seriesId, filePaths, files, rootFolder }),
@@ -140,6 +216,24 @@ const api: EmberAPI = {
   deleteSeries: (seriesId) => ipcRenderer.invoke('library:delete-series', seriesId),
   renameSeries: (seriesId, title, type) =>
     ipcRenderer.invoke('library:rename-series', { seriesId, title, type }),
+  updateSeriesMetadata: (seriesId, patch) =>
+    ipcRenderer.invoke('library:update-meta', { seriesId, patch }),
+  saveSeriesCoverFromDataUrl: (seriesId, dataUrl) =>
+    ipcRenderer.invoke('media:save-cover-dataurl', { seriesId, dataUrl }),
+  setEpisodeWatched: (seriesId, episodeId, watched) =>
+    ipcRenderer.invoke('library:set-episode-watched', { seriesId, episodeId, watched }),
+  setSeriesWatched: (seriesId, watched, season) =>
+    ipcRenderer.invoke('library:set-series-watched', { seriesId, watched, season }),
+  addBookmark: (seriesId, episodeId, bookmark) =>
+    ipcRenderer.invoke('library:add-bookmark', { seriesId, episodeId, bookmark }),
+  removeBookmark: (seriesId, episodeId, bookmarkId) =>
+    ipcRenderer.invoke('library:remove-bookmark', { seriesId, episodeId, bookmarkId }),
+  recordWatchTime: (seriesId, deltaSeconds, episodeCompleted = false) =>
+    ipcRenderer.invoke('library:record-watch-time', {
+      seriesId,
+      deltaSeconds,
+      episodeCompleted,
+    }),
   removeEpisode: (seriesId, episodeId) =>
     ipcRenderer.invoke('library:remove-episode', { seriesId, episodeId }),
   removeMissingEpisodes: (seriesId, episodeIds) =>
@@ -152,8 +246,18 @@ const api: EmberAPI = {
       duration,
     }),
   probeFile: (filePath) => ipcRenderer.invoke('media:probe', filePath),
+  findSidecarSubtitles: (videoPath) =>
+    ipcRenderer.invoke('media:find-sidecar-subs', videoPath),
+  saveScreenshot: (payload) => ipcRenderer.invoke('media:save-screenshot', payload),
+  revealPath: (targetPath) => ipcRenderer.invoke('shell:reveal-path', targetPath),
   updateWatermarks: (seriesId, watermarks, enabled, mode, clearEpisodeId) =>
-    ipcRenderer.invoke('watermark:update', { seriesId, watermarks, enabled, mode, clearEpisodeId }),
+    ipcRenderer.invoke('watermark:update', {
+      seriesId,
+      watermarks,
+      enabled,
+      mode,
+      clearEpisodeId,
+    }),
   updateEpisodeWatermarks: (seriesId, episodeId, watermarks) =>
     ipcRenderer.invoke('watermark:update-episode', { seriesId, episodeId, watermarks }),
   exportCleanVideo: (payload) => ipcRenderer.invoke('watermark:export', payload),
@@ -173,8 +277,11 @@ const api: EmberAPI = {
   cancelCinemaClean: () => ipcRenderer.invoke('watermark:cancel-clean'),
   getGpuInfo: () => ipcRenderer.invoke('gpu:get-info'),
   scanSeriesIntros: (seriesId) => ipcRenderer.invoke('intro:scan-series', seriesId),
+  cancelIntroScan: () => ipcRenderer.invoke('intro:cancel-scan'),
   updateEpisodeIntro: (seriesId, episodeId, intro) =>
     ipcRenderer.invoke('intro:update-episode', { seriesId, episodeId, intro }),
+  updateEpisodeOutro: (seriesId, episodeId, outro) =>
+    ipcRenderer.invoke('intro:update-episode-outro', { seriesId, episodeId, outro }),
   updateSettings: (partial) => ipcRenderer.invoke('settings:update', partial),
   checkForUpdates: () => ipcRenderer.invoke('updater:check'),
   downloadAndInstallUpdate: (downloadUrl, assetName) =>
@@ -193,6 +300,8 @@ const api: EmberAPI = {
   windowMaximize: () => ipcRenderer.send('window:maximize'),
   windowClose: () => ipcRenderer.send('window:close'),
   toggleFullscreen: () => ipcRenderer.invoke('window:toggle-fullscreen'),
+  setAlwaysOnTop: (flag) => ipcRenderer.invoke('window:set-always-on-top', flag),
+  isAlwaysOnTop: () => ipcRenderer.invoke('window:is-always-on-top'),
 };
 
 contextBridge.exposeInMainWorld('emberAPI', api);

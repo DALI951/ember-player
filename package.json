@@ -1,7 +1,7 @@
 {
   "name": "ember-player",
-  "version": "1.2.4",
-  "description": "Ember Player — Smart Windows media player with AI watermark removal and automatic anime/series intro skipping",
+  "version": "2.0.0",
+  "description": "Ember Player — Ultimate cinema-grade Windows anime & media player with GPU watermark removal, auto intro skip, Ambilight, Audio EQ, Subtitle Studio, and Command Palette",
   "main": "dist-electron/main.js",
   "author": "DALI951",
   "license": "MIT",

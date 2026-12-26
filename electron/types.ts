@@ -22,12 +22,21 @@ export interface IntroSegment {
   source: 'auto' | 'manual';
 }
 
+export interface SceneBookmark {
+  id: string;
+  time: number;
+  label: string;
+  createdAt: number;
+  thumbDataUrl?: string;
+}
+
 export interface AudioTrack {
   index: number;
   streamIndex: number;
   language: string;
   title: string;
   codec: string;
+  channels?: number;
 }
 
 export interface SubtitleTrack {
@@ -39,11 +48,20 @@ export interface SubtitleTrack {
   isText: boolean;
 }
 
+export interface SidecarSubtitle {
+  filePath: string;
+  label: string;
+  ext: string;
+}
+
 export interface MediaInfo {
   duration: number;
   width: number;
   height: number;
   videoCodec: string;
+  fileSize?: number;
+  bitrate?: number;
+  fps?: number;
   audioTracks: AudioTrack[];
   subtitleTracks: SubtitleTrack[];
   needsRemux: boolean;
@@ -60,16 +78,41 @@ export interface Episode {
   duration: number;
   width: number;
   height: number;
+  videoCodec?: string;
+  fileSize?: number;
   thumbnailPath?: string;
   lastPosition: number;
   watched: boolean;
+  watchedAt?: number;
   intro?: IntroSegment;
+  outro?: IntroSegment;
+  bookmarks?: SceneBookmark[];
   watermarkOverride?: WatermarkRegion[];
   watermarkCleaned?: boolean;
   originalFilePath?: string;
 }
 
 export type WatermarkMode = 'inpaint' | 'blur' | 'patch';
+export type ThemePreset = 'ember' | 'gold' | 'crimson' | 'cyan' | 'oled';
+export type AudioPreset = 'flat' | 'cinema' | 'vocal' | 'bass' | 'night';
+export type VideoPreset = 'original' | 'anime-vivid' | 'cinema' | 'oled' | 'night' | 'hdr';
+
+export interface SubtitleStyle {
+  fontSize: number; // 70..180 (%)
+  color: string;
+  bgOpacity: number; // 0..0.95
+  fontFamily: 'sans' | 'bold' | 'serif' | 'mono';
+  bottomOffset: number; // 2..22 (%)
+}
+
+export interface VideoFilters {
+  brightness: number; // 50..160
+  contrast: number; // 50..160
+  saturate: number; // 0..200
+  hue: number; // -180..180
+  warmth: number; // 0..60 (sepia warmth)
+  sharpen: number; // 0..100 (crispness boost)
+}
 
 export interface Series {
   id: string;
@@ -77,6 +120,13 @@ export interface Series {
   type: 'anime' | 'series';
   rootFolder?: string;
   coverPath?: string;
+  customCoverPath?: string;
+  favorite?: boolean;
+  rating?: number; // 1..5
+  tags?: string[];
+  notes?: string;
+  totalWatchSeconds?: number;
+  lastWatchedAt?: number;
   createdAt: number;
   updatedAt: number;
   lastWatchedEpisodeId?: string;
@@ -112,18 +162,35 @@ export interface RelocateResult {
   addedCount: number;
 }
 
+export interface WatchHistoryDay {
+  date: string; // YYYY-MM-DD
+  seconds: number;
+  episodesCompleted: number;
+}
+
 export interface AppSettings {
   seekSeconds: number;
   introSkipMode: 'auto' | 'button' | 'off';
+  outroSkipMode: 'auto' | 'button' | 'off';
   autoPlayNext: boolean;
+  upNextCountdownSeconds: number;
   defaultVolume: number;
   watermarkDefaultMode: WatermarkMode;
   introScanMaxMinutes: number;
+  theme: ThemePreset;
+  ambilightEnabled: boolean;
+  showHoverThumbnails: boolean;
+  subtitleStyle: SubtitleStyle;
+  audioPreset: AudioPreset;
+  audioEq: number[]; // 6 bands: 60, 170, 400, 1k, 3k, 10k Hz (-12..+12 dB)
+  videoPreset: VideoPreset;
+  videoFilters: VideoFilters;
 }
 
 export interface LibraryData {
   series: Series[];
   settings: AppSettings;
+  watchHistory?: WatchHistoryDay[];
 }
 
 export interface UpdateInfo {

@@ -15,12 +15,17 @@ const MIME_MAP: Record<string, string> = {
   '.jpeg': 'image/jpeg',
   '.png': 'image/png',
   '.webp': 'image/webp',
+  '.gif': 'image/gif',
 };
+
+const MAX_FRAME_CACHE = 160;
 
 export class MediaServer {
   private server: http.Server;
   private port = 0;
   private activeStreams = new Set<ChildProcess>();
+  private frameCache = new Map<string, Buffer>();
+  private activeFrameProcs = new Set<ChildProcess>();
 
   constructor() {
     this.server = http.createServer((req, res) => this.handleRequest(req, res));
@@ -54,6 +59,15 @@ export class MediaServer {
       }
     }
     this.activeStreams.clear();
+    for (const proc of this.activeFrameProcs) {
+      try {
+        proc.kill('SIGKILL');
+      } catch {
+        // ignore
+      }
+    }
+    this.activeFrameProcs.clear();
+    this.frameCache.clear();
     this.server.close();
   }
 
@@ -95,8 +109,128 @@ export class MediaServer {
       return;
     }
 
+    if (pathname === '/frame') {
+      this.serveScrubFrame(req, res, urlObj);
+      return;
+    }
+
     res.writeHead(404);
     res.end('Not found');
+  }
+
+  private serveScrubFrame(
+    req: http.IncomingMessage,
+    res: http.ServerResponse,
+    urlObj: URL
+  ): void {
+    const filePath = urlObj.searchParams.get('path');
+    const rawT = parseFloat(urlObj.searchParams.get('t') || '0') || 0;
+    if (!filePath || !fs.existsSync(filePath)) {
+      res.writeHead(404);
+      res.end();
+      return;
+    }
+
+    // Snap to 2-second buckets for instant LRU cache hits during smooth hover scrubbing
+    const bucket = Math.max(0, Math.round(rawT / 2) * 2);
+    const cacheKey = `${filePath}@${bucket}`;
+    const cached = this.frameCache.get(cacheKey);
+    if (cached) {
+      // Refresh LRU order
+      this.frameCache.delete(cacheKey);
+      this.frameCache.set(cacheKey, cached);
+      res.writeHead(200, {
+        'Content-Type': 'image/jpeg',
+        'Cache-Control': 'public, max-age=3600',
+        'Content-Length': cached.length,
+      });
+      res.end(cached);
+      return;
+    }
+
+    // Cap concurrent scrubbers to keep CPU/disk snappy
+    if (this.activeFrameProcs.size >= 3) {
+      const oldest = this.activeFrameProcs.values().next().value;
+      if (oldest) {
+        try {
+          oldest.kill('SIGKILL');
+        } catch {
+          // ignore
+        }
+        this.activeFrameProcs.delete(oldest);
+      }
+    }
+
+    const ffmpeg = getFfmpegPath();
+    const args = [
+      '-hide_banner',
+      '-loglevel',
+      'error',
+      '-ss',
+      bucket.toFixed(1),
+      '-i',
+      filePath,
+      '-vframes',
+      '1',
+      '-vf',
+      'scale=240:-2',
+      '-q:v',
+      '6',
+      '-f',
+      'image2pipe',
+      '-vcodec',
+      'mjpeg',
+      'pipe:1',
+    ];
+
+    const proc = spawn(ffmpeg, args, { windowsHide: true });
+    this.activeFrameProcs.add(proc);
+    const chunks: Buffer[] = [];
+
+    proc.stdout.on('data', (c: Buffer) => chunks.push(c));
+
+    const cleanup = () => {
+      this.activeFrameProcs.delete(proc);
+      if (!proc.killed) {
+        try {
+          proc.kill('SIGKILL');
+        } catch {
+          // ignore
+        }
+      }
+    };
+
+    req.on('close', cleanup);
+
+    proc.on('close', (code) => {
+      this.activeFrameProcs.delete(proc);
+      if (res.writableEnded) return;
+      const buf = Buffer.concat(chunks);
+      if (code === 0 && buf.length > 0) {
+        if (this.frameCache.size >= MAX_FRAME_CACHE) {
+          const firstKey = this.frameCache.keys().next().value;
+          if (firstKey) this.frameCache.delete(firstKey);
+        }
+        this.frameCache.set(cacheKey, buf);
+        res.writeHead(200, {
+          'Content-Type': 'image/jpeg',
+          'Cache-Control': 'public, max-age=3600',
+          'Content-Length': buf.length,
+        });
+        res.end(buf);
+      } else {
+        res.writeHead(204);
+        res.end();
+      }
+    });
+
+    proc.on('error', () => {
+      cleanup();
+      if (!res.writableEnded) {
+        res.writeHead(204);
+        res.end();
+      }
+    });
   }
 
   private serveDirectFile(
@@ -120,7 +254,9 @@ export class MediaServer {
     if (range) {
       const parts = range.replace(/bytes=/, '').split('-');
       const start = parseInt(parts[0], 10);
-      const end = parts[1] ? parseInt(parts[1], 10) : Math.min(start + 4 * 1024 * 1024, totalSize - 1);
+      const end = parts[1]
+        ? parseInt(parts[1], 10)
+        : Math.min(start + 4 * 1024 * 1024, totalSize - 1);
       const chunkSize = end - start + 1;
 
       res.writeHead(206, {

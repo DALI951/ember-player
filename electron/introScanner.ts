@@ -1,6 +1,7 @@
 import { spawn } from 'child_process';
 import { getFfmpegPath } from './binaries';
 import { Episode, IntroSegment } from './types';
+import { CancelToken, CancelledError } from './watermarkDetector';
 
 const SAMPLE_RATE = 4000; // 4 kHz mono
 const FFT_SIZE = 512; // 128ms window
@@ -18,8 +19,13 @@ interface AudioFingerprint {
   activeFlags: Uint8Array; // 1 if non-silent audio frame, 0 if silent
 }
 
-function extractAudioPcm(filePath: string, maxSeconds: number): Promise<Float32Array> {
+function extractAudioPcm(
+  filePath: string,
+  maxSeconds: number,
+  cancelToken?: CancelToken
+): Promise<Float32Array> {
   return new Promise((resolve, reject) => {
+    if (cancelToken?.cancelled) return reject(new CancelledError());
     const ffmpeg = getFfmpegPath();
     const args = [
       '-hide_banner',
@@ -40,10 +46,12 @@ function extractAudioPcm(filePath: string, maxSeconds: number): Promise<Float32A
     ];
 
     const proc = spawn(ffmpeg, args, { windowsHide: true });
+    cancelToken?.track(proc);
     const chunks: Buffer[] = [];
     proc.stdout.on('data', (c: Buffer) => chunks.push(c));
     proc.on('error', reject);
     proc.on('close', () => {
+      if (cancelToken?.cancelled) return reject(new CancelledError());
       const buf = Buffer.concat(chunks);
       const samples = Math.floor(buf.length / 2);
       const out = new Float32Array(samples);
@@ -308,7 +316,8 @@ function findSharedIntroBetweenPair(
 export async function scanSeriesIntros(
   episodes: Episode[],
   maxMinutes = 6,
-  onProgress?: (pct: number, msg: string) => void
+  onProgress?: (pct: number, msg: string) => void,
+  cancelToken?: CancelToken
 ): Promise<Record<string, IntroSegment | undefined>> {
   const results: Record<string, IntroSegment | undefined> = {};
   for (const ep of episodes) {
@@ -324,14 +333,16 @@ export async function scanSeriesIntros(
   const fingerprints: { ep: Episode; fp: AudioFingerprint }[] = [];
 
   for (let i = 0; i < episodes.length; i++) {
+    if (cancelToken?.cancelled) throw new CancelledError();
     const ep = episodes[i];
     const pct = Math.round(((i + 1) / episodes.length) * 50);
     onProgress?.(pct, `Fingerprinting Episode ${ep.episodeNumber} of ${episodes.length}...`);
     try {
-      const pcm = await extractAudioPcm(ep.filePath, maxSeconds);
+      const pcm = await extractAudioPcm(ep.filePath, maxSeconds, cancelToken);
       const fp = computeFingerprint(pcm);
       fingerprints.push({ ep, fp });
     } catch (err) {
+      if (err instanceof CancelledError || cancelToken?.cancelled) throw new CancelledError();
       console.warn(`Intro fingerprint failed for ${ep.title}:`, err);
     }
   }

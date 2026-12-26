@@ -1,4 +1,4 @@
-import { app, BrowserWindow, dialog, ipcMain } from 'electron';
+import { app, BrowserWindow, dialog, ipcMain, Notification, shell } from 'electron';
 import fs from 'fs';
 import path from 'path';
 import crypto from 'crypto';
@@ -17,16 +17,20 @@ import { scanSeriesIntros } from './introScanner';
 import { guessSeriesTitle } from './titleGuesser';
 import { checkAllLibraryHealth, matchEpisodesToFolder, scanVideoFolder } from './folderScanner';
 import { checkForUpdates, downloadAndInstallUpdate } from './updater';
-import { Episode, TaskProgress, WatermarkMode, WatermarkRegion } from './types';
+import { Episode, SidecarSubtitle, TaskProgress, WatermarkMode, WatermarkRegion } from './types';
 
 let mainWindow: BrowserWindow | null = null;
 let store: LibraryStore;
 let mediaServer: MediaServer;
 let activeCleanToken: CancelToken | null = null;
 let activeCleanTaskId: string | null = null;
+let activeIntroToken: CancelToken | null = null;
 let updateDownloadInProgress = false;
 
 const isDev = !app.isPackaged;
+const VIDEO_EXTS = new Set(['.mp4', '.mkv', '.webm', '.avi', '.mov', '.m4v', '.flv', '.wmv', '.ts']);
+const SUB_EXTS = new Set(['.srt', '.ass', '.ssa', '.vtt']);
+const IMG_EXTS = new Set(['.png', '.jpg', '.jpeg', '.webp', '.gif']);
 
 function sendProgress(progress: TaskProgress): void {
   if (mainWindow && !mainWindow.isDestroyed()) {
@@ -34,13 +38,29 @@ function sendProgress(progress: TaskProgress): void {
   }
 }
 
+function sendDesktopNotification(title: string, body: string, force = false): void {
+  try {
+    if (!Notification.isSupported()) return;
+    const isFocused = mainWindow && !mainWindow.isDestroyed() && mainWindow.isFocused();
+    if (!force && isFocused) return;
+    const iconPath = path.join(__dirname, '..', 'assets', 'icon.png');
+    new Notification({
+      title,
+      body,
+      icon: fs.existsSync(iconPath) ? iconPath : undefined,
+    }).show();
+  } catch {
+    // ignore OS notification failure
+  }
+}
+
 async function createWindow(): Promise<void> {
   mainWindow = new BrowserWindow({
-    width: 1320,
-    height: 820,
+    width: 1380,
+    height: 860,
     minWidth: 960,
     minHeight: 620,
-    backgroundColor: '#0a0a0c',
+    backgroundColor: '#09080a',
     frame: false,
     title: 'Ember Player',
     icon: path.join(__dirname, '..', 'assets', 'icon.ico'),
@@ -74,6 +94,8 @@ async function createWindow(): Promise<void> {
   });
 }
 
+app.setAppUserModelId('com.emberplayer.app');
+
 app.whenReady().then(async () => {
   store = new LibraryStore(app.getPath('userData'));
   mediaServer = new MediaServer();
@@ -92,6 +114,8 @@ app.whenReady().then(async () => {
 app.on('window-all-closed', () => {
   activeCleanToken?.cancel();
   activeCleanToken = null;
+  activeIntroToken?.cancel();
+  activeIntroToken = null;
   mediaServer?.stop();
   if (process.platform !== 'darwin') {
     app.quit();
@@ -169,6 +193,49 @@ function registerIpcHandlers(): void {
     });
     if (res.canceled || res.filePaths.length === 0) return null;
     return res.filePaths[0];
+  });
+
+  ipcMain.handle('dialog:pick-image', async () => {
+    const res = await dialog.showOpenDialog(mainWindow!, {
+      title: 'Choose Custom Cover Artwork',
+      properties: ['openFile'],
+      filters: [
+        { name: 'Images', extensions: ['png', 'jpg', 'jpeg', 'webp'] },
+      ],
+    });
+    if (res.canceled || res.filePaths.length === 0) return null;
+    return res.filePaths[0];
+  });
+
+  ipcMain.handle('folder:scan-path', (_, targetPath: string) => {
+    if (!targetPath || !fs.existsSync(targetPath)) {
+      return { kind: 'unknown', filePath: targetPath };
+    }
+    const stat = fs.statSync(targetPath);
+    if (stat.isDirectory()) {
+      const folderScan = scanVideoFolder(targetPath);
+      return {
+        kind: 'folder',
+        folderScan,
+        filePath: targetPath,
+        suggestedName: folderScan.suggestedName,
+      };
+    }
+    const ext = path.extname(targetPath).toLowerCase();
+    if (VIDEO_EXTS.has(ext)) {
+      return {
+        kind: 'video',
+        filePath: targetPath,
+        suggestedName: guessSeriesTitle([targetPath]),
+      };
+    }
+    if (SUB_EXTS.has(ext)) {
+      return { kind: 'subtitle', filePath: targetPath };
+    }
+    if (IMG_EXTS.has(ext)) {
+      return { kind: 'image', filePath: targetPath };
+    }
+    return { kind: 'unknown', filePath: targetPath };
   });
 
   ipcMain.handle(
@@ -321,6 +388,66 @@ function registerIpcHandlers(): void {
   );
 
   ipcMain.handle(
+    'library:update-meta',
+    (_, payload: { seriesId: string; patch: any }) =>
+      store.updateSeriesMetadata(payload.seriesId, payload.patch) || null
+  );
+
+  ipcMain.handle(
+    'media:save-cover-dataurl',
+    (_, payload: { seriesId: string; dataUrl: string }) => {
+      const base64 = payload.dataUrl.replace(/^data:image\/\w+;base64,/, '');
+      const coversDir = path.join(app.getPath('userData'), 'covers');
+      if (!fs.existsSync(coversDir)) fs.mkdirSync(coversDir, { recursive: true });
+      const outPath = path.join(coversDir, `${payload.seriesId}-${Date.now()}.jpg`);
+      fs.writeFileSync(outPath, Buffer.from(base64, 'base64'));
+      return store.updateSeriesMetadata(payload.seriesId, { customCoverPath: outPath }) || null;
+    }
+  );
+
+  ipcMain.handle(
+    'library:set-episode-watched',
+    (_, payload: { seriesId: string; episodeId: string; watched: boolean }) =>
+      store.setEpisodeWatched(payload.seriesId, payload.episodeId, payload.watched) || null
+  );
+
+  ipcMain.handle(
+    'library:set-series-watched',
+    (_, payload: { seriesId: string; watched: boolean; season?: string }) =>
+      store.setSeriesWatched(payload.seriesId, payload.watched, payload.season) || null
+  );
+
+  ipcMain.handle(
+    'library:add-bookmark',
+    (
+      _,
+      payload: {
+        seriesId: string;
+        episodeId: string;
+        bookmark: { time: number; label: string; thumbDataUrl?: string };
+      }
+    ) =>
+      store.addEpisodeBookmark(payload.seriesId, payload.episodeId, payload.bookmark) || null
+  );
+
+  ipcMain.handle(
+    'library:remove-bookmark',
+    (_, payload: { seriesId: string; episodeId: string; bookmarkId: string }) =>
+      store.removeEpisodeBookmark(payload.seriesId, payload.episodeId, payload.bookmarkId) ||
+      null
+  );
+
+  ipcMain.handle(
+    'library:record-watch-time',
+    (_, payload: { seriesId: string; deltaSeconds: number; episodeCompleted?: boolean }) =>
+      store.recordWatchTime(
+        payload.seriesId,
+        payload.deltaSeconds,
+        Boolean(payload.episodeCompleted)
+      )
+  );
+
+  ipcMain.handle(
     'library:remove-episode',
     (_, payload: { seriesId: string; episodeId: string }) =>
       store.removeEpisode(payload.seriesId, payload.episodeId) || null
@@ -352,6 +479,70 @@ function registerIpcHandlers(): void {
   );
 
   ipcMain.handle('media:probe', (_, filePath: string) => probeMedia(filePath));
+
+  ipcMain.handle('media:find-sidecar-subs', (_, videoPath: string): SidecarSubtitle[] => {
+    try {
+      if (!videoPath || !fs.existsSync(videoPath)) return [];
+      const dir = path.dirname(videoPath);
+      const stem = path.basename(videoPath, path.extname(videoPath)).toLowerCase();
+      const entries = fs.readdirSync(dir, { withFileTypes: true });
+      const results: SidecarSubtitle[] = [];
+      for (const entry of entries) {
+        if (!entry.isFile()) continue;
+        const ext = path.extname(entry.name).toLowerCase();
+        if (!SUB_EXTS.has(ext)) continue;
+        const subStem = path.basename(entry.name, ext).toLowerCase();
+        if (subStem === stem || subStem.startsWith(`${stem}.`) || subStem.startsWith(`${stem}_`)) {
+          const suffix = entry.name.slice(stem.length, entry.name.length - ext.length).replace(/^[._\-\s]+/, '');
+          results.push({
+            filePath: path.join(dir, entry.name),
+            label: suffix ? `${suffix} (${ext.slice(1).toUpperCase()})` : `Sidecar (${ext.slice(1).toUpperCase()})`,
+            ext: ext.slice(1),
+          });
+        }
+      }
+      return results;
+    } catch {
+      return [];
+    }
+  });
+
+  ipcMain.handle(
+    'media:save-screenshot',
+    (
+      _,
+      payload: {
+        dataUrl: string;
+        seriesTitle: string;
+        episodeNumber: number;
+        timeSeconds: number;
+      }
+    ) => {
+      const picturesDir = app.getPath('pictures');
+      const outDir = path.join(picturesDir, 'Ember Player Screenshots');
+      if (!fs.existsSync(outDir)) fs.mkdirSync(outDir, { recursive: true });
+      const safeTitle = payload.seriesTitle.replace(/[<>:"/\\|?*]+/g, '_').slice(0, 48);
+      const mins = Math.floor(payload.timeSeconds / 60);
+      const secs = Math.floor(payload.timeSeconds % 60);
+      const stamp = `${String(mins).padStart(2, '0')}m${String(secs).padStart(2, '0')}s`;
+      const fileName = `${safeTitle}_EP${String(payload.episodeNumber).padStart(2, '0')}_${stamp}_${Date.now() % 10000}.png`;
+      const outPath = path.join(outDir, fileName);
+      const base64 = payload.dataUrl.replace(/^data:image\/\w+;base64,/, '');
+      fs.writeFileSync(outPath, Buffer.from(base64, 'base64'));
+      return { filePath: outPath };
+    }
+  );
+
+  ipcMain.handle('shell:reveal-path', async (_, targetPath: string) => {
+    if (!targetPath || !fs.existsSync(targetPath)) return false;
+    const stat = fs.statSync(targetPath);
+    if (stat.isDirectory()) {
+      await shell.openPath(targetPath);
+    } else {
+      shell.showItemInFolder(targetPath);
+    }
+    return true;
+  });
 
   ipcMain.handle(
     'watermark:update',
@@ -427,6 +618,7 @@ function registerIpcHandlers(): void {
             });
           }
         );
+        sendDesktopNotification('Ember Player — Export Complete', `Saved clean copy to ${path.basename(res.filePath)}`);
         return { canceled: false, outputPath: res.filePath };
       } catch (err: any) {
         sendProgress({
@@ -436,6 +628,7 @@ function registerIpcHandlers(): void {
           progress: 100,
           message: err?.message || 'Export failed',
         });
+        sendDesktopNotification('Ember Player — Export Failed', err?.message || 'Could not export clean copy');
         throw err;
       }
     }
@@ -507,6 +700,10 @@ function registerIpcHandlers(): void {
           res.outputPath,
           ep.filePath
         );
+        sendDesktopNotification(
+          'Ember Player — Cinema Clean Complete',
+          `${series.title} Ep ${ep.episodeNumber} is now watermark-free.`
+        );
         return {
           series: updated || series,
           detectedCount: res.detectedCount,
@@ -536,6 +733,10 @@ function registerIpcHandlers(): void {
           progress: 100,
           message: err?.message || 'Cinema clean failed',
         });
+        sendDesktopNotification(
+          'Ember Player — Cinema Clean Failed',
+          err?.message || 'An error occurred while cleaning the episode.'
+        );
         throw err;
       } finally {
         if (activeCleanTaskId === taskId) {
@@ -641,17 +842,20 @@ function registerIpcHandlers(): void {
       }
 
       const finalSeries = store.getSeries(series.id) || series;
+      const summary = wasCancelled
+        ? `Cinema Clean stopped (${cleanedCount} cleaned before stop)`
+        : `Cinema Clean finished: ${cleanedCount} cleaned, ${skippedCount} already clean${
+            failedCount > 0 ? `, ${failedCount} failed` : ''
+          }`;
+
       sendProgress({
         taskId,
         type: 'batch-clean',
         status: 'done',
         progress: 100,
-        message: wasCancelled
-          ? `Cinema Clean stopped (${cleanedCount} cleaned before stop)`
-          : `Cinema Clean finished: ${cleanedCount} cleaned, ${skippedCount} already clean${
-              failedCount > 0 ? `, ${failedCount} failed` : ''
-            }`,
+        message: summary,
       });
+      sendDesktopNotification(`Ember Player — ${series.title}`, summary);
 
       return {
         series: finalSeries,
@@ -663,11 +867,20 @@ function registerIpcHandlers(): void {
     }
   );
 
+  ipcMain.handle('intro:cancel-scan', () => {
+    if (!activeIntroToken) return false;
+    activeIntroToken.cancel();
+    return true;
+  });
+
   ipcMain.handle('intro:scan-series', async (_, seriesId: string) => {
+    if (activeIntroToken) return null;
     const series = store.getSeries(seriesId);
     if (!series) return null;
     const settings = store.getAll().settings;
     const taskId = crypto.randomUUID();
+    const token = createCancelToken();
+    activeIntroToken = token;
     try {
       const existingEps = series.episodes.filter((e) => fs.existsSync(e.filePath));
       const intros = await scanSeriesIntros(
@@ -681,10 +894,29 @@ function registerIpcHandlers(): void {
             progress,
             message,
           });
-        }
+        },
+        token
       );
-      return store.updateSeriesIntros(seriesId, intros) || null;
+      const updated = store.updateSeriesIntros(seriesId, intros) || null;
+      const found = Object.values(intros).filter(Boolean).length;
+      sendDesktopNotification(
+        `Ember Player — Intro Scan Complete`,
+        found > 0
+          ? `Detected intros across ${found} episodes of ${series.title}.`
+          : `No repeated intro found in ${series.title}.`
+      );
+      return updated;
     } catch (err: any) {
+      if (err instanceof CancelledError || token.cancelled) {
+        sendProgress({
+          taskId,
+          type: 'intro-scan',
+          status: 'done',
+          progress: 100,
+          message: 'Intro scan stopped by user',
+        });
+        return store.getSeries(seriesId) || null;
+      }
       sendProgress({
         taskId,
         type: 'intro-scan',
@@ -692,7 +924,12 @@ function registerIpcHandlers(): void {
         progress: 100,
         message: err?.message || 'Intro scan failed',
       });
+      sendDesktopNotification('Ember Player — Intro Scan Failed', err?.message || 'Intro scan failed');
       throw err;
+    } finally {
+      if (activeIntroToken === token) {
+        activeIntroToken = null;
+      }
     }
   });
 
@@ -700,6 +937,12 @@ function registerIpcHandlers(): void {
     'intro:update-episode',
     (_, payload: { seriesId: string; episodeId: string; intro?: any }) =>
       store.updateEpisodeIntro(payload.seriesId, payload.episodeId, payload.intro) || null
+  );
+
+  ipcMain.handle(
+    'intro:update-episode-outro',
+    (_, payload: { seriesId: string; episodeId: string; outro?: any }) =>
+      store.updateEpisodeOutro(payload.seriesId, payload.episodeId, payload.outro) || null
   );
 
   ipcMain.handle('settings:update', (_, partial) => store.updateSettings(partial));
@@ -754,5 +997,13 @@ function registerIpcHandlers(): void {
     const next = !mainWindow.isFullScreen();
     mainWindow.setFullScreen(next);
     return next;
+  });
+  ipcMain.handle('window:set-always-on-top', (_, flag: boolean) => {
+    if (!mainWindow) return false;
+    mainWindow.setAlwaysOnTop(flag, 'floating');
+    return mainWindow.isAlwaysOnTop();
+  });
+  ipcMain.handle('window:is-always-on-top', () => {
+    return mainWindow ? mainWindow.isAlwaysOnTop() : false;
   });
 }

@@ -2,16 +2,75 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import crypto from 'crypto';
-import { AppSettings, Episode, LibraryData, Series, WatermarkMode, WatermarkRegion } from './types';
+import {
+  AppSettings,
+  Episode,
+  LibraryData,
+  SceneBookmark,
+  Series,
+  WatchHistoryDay,
+  WatermarkMode,
+  WatermarkRegion,
+} from './types';
 
 export const DEFAULT_SETTINGS: AppSettings = {
   seekSeconds: 10,
   introSkipMode: 'auto',
+  outroSkipMode: 'button',
   autoPlayNext: true,
+  upNextCountdownSeconds: 10,
   defaultVolume: 0.9,
   watermarkDefaultMode: 'inpaint',
   introScanMaxMinutes: 6,
+  theme: 'ember',
+  ambilightEnabled: true,
+  showHoverThumbnails: true,
+  subtitleStyle: {
+    fontSize: 105,
+    color: '#ffffff',
+    bgOpacity: 0.72,
+    fontFamily: 'sans',
+    bottomOffset: 7,
+  },
+  audioPreset: 'flat',
+  audioEq: [0, 0, 0, 0, 0, 0],
+  videoPreset: 'original',
+  videoFilters: {
+    brightness: 100,
+    contrast: 100,
+    saturate: 100,
+    hue: 0,
+    warmth: 0,
+    sharpen: 0,
+  },
 };
+
+function mergeSettings(raw?: Partial<AppSettings>): AppSettings {
+  return {
+    ...DEFAULT_SETTINGS,
+    ...(raw || {}),
+    subtitleStyle: {
+      ...DEFAULT_SETTINGS.subtitleStyle,
+      ...(raw?.subtitleStyle || {}),
+    },
+    videoFilters: {
+      ...DEFAULT_SETTINGS.videoFilters,
+      ...(raw?.videoFilters || {}),
+    },
+    audioEq:
+      Array.isArray(raw?.audioEq) && raw.audioEq.length === 6
+        ? raw.audioEq
+        : [...DEFAULT_SETTINGS.audioEq],
+  };
+}
+
+function getTodayDateKey(): string {
+  const d = new Date();
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+}
 
 export class LibraryStore {
   private filePath: string;
@@ -37,7 +96,6 @@ export class LibraryStore {
     this.mirrorFilePath = path.join(mirrorDir, 'library.json');
 
     this.data = this.load();
-    // Ensure mirror is synced right after load so future updates always have a copy
     if (this.data.series.length > 0 && !fs.existsSync(this.mirrorFilePath)) {
       this.writeMirror();
     }
@@ -52,7 +110,8 @@ export class LibraryStore {
       if (!parsed || typeof parsed !== 'object') return null;
       return {
         series: Array.isArray(parsed.series) ? parsed.series : [],
-        settings: { ...DEFAULT_SETTINGS, ...(parsed.settings || {}) },
+        settings: mergeSettings(parsed.settings),
+        watchHistory: Array.isArray(parsed.watchHistory) ? parsed.watchHistory : [],
       };
     } catch (err) {
       console.warn(`Could not read library candidate ${candidatePath}:`, err);
@@ -61,22 +120,25 @@ export class LibraryStore {
   }
 
   private load(): LibraryData {
-    // 1) Try primary userData/library.json
     const primary = this.tryReadLibrary(this.filePath);
     if (primary && primary.series.length > 0) {
       return primary;
     }
 
-    // 2) Auto-recover from persistent backups if primary is missing or empty (e.g., after an update)
-    const legacyAppData = path.join(path.dirname(path.dirname(this.filePath)), 'ember-player', 'library.json');
+    const legacyAppData = path.join(
+      path.dirname(path.dirname(this.filePath)),
+      'ember-player',
+      'library.json'
+    );
     const fallbacks = [this.mirrorFilePath, this.backupFilePath, legacyAppData];
 
     for (const candidate of fallbacks) {
       if (path.resolve(candidate) === path.resolve(this.filePath)) continue;
       const recovered = this.tryReadLibrary(candidate);
       if (recovered && recovered.series.length > 0) {
-        console.log(`Recovered library metadata (${recovered.series.length} series) from ${candidate}`);
-        // Persist recovered data back to primary immediately
+        console.log(
+          `Recovered library metadata (${recovered.series.length} series) from ${candidate}`
+        );
         this.data = recovered;
         this.save();
         return recovered;
@@ -87,7 +149,8 @@ export class LibraryStore {
 
     return {
       series: [],
-      settings: { ...DEFAULT_SETTINGS },
+      settings: mergeSettings(),
+      watchHistory: [],
     };
   }
 
@@ -112,7 +175,7 @@ export class LibraryStore {
         try {
           fs.copyFileSync(this.filePath, this.backupFilePath);
         } catch {
-          // ignore backup copy failure
+          // ignore
         }
       }
       const tmp = `${this.filePath}.tmp`;
@@ -121,7 +184,6 @@ export class LibraryStore {
     } catch (err) {
       console.error('Failed to save library.json:', err);
     }
-    // Always mirror to ~/.ember-player/library.json so updates never wipe user metadata
     this.writeMirror();
   }
 
@@ -141,7 +203,6 @@ export class LibraryStore {
     if (!imported) {
       throw new Error('Selected file is not a valid Ember Player library backup.');
     }
-    // Merge by series ID so we don't lose anything currently in the library
     const byId = new Map<string, Series>();
     for (const s of this.data.series) {
       byId.set(s.id, s);
@@ -149,9 +210,26 @@ export class LibraryStore {
     for (const s of imported.series) {
       byId.set(s.id, s);
     }
+    const historyByDate = new Map<string, WatchHistoryDay>();
+    for (const h of this.data.watchHistory || []) {
+      historyByDate.set(h.date, { ...h });
+    }
+    for (const h of imported.watchHistory || []) {
+      const prev = historyByDate.get(h.date);
+      if (prev) {
+        prev.seconds = Math.max(prev.seconds, h.seconds);
+        prev.episodesCompleted = Math.max(prev.episodesCompleted, h.episodesCompleted);
+      } else {
+        historyByDate.set(h.date, { ...h });
+      }
+    }
+
     this.data = {
       series: Array.from(byId.values()).sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0)),
-      settings: { ...DEFAULT_SETTINGS, ...this.data.settings, ...imported.settings },
+      settings: mergeSettings({ ...this.data.settings, ...imported.settings }),
+      watchHistory: Array.from(historyByDate.values()).sort((a, b) =>
+        a.date.localeCompare(b.date)
+      ),
     };
     this.save();
     return this.data;
@@ -220,14 +298,164 @@ export class LibraryStore {
     return true;
   }
 
-  public renameSeries(seriesId: string, title: string, type?: 'anime' | 'series'): Series | undefined {
+  public renameSeries(
+    seriesId: string,
+    title: string,
+    type?: 'anime' | 'series'
+  ): Series | undefined {
+    return this.updateSeriesMetadata(seriesId, { title, type });
+  }
+
+  public updateSeriesMetadata(
+    seriesId: string,
+    patch: {
+      title?: string;
+      type?: 'anime' | 'series';
+      favorite?: boolean;
+      rating?: number;
+      tags?: string[];
+      notes?: string;
+      customCoverPath?: string | null;
+    }
+  ): Series | undefined {
     const series = this.getSeries(seriesId);
     if (!series) return undefined;
-    if (title.trim()) series.title = title.trim();
-    if (type) series.type = type;
+    if (typeof patch.title === 'string' && patch.title.trim()) {
+      series.title = patch.title.trim();
+    }
+    if (patch.type) series.type = patch.type;
+    if (typeof patch.favorite === 'boolean') series.favorite = patch.favorite;
+    if (typeof patch.rating === 'number') {
+      series.rating = patch.rating <= 0 ? undefined : Math.min(5, Math.max(1, Math.round(patch.rating)));
+    }
+    if (Array.isArray(patch.tags)) {
+      series.tags = Array.from(
+        new Set(patch.tags.map((t) => t.trim()).filter(Boolean))
+      ).slice(0, 12);
+    }
+    if (typeof patch.notes === 'string') {
+      series.notes = patch.notes;
+    }
+    if (patch.customCoverPath === null) {
+      series.customCoverPath = undefined;
+    } else if (typeof patch.customCoverPath === 'string' && patch.customCoverPath) {
+      series.customCoverPath = patch.customCoverPath;
+    }
     series.updatedAt = Date.now();
     this.save();
     return series;
+  }
+
+  public setEpisodeWatched(
+    seriesId: string,
+    episodeId: string,
+    watched: boolean
+  ): Series | undefined {
+    const series = this.getSeries(seriesId);
+    if (!series) return undefined;
+    const ep = series.episodes.find((e) => e.id === episodeId);
+    if (!ep) return undefined;
+    ep.watched = watched;
+    ep.watchedAt = watched ? Date.now() : undefined;
+    if (!watched) {
+      ep.lastPosition = 0;
+    } else if (ep.duration > 0) {
+      ep.lastPosition = ep.duration;
+    }
+    series.updatedAt = Date.now();
+    this.save();
+    return series;
+  }
+
+  public setSeriesWatched(
+    seriesId: string,
+    watched: boolean,
+    season?: string
+  ): Series | undefined {
+    const series = this.getSeries(seriesId);
+    if (!series) return undefined;
+    const now = Date.now();
+    for (const ep of series.episodes) {
+      if (season && season !== '__all__' && ep.season !== season) continue;
+      ep.watched = watched;
+      ep.watchedAt = watched ? now : undefined;
+      if (!watched) {
+        ep.lastPosition = 0;
+      } else if (ep.duration > 0) {
+        ep.lastPosition = ep.duration;
+      }
+    }
+    series.updatedAt = now;
+    this.save();
+    return series;
+  }
+
+  public addEpisodeBookmark(
+    seriesId: string,
+    episodeId: string,
+    bookmark: { time: number; label: string; thumbDataUrl?: string }
+  ): Series | undefined {
+    const series = this.getSeries(seriesId);
+    if (!series) return undefined;
+    const ep = series.episodes.find((e) => e.id === episodeId);
+    if (!ep) return undefined;
+    const entry: SceneBookmark = {
+      id: crypto.randomUUID(),
+      time: Math.max(0, Math.round(bookmark.time * 10) / 10),
+      label: bookmark.label.trim() || `Moment`,
+      createdAt: Date.now(),
+      thumbDataUrl: bookmark.thumbDataUrl,
+    };
+    const next = [...(ep.bookmarks || []), entry].sort((a, b) => a.time - b.time);
+    ep.bookmarks = next;
+    series.updatedAt = Date.now();
+    this.save();
+    return series;
+  }
+
+  public removeEpisodeBookmark(
+    seriesId: string,
+    episodeId: string,
+    bookmarkId: string
+  ): Series | undefined {
+    const series = this.getSeries(seriesId);
+    if (!series) return undefined;
+    const ep = series.episodes.find((e) => e.id === episodeId);
+    if (!ep) return undefined;
+    ep.bookmarks = (ep.bookmarks || []).filter((b) => b.id !== bookmarkId);
+    series.updatedAt = Date.now();
+    this.save();
+    return series;
+  }
+
+  public recordWatchTime(
+    seriesId: string,
+    deltaSeconds: number,
+    episodeCompleted = false
+  ): WatchHistoryDay[] {
+    const safeDelta = Math.max(0, Math.min(3600, Math.round(deltaSeconds)));
+    const series = this.getSeries(seriesId);
+    if (series && safeDelta > 0) {
+      series.totalWatchSeconds = (series.totalWatchSeconds || 0) + safeDelta;
+      series.lastWatchedAt = Date.now();
+    }
+
+    if (!this.data.watchHistory) this.data.watchHistory = [];
+    const today = getTodayDateKey();
+    let day = this.data.watchHistory.find((d) => d.date === today);
+    if (!day) {
+      day = { date: today, seconds: 0, episodesCompleted: 0 };
+      this.data.watchHistory.push(day);
+    }
+    day.seconds += safeDelta;
+    if (episodeCompleted) day.episodesCompleted += 1;
+
+    // Keep last 90 days
+    if (this.data.watchHistory.length > 90) {
+      this.data.watchHistory = this.data.watchHistory.slice(-90);
+    }
+    this.save();
+    return this.data.watchHistory;
   }
 
   public removeEpisode(seriesId: string, episodeId: string): Series | undefined {
@@ -289,11 +517,16 @@ export class LibraryStore {
     if (!series) return undefined;
     const ep = series.episodes.find((e) => e.id === episodeId);
     if (!ep) return undefined;
+    const wasWatched = ep.watched;
     ep.lastPosition = Math.max(0, position);
     series.lastWatchedEpisodeId = episodeId;
+    series.lastWatchedAt = Date.now();
     if (duration && duration > 0) {
       ep.duration = duration;
       ep.watched = position / duration >= 0.92;
+      if (ep.watched && !wasWatched) {
+        ep.watchedAt = Date.now();
+      }
     }
     series.updatedAt = Date.now();
     this.save();
@@ -357,7 +590,6 @@ export class LibraryStore {
     }
     ep.filePath = newFilePath;
     ep.watermarkCleaned = true;
-    // Clear live override since video itself is now permanently clean
     ep.watermarkOverride = [];
     series.updatedAt = Date.now();
     this.save();
@@ -374,6 +606,21 @@ export class LibraryStore {
     const ep = series.episodes.find((e) => e.id === episodeId);
     if (!ep) return undefined;
     ep.intro = intro;
+    series.updatedAt = Date.now();
+    this.save();
+    return series;
+  }
+
+  public updateEpisodeOutro(
+    seriesId: string,
+    episodeId: string,
+    outro: Episode['outro']
+  ): Series | undefined {
+    const series = this.getSeries(seriesId);
+    if (!series) return undefined;
+    const ep = series.episodes.find((e) => e.id === episodeId);
+    if (!ep) return undefined;
+    ep.outro = outro;
     series.updatedAt = Date.now();
     this.save();
     return series;
@@ -397,7 +644,16 @@ export class LibraryStore {
   }
 
   public updateSettings(partial: Partial<AppSettings>): AppSettings {
-    this.data.settings = { ...this.data.settings, ...partial };
+    this.data.settings = mergeSettings({
+      ...this.data.settings,
+      ...partial,
+      subtitleStyle: partial.subtitleStyle
+        ? { ...this.data.settings.subtitleStyle, ...partial.subtitleStyle }
+        : this.data.settings.subtitleStyle,
+      videoFilters: partial.videoFilters
+        ? { ...this.data.settings.videoFilters, ...partial.videoFilters }
+        : this.data.settings.videoFilters,
+    });
     this.save();
     return this.data.settings;
   }
@@ -409,7 +665,6 @@ export function sortEpisodesNaturally(episodes: Episode[]): Episode[] {
     const sa = a.season || '';
     const sb = b.season || '';
     if (sa !== sb) {
-      // Put empty season last if mixed, otherwise natural sort (Season 1, Season 2, ..., Season 10)
       if (!sa) return 1;
       if (!sb) return -1;
       return collator.compare(sa, sb);
@@ -417,7 +672,6 @@ export function sortEpisodesNaturally(episodes: Episode[]): Episode[] {
     return collator.compare(a.title, b.title);
   });
 
-  // Number episodes sequentially within each season (or overall if no seasons)
   const hasMultipleSeasons = new Set(sorted.map((e) => e.season || '')).size > 1;
   if (hasMultipleSeasons) {
     const seasonCounters = new Map<string, number>();
