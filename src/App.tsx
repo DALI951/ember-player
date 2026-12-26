@@ -1,61 +1,126 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Upload } from 'lucide-react';
 import {
   AppSettings,
   Episode,
   Series,
   SeriesFileHealth,
   TaskProgress,
+  ThemePreset,
   UpdateInfo,
+  WatchHistoryDay,
   WatermarkRegion,
 } from './types';
 import { TitleBar } from './components/TitleBar';
+import { NavSection, Sidebar } from './components/Sidebar';
 import { LibraryView } from './components/LibraryView';
 import { SeriesDetailView } from './components/SeriesDetailView';
 import { PlayerView } from './components/PlayerView';
-import { AddSeriesModal } from './components/AddSeriesModal';
+import { AddSeriesModal, SelectedFileItem } from './components/AddSeriesModal';
 import { SettingsModal } from './components/SettingsModal';
 import { SeriesSettingsModal } from './components/SeriesSettingsModal';
+import { CommandPalette } from './components/CommandPalette';
+import { BookmarksView } from './components/BookmarksView';
+import { StatsView } from './components/StatsView';
 
 type ViewState =
-  | { kind: 'library' }
+  | { kind: 'nav'; section: NavSection }
   | { kind: 'series'; seriesId: string }
-  | { kind: 'player'; seriesId: string; episodeId: string };
+  | { kind: 'player'; seriesId: string; episodeId: string; startAt?: number }
+  | { kind: 'standalone'; series: Series; episode: Episode };
 
 const FALLBACK_SETTINGS: AppSettings = {
   seekSeconds: 10,
   introSkipMode: 'auto',
+  outroSkipMode: 'button',
   autoPlayNext: true,
+  upNextCountdownSeconds: 10,
   defaultVolume: 0.9,
   watermarkDefaultMode: 'inpaint',
   introScanMaxMinutes: 6,
+  theme: 'ember',
+  ambilightEnabled: true,
+  showHoverThumbnails: true,
+  subtitleStyle: {
+    fontSize: 105,
+    color: '#ffffff',
+    bgOpacity: 0.72,
+    fontFamily: 'sans',
+    bottomOffset: 7,
+  },
+  audioPreset: 'flat',
+  audioEq: [0, 0, 0, 0, 0, 0],
+  videoPreset: 'original',
+  videoFilters: {
+    brightness: 100,
+    contrast: 100,
+    saturate: 100,
+    hue: 0,
+    warmth: 0,
+    sharpen: 0,
+  },
 };
 
 export const App: React.FC = () => {
   const [serverPort, setServerPort] = useState(0);
-  const [appVersion, setAppVersion] = useState('1.2.0');
+  const [appVersion, setAppVersion] = useState('2.0.0');
   const [seriesList, setSeriesList] = useState<Series[]>([]);
+  const [watchHistory, setWatchHistory] = useState<WatchHistoryDay[]>([]);
   const [fileHealth, setFileHealth] = useState<Record<string, SeriesFileHealth>>({});
   const [settings, setSettings] = useState<AppSettings>(FALLBACK_SETTINGS);
-  const [view, setView] = useState<ViewState>({ kind: 'library' });
+  const [view, setView] = useState<ViewState>({ kind: 'nav', section: 'home' });
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+
   const [showAddModal, setShowAddModal] = useState(false);
+  const [dropPrefill, setDropPrefill] = useState<{
+    title?: string;
+    files?: SelectedFileItem[];
+    rootFolder?: string;
+  } | null>(null);
   const [showSettings, setShowSettings] = useState(false);
+  const [showCommandPalette, setShowCommandPalette] = useState(false);
   const [settingsSeriesId, setSettingsSeriesId] = useState<string | null>(null);
+
   const [activeTask, setActiveTask] = useState<TaskProgress | null>(null);
   const [isCleaning, setIsCleaning] = useState(false);
+  const [isScanningIntros, setIsScanningIntros] = useState(false);
   const cleanLockRef = useRef(false);
+  const introLockRef = useRef(false);
+
   const [toast, setToast] = useState<string | null>(null);
   const [isFullscreen, setIsFullscreen] = useState(false);
+  const [alwaysOnTop, setAlwaysOnTop] = useState(false);
   const [wmEditMode, setWmEditMode] = useState(false);
   const [isUpdating, setIsUpdating] = useState(false);
   const updateLockRef = useRef(false);
   const [updateInfo, setUpdateInfo] = useState<UpdateInfo | null>(null);
+  const [dragOverApp, setDragOverApp] = useState(false);
 
   const showToast = useCallback((msg: string) => {
     setToast(msg);
     window.setTimeout(() => {
       setToast((prev) => (prev === msg ? null : prev));
-    }, 4500);
+    }, 4200);
   }, []);
+
+  // Apply live Cinema Theme & Subtitle Studio CSS variables to document root
+  useEffect(() => {
+    document.documentElement.setAttribute('data-theme', settings.theme || 'ember');
+    const sub = settings.subtitleStyle || FALLBACK_SETTINGS.subtitleStyle;
+    const rootStyle = document.documentElement.style;
+    rootStyle.setProperty('--sub-size', `${(sub.fontSize / 100) * 1.05}em`);
+    rootStyle.setProperty('--sub-color', sub.color || '#ffffff');
+    rootStyle.setProperty('--sub-bg', `rgba(9, 8, 10, ${sub.bgOpacity ?? 0.72})`);
+    rootStyle.setProperty(
+      '--sub-font',
+      sub.fontFamily === 'serif'
+        ? 'Georgia, serif'
+        : sub.fontFamily === 'mono'
+        ? '"JetBrains Mono", monospace'
+        : '"Plus Jakarta Sans", "Segoe UI", sans-serif'
+    );
+    rootStyle.setProperty('--sub-weight', sub.fontFamily === 'bold' ? '700' : '500');
+  }, [settings.theme, settings.subtitleStyle]);
 
   const refreshFileHealth = useCallback(async () => {
     try {
@@ -73,6 +138,7 @@ export const App: React.FC = () => {
     ]);
     setSeriesList(lib.series);
     setSettings(lib.settings);
+    setWatchHistory(lib.watchHistory || []);
     setFileHealth(health);
   }, []);
 
@@ -82,18 +148,30 @@ export const App: React.FC = () => {
       window.emberAPI.getLibrary(),
       window.emberAPI.getAppVersion(),
       window.emberAPI.checkLibraryHealth(),
-    ]).then(([port, lib, ver, health]) => {
+      window.emberAPI.isAlwaysOnTop(),
+    ]).then(([port, lib, ver, health, pin]) => {
       setServerPort(port);
       setSeriesList(lib.series);
       setSettings(lib.settings);
+      setWatchHistory(lib.watchHistory || []);
       setAppVersion(ver);
       setFileHealth(health);
+      setAlwaysOnTop(pin);
     });
 
     const handleWindowFocus = () => {
       refreshFileHealth();
     };
     window.addEventListener('focus', handleWindowFocus);
+
+    // Global Ctrl+K Command Palette & Ctrl+O Quick Play File
+    const handleGlobalKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setShowCommandPalette((v) => !v);
+      }
+    };
+    window.addEventListener('keydown', handleGlobalKeyDown);
 
     const unsubProgress = window.emberAPI.onTaskProgress((progress) => {
       setActiveTask(progress);
@@ -114,7 +192,6 @@ export const App: React.FC = () => {
       setIsFullscreen(fs);
     });
 
-    // Silent background update check 3 seconds after launch
     const updateTimer = window.setTimeout(() => {
       window.emberAPI
         .checkForUpdates()
@@ -129,6 +206,7 @@ export const App: React.FC = () => {
 
     return () => {
       window.removeEventListener('focus', handleWindowFocus);
+      window.removeEventListener('keydown', handleGlobalKeyDown);
       unsubProgress();
       unsubFs();
       window.clearTimeout(updateTimer);
@@ -142,6 +220,27 @@ export const App: React.FC = () => {
       return prev.map((s) => (s.id === updated.id ? updated : s));
     });
   }, []);
+
+  const handleToggleAlwaysOnTop = useCallback(async () => {
+    const next = await window.emberAPI.setAlwaysOnTop(!alwaysOnTop);
+    setAlwaysOnTop(next);
+  }, [alwaysOnTop]);
+
+  const handleSaveSettings = useCallback(
+    async (partial: Partial<AppSettings>, quiet = false) => {
+      const updated = await window.emberAPI.updateSettings(partial);
+      setSettings(updated);
+      if (!quiet) showToast('Settings saved');
+    },
+    [showToast]
+  );
+
+  const handleChangeTheme = useCallback(
+    (theme: ThemePreset) => {
+      handleSaveSettings({ theme }, true);
+    },
+    [handleSaveSettings]
+  );
 
   const handleCheckUpdates = async (): Promise<UpdateInfo | null> => {
     try {
@@ -170,10 +269,99 @@ export const App: React.FC = () => {
     }
   };
 
+  const launchStandaloneVideo = useCallback(async (filePath: string) => {
+    const fileName = filePath.split(/[\\/]/).pop() || 'Video';
+    const cleanTitle = fileName.replace(/\.[^.]+$/, '').replace(/[._]+/g, ' ').trim();
+    const ep: Episode = {
+      id: `standalone-${Date.now()}`,
+      title: cleanTitle,
+      filePath,
+      episodeNumber: 1,
+      duration: 0,
+      width: 1280,
+      height: 720,
+      lastPosition: 0,
+      watched: false,
+    };
+    const fakeSeries: Series = {
+      id: 'standalone',
+      title: 'Quick Play',
+      type: 'series',
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+      episodes: [ep],
+      watermarks: [],
+      watermarkRemovalEnabled: true,
+      watermarkMode: settings.watermarkDefaultMode,
+    };
+    setView({ kind: 'standalone', series: fakeSeries, episode: ep });
+  }, [settings.watermarkDefaultMode]);
+
+  const handleQuickPlayFile = useCallback(async () => {
+    const picked = await window.emberAPI.pickVideoFiles();
+    if (picked.filePaths.length === 0) return;
+    if (picked.filePaths.length === 1) {
+      await launchStandaloneVideo(picked.filePaths[0]);
+    } else {
+      setDropPrefill({
+        title: picked.suggestedName,
+        files: picked.filePaths.map((fp) => ({ filePath: fp })),
+      });
+      setShowAddModal(true);
+    }
+  }, [launchStandaloneVideo]);
+
+  // Drag & Drop anywhere on the window (folders, videos, or custom cover images!)
+  const handleAppDrop = async (e: React.DragEvent) => {
+    e.preventDefault();
+    setDragOverApp(false);
+    if (view.kind === 'player' || view.kind === 'standalone') return;
+
+    const files = Array.from(e.dataTransfer.files);
+    if (files.length === 0) return;
+
+    const paths = files
+      .map((f) => window.emberAPI.getPathForFile(f))
+      .filter(Boolean);
+    if (paths.length === 0) return;
+
+    const first = await window.emberAPI.scanDroppedPath(paths[0]);
+    if (first.kind === 'folder' && first.folderScan) {
+      if (first.folderScan.files.length === 0) {
+        showToast('No video files found in dropped folder.');
+        return;
+      }
+      setDropPrefill({
+        title: first.folderScan.suggestedName,
+        files: first.folderScan.files,
+        rootFolder: first.folderScan.folderPath,
+      });
+      setShowAddModal(true);
+    } else if (first.kind === 'video') {
+      if (paths.length === 1) {
+        await launchStandaloneVideo(paths[0]);
+      } else {
+        setDropPrefill({
+          title: first.suggestedName || 'New Series',
+          files: paths.map((fp) => ({ filePath: fp })),
+        });
+        setShowAddModal(true);
+      }
+    } else if (first.kind === 'image' && view.kind === 'series') {
+      const updated = await window.emberAPI.updateSeriesMetadata(view.seriesId, {
+        customCoverPath: first.filePath,
+      });
+      if (updated) {
+        replaceSeriesInState(updated);
+        showToast('Custom cover art updated!');
+      }
+    }
+  };
+
   const handleCreateSeries = async (payload: {
     title: string;
     type: 'anime' | 'series';
-    files: Array<{ filePath: string; relativePath?: string; season?: string }>;
+    files: SelectedFileItem[];
     rootFolder?: string;
     autoScanIntros: boolean;
   }) => {
@@ -188,30 +376,67 @@ export const App: React.FC = () => {
     setView({ kind: 'series', seriesId: created.id });
 
     if (payload.autoScanIntros && created.episodes.length >= 2) {
-      window.emberAPI.scanSeriesIntros(created.id).then((updated) => {
-        if (updated) replaceSeriesInState(updated);
-      });
+      handleScanIntros(created.id);
     }
   };
 
   const handleDeleteSeries = async (seriesId: string) => {
     await window.emberAPI.deleteSeries(seriesId);
     setSeriesList((prev) => prev.filter((s) => s.id !== seriesId));
-    if (view.kind !== 'library' && view.seriesId === seriesId) {
-      setView({ kind: 'library' });
+    if ((view.kind === 'series' || view.kind === 'player') && view.seriesId === seriesId) {
+      setView({ kind: 'nav', section: 'home' });
     }
     await refreshFileHealth();
   };
 
-  const handleRenameSeries = async (
+  const handleUpdateSeriesMeta = async (
     seriesId: string,
-    title: string,
-    type: 'anime' | 'series'
+    patch: {
+      title?: string;
+      type?: 'anime' | 'series';
+      favorite?: boolean;
+      rating?: number;
+      tags?: string[];
+      notes?: string;
+      customCoverPath?: string | null;
+    }
   ) => {
-    const updated = await window.emberAPI.renameSeries(seriesId, title, type);
+    const updated = await window.emberAPI.updateSeriesMetadata(seriesId, patch);
     if (updated) {
       replaceSeriesInState(updated);
-      showToast('Series updated');
+    }
+  };
+
+  const handleSetEpisodeWatched = async (
+    seriesId: string,
+    episodeId: string,
+    watched: boolean
+  ) => {
+    const updated = await window.emberAPI.setEpisodeWatched(seriesId, episodeId, watched);
+    if (updated) replaceSeriesInState(updated);
+  };
+
+  const handleSetSeriesWatched = async (
+    seriesId: string,
+    watched: boolean,
+    season?: string
+  ) => {
+    const updated = await window.emberAPI.setSeriesWatched(seriesId, watched, season);
+    if (updated) {
+      replaceSeriesInState(updated);
+      showToast(watched ? 'Marked episodes watched' : 'Marked episodes unwatched');
+    }
+  };
+
+  const handleDeleteBookmark = async (
+    seriesId: string,
+    episodeId: string,
+    bookmarkId: string
+  ) => {
+    const updated = await window.emberAPI.removeBookmark(seriesId, episodeId, bookmarkId);
+    if (updated) {
+      replaceSeriesInState(updated);
+      showToast('Bookmark removed');
     }
   };
 
@@ -285,8 +510,24 @@ export const App: React.FC = () => {
   };
 
   const handleScanIntros = async (seriesId: string) => {
-    const updated = await window.emberAPI.scanSeriesIntros(seriesId);
-    if (updated) replaceSeriesInState(updated);
+    if (introLockRef.current) {
+      showToast('Intro scan is already running.');
+      return;
+    }
+    introLockRef.current = true;
+    setIsScanningIntros(true);
+    try {
+      const updated = await window.emberAPI.scanSeriesIntros(seriesId);
+      if (updated) replaceSeriesInState(updated);
+    } finally {
+      introLockRef.current = false;
+      setIsScanningIntros(false);
+    }
+  };
+
+  const handleCancelIntroScan = async () => {
+    const stopped = await window.emberAPI.cancelIntroScan();
+    if (stopped) showToast('Stopping intro scan...');
   };
 
   const handleCinemaCleanAll = async (
@@ -354,10 +595,12 @@ export const App: React.FC = () => {
     }
   };
 
-  const handleCancelCinemaClean = async () => {
-    const cancelled = await window.emberAPI.cancelCinemaClean();
-    if (cancelled) {
-      showToast('Stopping Cinema Clean...');
+  const handleCancelActiveTask = async () => {
+    if (activeTask?.type === 'intro-scan') {
+      await handleCancelIntroScan();
+    } else {
+      const cancelled = await window.emberAPI.cancelCinemaClean();
+      if (cancelled) showToast('Stopping Cinema Clean...');
     }
   };
 
@@ -376,14 +619,8 @@ export const App: React.FC = () => {
     }
   };
 
-  const handleSaveSettings = async (partial: Partial<AppSettings>) => {
-    const updated = await window.emberAPI.updateSettings(partial);
-    setSettings(updated);
-    showToast('Settings saved');
-  };
-
   const activeSeries =
-    view.kind !== 'library'
+    view.kind === 'series' || view.kind === 'player'
       ? seriesList.find((s) => s.id === view.seriesId)
       : undefined;
 
@@ -401,95 +638,288 @@ export const App: React.FC = () => {
       ? Boolean(fileHealth[activeSeries.id]?.missingEpisodeIds.includes(activeEpisode.id))
       : false;
 
+  const sidebarCounts = useMemo(() => {
+    const favorites = seriesList.filter((s) => s.favorite).length;
+    const bookmarks = seriesList.reduce(
+      (acc, s) => acc + s.episodes.reduce((a, e) => a + (e.bookmarks?.length || 0), 0),
+      0
+    );
+    return {
+      totalSeries: seriesList.length,
+      favorites,
+      bookmarks,
+    };
+  }, [seriesList]);
+
+  const isPlayerView = view.kind === 'player' || view.kind === 'standalone';
+  const showSidebar = !isPlayerView && !isFullscreen;
+
+  const titleBarTitle =
+    view.kind === 'standalone'
+      ? view.episode.title
+      : activeSeries?.title;
+  const titleBarSubtitle =
+    view.kind === 'player' && activeEpisode
+      ? `Ep ${activeEpisode.episodeNumber}`
+      : undefined;
+
   return (
-    <div className="h-screen w-screen flex flex-col bg-surface-950 text-zinc-100 overflow-hidden">
+    <div
+      onDragOver={(e) => {
+        if (!isPlayerView) {
+          e.preventDefault();
+          setDragOverApp(true);
+        }
+      }}
+      onDragLeave={(e) => {
+        if (e.currentTarget === e.target) setDragOverApp(false);
+      }}
+      onDrop={handleAppDrop}
+      className="h-screen w-screen flex flex-col bg-surface-950 text-[#f4f2f0] overflow-hidden relative"
+    >
       <TitleBar
-        title={activeSeries?.title}
-        showBack={view.kind !== 'library'}
+        title={titleBarTitle}
+        subtitle={titleBarSubtitle}
+        showBack={view.kind !== 'nav'}
         onBack={() => {
           if (view.kind === 'player' && activeSeries) {
+            setWmEditMode(false);
             setView({ kind: 'series', seriesId: activeSeries.id });
           } else {
-            setView({ kind: 'library' });
+            setWmEditMode(false);
+            setView({ kind: 'nav', section: 'home' });
           }
         }}
         onOpenSettings={() => setShowSettings(true)}
+        onOpenCommandPalette={() => setShowCommandPalette(true)}
         activeTask={activeTask}
-        onCancelTask={handleCancelCinemaClean}
+        onCancelTask={handleCancelActiveTask}
         updateInfo={updateInfo}
         isUpdating={isUpdating}
         onInstallUpdate={handleInstallUpdate}
-        hidden={isFullscreen || (view.kind === 'player' && wmEditMode)}
+        alwaysOnTop={alwaysOnTop}
+        onToggleAlwaysOnTop={handleToggleAlwaysOnTop}
+        hidden={isFullscreen || (isPlayerView && wmEditMode)}
       />
 
-      {view.kind === 'library' && (
-        <LibraryView
+      <div className="flex-1 flex min-h-0 overflow-hidden">
+        {showSidebar && (
+          <Sidebar
+            activeSection={view.kind === 'nav' ? view.section : 'library'}
+            collapsed={sidebarCollapsed}
+            onToggleCollapse={() => setSidebarCollapsed((c) => !c)}
+            onSelectSection={(section) => {
+              if (section === 'stats') {
+                reloadLibrary().catch(() => {});
+              }
+              setView({ kind: 'nav', section });
+            }}
+            onOpenAddModal={() => {
+              setDropPrefill(null);
+              setShowAddModal(true);
+            }}
+            onQuickPlayFile={handleQuickPlayFile}
+            theme={settings.theme || 'ember'}
+            onChangeTheme={handleChangeTheme}
+            counts={sidebarCounts}
+          />
+        )}
+
+        {/* Main Stage */}
+        {view.kind === 'nav' &&
+          (view.section === 'home' ||
+            view.section === 'library' ||
+            view.section === 'favorites') && (
+            <LibraryView
+              mode={view.section}
+              seriesList={seriesList}
+              fileHealth={fileHealth}
+              serverPort={serverPort}
+              isFullscreen={isFullscreen}
+              onExitFullscreen={() => window.emberAPI.toggleFullscreen()}
+              onOpenAddModal={() => {
+                setDropPrefill(null);
+                setShowAddModal(true);
+              }}
+              onQuickPlayFile={handleQuickPlayFile}
+              onSelectSeries={(s) => setView({ kind: 'series', seriesId: s.id })}
+              onQuickPlay={handleQuickPlay}
+              onPlayEpisode={(s, ep) =>
+                setView({ kind: 'player', seriesId: s.id, episodeId: ep.id })
+              }
+              onToggleFavorite={(s) =>
+                handleUpdateSeriesMeta(s.id, { favorite: !s.favorite })
+              }
+              onOpenSeriesSettings={(s) => setSettingsSeriesId(s.id)}
+              onDeleteSeries={handleDeleteSeries}
+            />
+          )}
+
+        {view.kind === 'nav' && view.section === 'bookmarks' && (
+          <BookmarksView
+            seriesList={seriesList}
+            serverPort={serverPort}
+            onJumpToBookmark={(s, ep, time) =>
+              setView({ kind: 'player', seriesId: s.id, episodeId: ep.id, startAt: time })
+            }
+            onDeleteBookmark={handleDeleteBookmark}
+          />
+        )}
+
+        {view.kind === 'nav' && view.section === 'stats' && (
+          <StatsView
+            seriesList={seriesList}
+            watchHistory={watchHistory}
+            serverPort={serverPort}
+            onSelectSeries={(s) => setView({ kind: 'series', seriesId: s.id })}
+          />
+        )}
+
+        {view.kind === 'series' && activeSeries && (
+          <SeriesDetailView
+            series={activeSeries}
+            health={fileHealth[activeSeries.id]}
+            serverPort={serverPort}
+            isFullscreen={isFullscreen}
+            onBack={() => setView({ kind: 'nav', section: 'home' })}
+            onExitFullscreen={() => window.emberAPI.toggleFullscreen()}
+            onPlayEpisode={(s, ep, startAt) =>
+              setView({ kind: 'player', seriesId: s.id, episodeId: ep.id, startAt })
+            }
+            onAddEpisodes={handleAddEpisodes}
+            onAddFolder={handleAddFolder}
+            onRemoveEpisode={handleRemoveEpisode}
+            onRemoveMissing={handleRemoveMissing}
+            onRelocateSeries={handleRelocateSeries}
+            onDeleteSeries={handleDeleteSeries}
+            onOpenSeriesSettings={(s) => setSettingsSeriesId(s.id)}
+            onUpdateSeriesMeta={handleUpdateSeriesMeta}
+            onSetEpisodeWatched={handleSetEpisodeWatched}
+            onSetSeriesWatched={handleSetSeriesWatched}
+            onScanIntros={handleScanIntros}
+            isScanningIntros={isScanningIntros}
+            onCancelIntroScan={handleCancelIntroScan}
+            onCinemaCleanAll={(id) => handleCinemaCleanAll(id, true, false)}
+            isCleaning={isCleaning}
+            onCancelClean={handleCancelActiveTask}
+          />
+        )}
+
+        {view.kind === 'player' && activeSeries && activeEpisode && (
+          <PlayerView
+            series={activeSeries}
+            episode={activeEpisode}
+            settings={settings}
+            serverPort={serverPort}
+            initialSeekTime={view.startAt}
+            isFileMissing={activeEpisodeMissing}
+            alwaysOnTop={alwaysOnTop}
+            onToggleAlwaysOnTop={handleToggleAlwaysOnTop}
+            onBack={() => {
+              setWmEditMode(false);
+              setView({ kind: 'series', seriesId: activeSeries.id });
+            }}
+            onSelectEpisode={(ep: Episode, startAt?: number) =>
+              setView({
+                kind: 'player',
+                seriesId: activeSeries.id,
+                episodeId: ep.id,
+                startAt,
+              })
+            }
+            onSeriesUpdated={replaceSeriesInState}
+            onUpdateSettings={(partial) => handleSaveSettings(partial, true)}
+            onOpenSettings={() => setShowSettings(true)}
+            onRelocateSeries={(id) => handleRelocateSeries(id, true)}
+            onWmEditModeChange={setWmEditMode}
+            onNotify={showToast}
+            isCleaning={isCleaning}
+            onCinemaCleanEpisode={handleCinemaCleanEpisode}
+            onCinemaCleanAll={(id) => handleCinemaCleanAll(id, true, false)}
+            onCancelClean={handleCancelActiveTask}
+          />
+        )}
+
+        {view.kind === 'standalone' && (
+          <PlayerView
+            series={view.series}
+            episode={view.episode}
+            settings={settings}
+            serverPort={serverPort}
+            isStandalone
+            alwaysOnTop={alwaysOnTop}
+            onToggleAlwaysOnTop={handleToggleAlwaysOnTop}
+            onBack={() => {
+              setWmEditMode(false);
+              setView({ kind: 'nav', section: 'home' });
+            }}
+            onSelectEpisode={() => {}}
+            onSeriesUpdated={() => {}}
+            onUpdateSettings={(partial) => handleSaveSettings(partial, true)}
+            onOpenSettings={() => setShowSettings(true)}
+            onRelocateSeries={async () => {}}
+            onWmEditModeChange={setWmEditMode}
+            onNotify={showToast}
+            isCleaning={false}
+            onCinemaCleanEpisode={async () => null}
+            onCinemaCleanAll={async () => {}}
+            onCancelClean={async () => {}}
+          />
+        )}
+      </div>
+
+      {/* Drag & Drop Glass Overlay */}
+      {dragOverApp && !isPlayerView && (
+        <div
+          onDragLeave={() => setDragOverApp(false)}
+          className="fixed inset-0 z-[65] bg-surface-950/85 backdrop-blur-md flex items-center justify-center p-8 pointer-events-none"
+        >
+          <div className="cinema-glass-strong rounded-3xl px-12 py-10 text-center border-2 border-dashed border-ember-400/70">
+            <Upload className="w-10 h-10 text-ember-400 mx-auto mb-3" />
+            <div className="font-display text-xl font-bold text-white">
+              Drop to Import or Quick Play
+            </div>
+            <p className="text-xs text-zinc-400 mt-1.5">
+              Drop an anime folder, video files, or cover art image
+            </p>
+          </div>
+        </div>
+      )}
+
+      {/* Command Palette (Ctrl+K) */}
+      {showCommandPalette && (
+        <CommandPalette
           seriesList={seriesList}
-          fileHealth={fileHealth}
-          serverPort={serverPort}
-          isFullscreen={isFullscreen}
-          onExitFullscreen={() => window.emberAPI.toggleFullscreen()}
-          onOpenAddModal={() => setShowAddModal(true)}
+          onClose={() => setShowCommandPalette(false)}
           onSelectSeries={(s) => setView({ kind: 'series', seriesId: s.id })}
-          onQuickPlay={handleQuickPlay}
-          onOpenSeriesSettings={(s) => setSettingsSeriesId(s.id)}
-          onDeleteSeries={handleDeleteSeries}
-        />
-      )}
-
-      {view.kind === 'series' && activeSeries && (
-        <SeriesDetailView
-          series={activeSeries}
-          health={fileHealth[activeSeries.id]}
-          serverPort={serverPort}
-          isFullscreen={isFullscreen}
-          onBack={() => setView({ kind: 'library' })}
-          onExitFullscreen={() => window.emberAPI.toggleFullscreen()}
-          onPlayEpisode={(s, ep) =>
-            setView({ kind: 'player', seriesId: s.id, episodeId: ep.id })
+          onPlayEpisode={(s, ep, startAt) =>
+            setView({ kind: 'player', seriesId: s.id, episodeId: ep.id, startAt })
           }
-          onAddEpisodes={handleAddEpisodes}
-          onAddFolder={handleAddFolder}
-          onRemoveEpisode={handleRemoveEpisode}
-          onRemoveMissing={handleRemoveMissing}
-          onRelocateSeries={handleRelocateSeries}
-          onDeleteSeries={handleDeleteSeries}
-          onOpenSeriesSettings={(s) => setSettingsSeriesId(s.id)}
-          onScanIntros={handleScanIntros}
-          onCinemaCleanAll={(id) => handleCinemaCleanAll(id, true, false)}
-          isCleaning={isCleaning}
-          onCancelClean={handleCancelCinemaClean}
-        />
-      )}
-
-      {view.kind === 'player' && activeSeries && activeEpisode && (
-        <PlayerView
-          series={activeSeries}
-          episode={activeEpisode}
-          settings={settings}
-          serverPort={serverPort}
-          isFileMissing={activeEpisodeMissing}
-          onBack={() => {
-            setWmEditMode(false);
-            setView({ kind: 'series', seriesId: activeSeries.id });
+          onOpenAddModal={() => {
+            setDropPrefill(null);
+            setShowAddModal(true);
           }}
-          onSelectEpisode={(ep: Episode) =>
-            setView({ kind: 'player', seriesId: activeSeries.id, episodeId: ep.id })
-          }
-          onSeriesUpdated={replaceSeriesInState}
+          onQuickPlayFile={handleQuickPlayFile}
           onOpenSettings={() => setShowSettings(true)}
-          onRelocateSeries={(id) => handleRelocateSeries(id, true)}
-          onWmEditModeChange={setWmEditMode}
-          isCleaning={isCleaning}
-          onCinemaCleanEpisode={handleCinemaCleanEpisode}
-          onCinemaCleanAll={(id) => handleCinemaCleanAll(id, true, false)}
-          onCancelClean={handleCancelCinemaClean}
+          onOpenStats={() => {
+            reloadLibrary().catch(() => {});
+            setView({ kind: 'nav', section: 'stats' });
+          }}
+          onChangeTheme={handleChangeTheme}
+          onToggleFullscreen={() => window.emberAPI.toggleFullscreen()}
         />
       )}
 
+      {/* Modals */}
       {showAddModal && (
         <AddSeriesModal
-          onClose={() => setShowAddModal(false)}
+          initialTitle={dropPrefill?.title}
+          initialFiles={dropPrefill?.files}
+          initialRootFolder={dropPrefill?.rootFolder}
+          onClose={() => {
+            setShowAddModal(false);
+            setDropPrefill(null);
+          }}
           onCreate={handleCreateSeries}
         />
       )}
@@ -499,13 +929,16 @@ export const App: React.FC = () => {
           series={settingsSeries}
           health={fileHealth[settingsSeries.id]}
           onClose={() => setSettingsSeriesId(null)}
-          onRename={handleRenameSeries}
+          onUpdateMetadata={async (id, patch) => {
+            await handleUpdateSeriesMeta(id, patch);
+            showToast('Series updated');
+          }}
           onRelocate={handleRelocateSeries}
           onRescanFolder={handleRescanFolder}
           onRemoveMissing={handleRemoveMissing}
           onCinemaCleanAll={handleCinemaCleanAll}
           isCleaning={isCleaning}
-          onCancelClean={handleCancelCinemaClean}
+          onCancelClean={handleCancelActiveTask}
           onDelete={handleDeleteSeries}
         />
       )}
@@ -520,12 +953,13 @@ export const App: React.FC = () => {
           onInstallUpdate={handleInstallUpdate}
           onLibraryRestored={reloadLibrary}
           onClose={() => setShowSettings(false)}
-          onSave={handleSaveSettings}
+          onSave={(partial) => handleSaveSettings(partial, false)}
         />
       )}
 
+      {/* Sleek Glass Toast */}
       {toast && (
-        <div className="fixed bottom-5 left-1/2 -translate-x-1/2 z-50 px-4 py-2.5 rounded-xl bg-surface-900/95 border border-ember-500/40 text-xs font-medium text-ember-100 shadow-2xl backdrop-blur-md">
+        <div className="cinema-glass-strong animate-popover-in fixed bottom-5 left-1/2 -translate-x-1/2 z-[80] px-4 py-2.5 rounded-xl border-ember-500/35 text-xs font-medium text-ember-100">
           {toast}
         </div>
       )}

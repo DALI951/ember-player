@@ -27,36 +27,86 @@ import {
   AlertTriangle,
   FolderSync,
   Square,
+  Camera,
+  Bookmark,
+  Repeat,
+  SlidersHorizontal,
+  Moon,
+  Pin,
+  PictureInPicture2,
+  Activity,
+  Keyboard,
+  Sun,
+  FlipHorizontal2,
+  RotateCwSquare,
+  FolderOpen,
+  Image as ImageIcon,
+  MoreHorizontal,
+  Trash2,
+  Search,
+  CheckCircle2,
+  FastForward,
+  Gauge,
 } from 'lucide-react';
 import {
   AppSettings,
+  AudioPreset,
   Episode,
   MediaInfo,
   Series,
+  SidecarSubtitle,
+  VideoFilters,
+  VideoPreset,
   WatermarkMode,
   WatermarkRegion,
 } from '../types';
 import {
+  AUDIO_BANDS,
+  AUDIO_PRESET_GAINS,
+  buildVideoFilterCss,
   formatTime,
   getDirectVideoUrl,
   getExternalSubtitleUrl,
+  getScrubFrameUrl,
   getStreamVideoUrl,
   getSubtitleUrl,
+  VIDEO_PRESET_FILTERS,
 } from '../utils/format';
 import { WatermarkCanvas } from './WatermarkCanvas';
+import { ShortcutsOverlay, StatsHud, UpNextOverlay } from './PlayerOverlays';
+
+type ActivePanel =
+  | null
+  | 'watermark'
+  | 'intro'
+  | 'episodes'
+  | 'audio'
+  | 'subtitles'
+  | 'picture'
+  | 'bookmarks'
+  | 'tools'
+  | 'speed';
+
+type AspectMode = 'fit' | 'fill' | 'stretch' | '16:9' | '21:9';
 
 interface PlayerViewProps {
   series: Series;
   episode: Episode;
   settings: AppSettings;
   serverPort: number;
+  initialSeekTime?: number;
+  isStandalone?: boolean;
   isFileMissing?: boolean;
+  alwaysOnTop?: boolean;
+  onToggleAlwaysOnTop?: () => void;
   onBack: () => void;
-  onSelectEpisode: (ep: Episode) => void;
+  onSelectEpisode: (ep: Episode, startAt?: number) => void;
   onSeriesUpdated: (updated: Series) => void;
+  onUpdateSettings: (partial: Partial<AppSettings>) => Promise<void>;
   onOpenSettings: () => void;
   onRelocateSeries: (seriesId: string) => Promise<void>;
   onWmEditModeChange?: (editing: boolean) => void;
+  onNotify?: (msg: string) => void;
   isCleaning: boolean;
   onCinemaCleanEpisode: (
     seriesId: string,
@@ -74,18 +124,26 @@ interface PlayerViewProps {
   onCancelClean: () => Promise<void>;
 }
 
+const origCueTimes = new WeakMap<TextTrackCue, { start: number; end: number }>();
+
 export const PlayerView: React.FC<PlayerViewProps> = ({
   series,
   episode,
   settings,
   serverPort,
+  initialSeekTime,
+  isStandalone = false,
   isFileMissing = false,
+  alwaysOnTop = false,
+  onToggleAlwaysOnTop,
   onBack,
   onSelectEpisode,
   onSeriesUpdated,
+  onUpdateSettings,
   onOpenSettings,
   onRelocateSeries,
   onWmEditModeChange,
+  onNotify,
   isCleaning,
   onCinemaCleanEpisode,
   onCinemaCleanAll,
@@ -93,38 +151,78 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
 }) => {
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const containerRef = useRef<HTMLDivElement | null>(null);
+  const ambilightCanvasRef = useRef<HTMLCanvasElement | null>(null);
+
+  // Web Audio API graph refs (6-band EQ + Night Compressor + 200% Gain Boost)
+  const audioCtxRef = useRef<AudioContext | null>(null);
+  const audioSourceMapRef = useRef<WeakMap<HTMLVideoElement, MediaElementAudioSourceNode>>(
+    new WeakMap()
+  );
+  const eqNodesRef = useRef<BiquadFilterNode[]>([]);
+  const compressorRef = useRef<DynamicsCompressorNode | null>(null);
+  const gainNodeRef = useRef<GainNode | null>(null);
 
   const [mediaInfo, setMediaInfo] = useState<MediaInfo | null>(null);
+  const [gpuLabel, setGpuLabel] = useState<string | undefined>(undefined);
+  const [sidecarSubs, setSidecarSubs] = useState<SidecarSubtitle[]>([]);
   const [useStream, setUseStream] = useState(false);
   const [streamOffset, setStreamOffset] = useState(0);
   const [selectedAudioTrack, setSelectedAudioTrack] = useState(0);
   const [selectedSubTrack, setSelectedSubTrack] = useState<number | 'external' | -1>(-1);
   const [externalSubPath, setExternalSubPath] = useState<string | null>(null);
+  const [subDelayMs, setSubDelayMs] = useState(0);
 
   const [playing, setPlaying] = useState(false);
   const [currentTime, setCurrentTime] = useState(0);
   const [duration, setDuration] = useState(episode.duration || 0);
-  const [volume, setVolume] = useState(settings.defaultVolume);
+  const [volume, setVolume] = useState(settings.defaultVolume); // 0 .. 2.0 (200% boost!)
   const [muted, setMuted] = useState(false);
   const [playbackRate, setPlaybackRate] = useState(1);
   const [isFullscreen, setIsFullscreen] = useState(false);
+  const [showRemaining, setShowRemaining] = useState(false);
 
-  // Refs for reliable resume & progress saving
+  // Video Picture & Transform state
+  const [videoPreset, setVideoPreset] = useState<VideoPreset>(settings.videoPreset || 'original');
+  const [videoFilters, setVideoFilters] = useState<VideoFilters>(settings.videoFilters);
+  const [aspectMode, setAspectMode] = useState<AspectMode>('fit');
+  const [videoZoom, setVideoZoom] = useState(1);
+  const [flipH, setFlipH] = useState(false);
+  const [rotateDeg, setRotateDeg] = useState(0);
+
+  // Audio EQ state
+  const [audioPreset, setAudioPreset] = useState<AudioPreset>(settings.audioPreset || 'flat');
+  const [audioEq, setAudioEq] = useState<number[]>(
+    settings.audioEq?.length === 6 ? settings.audioEq : [0, 0, 0, 0, 0, 0]
+  );
+
+  // Power features state
+  const [loopA, setLoopA] = useState<number | null>(null);
+  const [loopB, setLoopB] = useState<number | null>(null);
+  const [sleepTimerEndsAt, setSleepTimerEndsAt] = useState<number | null>(null);
+  const [sleepOnEpEnd, setSleepOnEpEnd] = useState(false);
+  const [sleepTickNow, setSleepTickNow] = useState(Date.now());
+  const [showStatsHud, setShowStatsHud] = useState(false);
+  const [showShortcuts, setShowShortcuts] = useState(false);
+  const [upNextDismissed, setUpNextDismissed] = useState(false);
+  const [epDrawerSearch, setEpDrawerSearch] = useState('');
+  const [bookmarkLabel, setBookmarkLabel] = useState('');
+
+  // Timeline hover scrubbing preview state
+  const [hoverTime, setHoverTime] = useState<number | null>(null);
+  const [hoverPct, setHoverPct] = useState<number>(0);
+
+  // Refs for reliable resume, watch tracking & progress saving
   const pendingResumeRef = useRef<number>(0);
   const currentTimeRef = useRef<number>(0);
   const durationRef = useRef<number>(episode.duration || 0);
   const lastSavedRef = useRef<number>(-1);
+  const watchSecondsAccumRef = useRef<number>(0);
+  const completedLoggedRef = useRef<boolean>(false);
 
-  // Controls visibility
+  // Controls visibility & single active floating panel
   const [controlsVisible, setControlsVisible] = useState(true);
   const hideTimerRef = useRef<number | null>(null);
-
-  // Drawers & popovers
-  const [showEpisodes, setShowEpisodes] = useState(false);
-  const [showAudioMenu, setShowAudioMenu] = useState(false);
-  const [showSubMenu, setShowSubMenu] = useState(false);
-  const [showWatermarkPanel, setShowWatermarkPanel] = useState(false);
-  const [showIntroPopover, setShowIntroPopover] = useState(false);
+  const [activePanel, setActivePanel] = useState<ActivePanel>(null);
 
   // Watermark states
   const [wmEditMode, setWmEditMode] = useState(false);
@@ -134,13 +232,18 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
   const [exporting, setExporting] = useState(false);
   const [videoVersion, setVideoVersion] = useState(0);
 
-  // Intro skip states
-  const [skippedToast, setSkippedToast] = useState<{ from: number } | null>(null);
+  // Intro / Outro skip states
+  const [skippedToast, setSkippedToast] = useState<{ from: number; label: string } | null>(null);
   const introSkippedForEpRef = useRef<string | null>(null);
+  const outroSkippedForEpRef = useRef<string | null>(null);
 
-  // Seek feedback indicator
+  // Center action flash pill
   const [seekBadge, setSeekBadge] = useState<string | null>(null);
   const seekBadgeTimerRef = useRef<number | null>(null);
+
+  const togglePanel = (panel: ActivePanel) => {
+    setActivePanel((cur) => (cur === panel ? null : panel));
+  };
 
   const epIndex = useMemo(
     () => series.episodes.findIndex((e) => e.id === episode.id),
@@ -163,7 +266,14 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
       : series.watermarkRemovalEnabled;
   const wmMode = series.watermarkMode || settings.watermarkDefaultMode;
 
-  // Notify parent when entering/leaving clean watermark box selection mode (hides TitleBar too)
+  useEffect(() => {
+    window.emberAPI
+      .getGpuInfo()
+      .then((g) => setGpuLabel(g.label))
+      .catch(() => {});
+  }, []);
+
+  // Notify parent when entering/leaving clean watermark box selection mode
   useEffect(() => {
     onWmEditModeChange?.(wmEditMode);
   }, [wmEditMode, onWmEditModeChange]);
@@ -174,15 +284,16 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
     };
   }, [onWmEditModeChange]);
 
-  // Keep fullscreen state synced with Electron window events
   useEffect(() => {
     return window.emberAPI.onFullscreenChange((fs) => setIsFullscreen(fs));
   }, []);
 
-  // Probe media file whenever episode changes & prepare exact resume position
+  // Probe media file + discover sidecar subtitles whenever episode changes
   useEffect(() => {
     let cancelled = false;
     introSkippedForEpRef.current = null;
+    outroSkippedForEpRef.current = null;
+    completedLoggedRef.current = episode.watched;
     setSkippedToast(null);
     setTempRegions(null);
     setWmEditMode(false);
@@ -190,10 +301,16 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
     setSelectedAudioTrack(0);
     setSelectedSubTrack(-1);
     setExternalSubPath(null);
+    setSubDelayMs(0);
+    setLoopA(null);
+    setLoopB(null);
+    setUpNextDismissed(false);
 
     const savedPos =
-      episode.lastPosition > 2 &&
-      (!episode.duration || episode.lastPosition < episode.duration - 10)
+      typeof initialSeekTime === 'number' && initialSeekTime >= 0
+        ? initialSeekTime
+        : episode.lastPosition > 2 &&
+          (!episode.duration || episode.lastPosition < episode.duration - 10)
         ? episode.lastPosition
         : 0;
 
@@ -204,6 +321,13 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
     setStreamOffset(savedPos);
     setDuration(episode.duration || 0);
     setCurrentTime(savedPos);
+
+    window.emberAPI
+      .findSidecarSubtitles(episode.filePath)
+      .then((found) => {
+        if (!cancelled) setSidecarSubs(found);
+      })
+      .catch(() => {});
 
     window.emberAPI
       .probeFile(episode.filePath)
@@ -222,9 +346,11 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
         }
 
         const resumePos =
-          episode.lastPosition > 2 &&
-          info.duration > 0 &&
-          episode.lastPosition < info.duration - 10
+          typeof initialSeekTime === 'number' && initialSeekTime >= 0
+            ? initialSeekTime
+            : episode.lastPosition > 2 &&
+              info.duration > 0 &&
+              episode.lastPosition < info.duration - 10
             ? episode.lastPosition
             : 0;
 
@@ -246,7 +372,7 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [episode.id, episode.filePath]);
+  }, [episode.id, episode.filePath, initialSeekTime]);
 
   // Compute video src URL
   const videoSrc = useMemo(() => {
@@ -289,20 +415,171 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
     return undefined;
   }, [serverPort, selectedSubTrack, externalSubPath, episode.filePath, useStream, streamOffset]);
 
-  // Sync volume & playback rate
+  // Connect Web Audio Engine (6-band EQ + Night Compressor + 200% Gain Boost)
+  const ensureAudioGraph = useCallback(() => {
+    const video = videoRef.current;
+    if (!video) return;
+    try {
+      let ctx = audioCtxRef.current;
+      if (!ctx) {
+        const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
+        if (!AudioCtx) return;
+        ctx = new AudioCtx();
+        audioCtxRef.current = ctx;
+
+        const bands = AUDIO_BANDS.map((b, idx) => {
+          const filter = ctx!.createBiquadFilter();
+          filter.type = idx === 0 ? 'lowshelf' : idx === AUDIO_BANDS.length - 1 ? 'highshelf' : 'peaking';
+          filter.frequency.value = b.freq;
+          filter.Q.value = 1.0;
+          filter.gain.value = audioEq[idx] || 0;
+          return filter;
+        });
+
+        const compressor = ctx.createDynamicsCompressor();
+        compressor.threshold.value = audioPreset === 'night' ? -28 : 0;
+        compressor.knee.value = 18;
+        compressor.ratio.value = audioPreset === 'night' ? 8 : 1;
+
+        const gain = ctx.createGain();
+        gain.gain.value = muted ? 0 : volume;
+
+        for (let i = 0; i < bands.length - 1; i++) {
+          bands[i].connect(bands[i + 1]);
+        }
+        bands[bands.length - 1].connect(compressor);
+        compressor.connect(gain);
+        gain.connect(ctx.destination);
+
+        eqNodesRef.current = bands;
+        compressorRef.current = compressor;
+        gainNodeRef.current = gain;
+      }
+
+      if (ctx.state === 'suspended') {
+        ctx.resume().catch(() => {});
+      }
+
+      if (!audioSourceMapRef.current.has(video) && eqNodesRef.current.length > 0) {
+        const source = ctx.createMediaElementSource(video);
+        source.connect(eqNodesRef.current[0]);
+        audioSourceMapRef.current.set(video, source);
+        video.volume = 1;
+        if (gainNodeRef.current) {
+          gainNodeRef.current.gain.value = muted ? 0 : volume;
+        }
+      }
+    } catch {
+      // Fallback safely to native video volume
+    }
+  }, [audioEq, audioPreset, muted, volume]);
+
+  // Sync volume & Web Audio Gain (per mounted <video> element)
   useEffect(() => {
     const v = videoRef.current;
     if (!v) return;
-    v.volume = muted ? 0 : volume;
-  }, [volume, muted]);
+    if (volume > 1 && !audioSourceMapRef.current.has(v)) {
+      ensureAudioGraph();
+    }
+    if (audioSourceMapRef.current.has(v) && gainNodeRef.current) {
+      v.volume = 1;
+      gainNodeRef.current.gain.value = muted ? 0 : volume;
+    } else {
+      v.volume = muted ? 0 : Math.min(1, volume);
+    }
+  }, [volume, muted, videoSrc, ensureAudioGraph]);
 
+  // Sync EQ gains & Night Compressor live
+  useEffect(() => {
+    const v = videoRef.current;
+    const hasCustomAudio = audioPreset !== 'flat' || audioEq.some((g) => g !== 0);
+    if (v && hasCustomAudio && !audioSourceMapRef.current.has(v)) {
+      ensureAudioGraph();
+    }
+    eqNodesRef.current.forEach((node, idx) => {
+      node.gain.value = audioEq[idx] || 0;
+    });
+    if (compressorRef.current) {
+      compressorRef.current.threshold.value = audioPreset === 'night' ? -28 : 0;
+      compressorRef.current.ratio.value = audioPreset === 'night' ? 8 : 1;
+    }
+  }, [audioEq, audioPreset, videoSrc, ensureAudioGraph]);
+
+  // Sync playback rate
   useEffect(() => {
     const v = videoRef.current;
     if (v) v.playbackRate = playbackRate;
-  }, [playbackRate]);
+  }, [playbackRate, videoSrc]);
 
+  // Real-time Subtitle Delay Cue Shifting (instant Z / X sync!)
+  const applySubDelayToTrack = useCallback((delayMs: number) => {
+    const v = videoRef.current;
+    if (!v || !v.textTracks || v.textTracks.length === 0) return;
+    const track = v.textTracks[0];
+    if (!track) return;
+    track.mode = 'showing';
+    if (!track.cues) return;
+    const shiftSec = delayMs / 1000;
+    for (let i = 0; i < track.cues.length; i++) {
+      const cue = track.cues[i];
+      let orig = origCueTimes.get(cue);
+      if (!orig) {
+        orig = { start: cue.startTime, end: cue.endTime };
+        origCueTimes.set(cue, orig);
+      }
+      const nextStart = Math.max(0, orig.start + shiftSec);
+      const nextEnd = Math.max(nextStart + 0.1, orig.end + shiftSec);
+      try {
+        cue.startTime = nextStart;
+        cue.endTime = nextEnd;
+      } catch {
+        // ignore immutable cues
+      }
+    }
+  }, []);
+
+  useEffect(() => {
+    applySubDelayToTrack(subDelayMs);
+  }, [subDelayMs, applySubDelayToTrack]);
+
+  // Real-Time Ambilight Cinema Glow loop (low-overhead 10Hz sampling)
+  useEffect(() => {
+    if (!settings.ambilightEnabled || wmEditMode || isFileMissing) return;
+    const timer = window.setInterval(() => {
+      const v = videoRef.current;
+      const canvas = ambilightCanvasRef.current;
+      if (!v || !canvas || v.paused || v.readyState < 2) return;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return;
+      try {
+        ctx.drawImage(v, 0, 0, canvas.width, canvas.height);
+      } catch {
+        // ignore cross-origin or empty frame
+      }
+    }, 110);
+    return () => window.clearInterval(timer);
+  }, [settings.ambilightEnabled, wmEditMode, isFileMissing]);
+
+  // Sleep Timer watcher
+  useEffect(() => {
+    if (!sleepTimerEndsAt) return;
+    const id = window.setInterval(() => {
+      const now = Date.now();
+      setSleepTickNow(now);
+      if (now >= sleepTimerEndsAt) {
+        videoRef.current?.pause();
+        setSleepTimerEndsAt(null);
+        showSeekFlash('Sleep Timer — Paused');
+        onNotify?.('Sleep timer expired — playback paused.');
+      }
+    }, 1000);
+    return () => window.clearInterval(id);
+  }, [sleepTimerEndsAt, onNotify]);
+
+  // Progress save & watch-time analytics ticker
   const saveCurrentProgress = useCallback(
     (force = false) => {
+      if (isStandalone) return;
       const pos = currentTimeRef.current;
       const dur = durationRef.current;
       if (pos < 1 || dur <= 0) return;
@@ -315,25 +592,44 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
         })
         .catch(() => {});
     },
-    [series.id, episode.id, onSeriesUpdated]
+    [isStandalone, series.id, episode.id, onSeriesUpdated]
   );
 
-  // Periodically save playback progress + save on unmount / window close
   useEffect(() => {
-    const interval = window.setInterval(() => saveCurrentProgress(false), 3000);
+    const saveInt = window.setInterval(() => saveCurrentProgress(false), 3000);
+    const watchInt = window.setInterval(() => {
+      if (isStandalone) return;
+      const v = videoRef.current;
+      if (v && !v.paused && !v.ended) {
+        watchSecondsAccumRef.current += 5;
+        if (watchSecondsAccumRef.current >= 15) {
+          const delta = watchSecondsAccumRef.current;
+          watchSecondsAccumRef.current = 0;
+          window.emberAPI.recordWatchTime(series.id, delta, false).catch(() => {});
+        }
+      }
+    }, 5000);
+
     const handleUnload = () => saveCurrentProgress(true);
     window.addEventListener('beforeunload', handleUnload);
     return () => {
-      window.clearInterval(interval);
+      window.clearInterval(saveInt);
+      window.clearInterval(watchInt);
       window.removeEventListener('beforeunload', handleUnload);
+      if (!isStandalone && watchSecondsAccumRef.current > 3) {
+        window.emberAPI
+          .recordWatchTime(series.id, watchSecondsAccumRef.current, false)
+          .catch(() => {});
+        watchSecondsAccumRef.current = 0;
+      }
       saveCurrentProgress(true);
     };
-  }, [saveCurrentProgress]);
+  }, [saveCurrentProgress, isStandalone, series.id]);
 
   const showSeekFlash = (label: string) => {
     setSeekBadge(label);
     if (seekBadgeTimerRef.current) window.clearTimeout(seekBadgeTimerRef.current);
-    seekBadgeTimerRef.current = window.setTimeout(() => setSeekBadge(null), 700);
+    seekBadgeTimerRef.current = window.setTimeout(() => setSeekBadge(null), 800);
   };
 
   const seekTo = useCallback(
@@ -358,6 +654,19 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
     [currentTime, seekTo]
   );
 
+  const frameStep = useCallback(
+    (frames: number) => {
+      const v = videoRef.current;
+      if (!v) return;
+      if (!v.paused) v.pause();
+      const fps = mediaInfo?.fps || 23.976;
+      const stepSec = frames / fps;
+      seekTo(currentTime + stepSec);
+      showSeekFlash(frames > 0 ? '+1 Frame' : '-1 Frame');
+    },
+    [currentTime, mediaInfo?.fps, seekTo]
+  );
+
   const togglePlay = useCallback(() => {
     const v = videoRef.current;
     if (!v) return;
@@ -373,31 +682,140 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
     setIsFullscreen(next);
   }, []);
 
-  // Auto-hide controls on mouse inactivity (and keep completely hidden in watermark box selection mode)
+  const togglePiP = useCallback(async () => {
+    const v = videoRef.current;
+    if (!v) return;
+    try {
+      if (document.pictureInPictureElement) {
+        await document.exitPictureInPicture();
+      } else if (document.pictureInPictureEnabled) {
+        await v.requestPictureInPicture();
+      }
+    } catch {
+      showSeekFlash('PiP Unavailable');
+    }
+  }, []);
+
+  // Capture current video frame (with filters!) as DataURL
+  const captureFrameDataUrl = useCallback(
+    (maxWidth = 0): string | null => {
+      const v = videoRef.current;
+      if (!v || v.videoWidth === 0 || v.videoHeight === 0) return null;
+      const scale = maxWidth > 0 && v.videoWidth > maxWidth ? maxWidth / v.videoWidth : 1;
+      const w = Math.round(v.videoWidth * scale);
+      const h = Math.round(v.videoHeight * scale);
+      const c = document.createElement('canvas');
+      c.width = w;
+      c.height = h;
+      const ctx = c.getContext('2d');
+      if (!ctx) return null;
+      const filterCss = buildVideoFilterCss(videoFilters);
+      if (filterCss !== 'none') ctx.filter = filterCss;
+      ctx.drawImage(v, 0, 0, w, h);
+      return c.toDataURL(maxWidth > 0 ? 'image/jpeg' : 'image/png', 0.85);
+    },
+    [videoFilters]
+  );
+
+  const handleTakeScreenshot = useCallback(async () => {
+    const dataUrl = captureFrameDataUrl(0);
+    if (!dataUrl) return;
+    try {
+      const res = await window.emberAPI.saveScreenshot({
+        dataUrl,
+        seriesTitle: series.title,
+        episodeNumber: episode.episodeNumber,
+        timeSeconds: currentTimeRef.current,
+      });
+      showSeekFlash('Screenshot Saved');
+      onNotify?.(`Screenshot saved to Pictures/Ember Player Screenshots (${res.filePath.split(/[\\/]/).pop()})`);
+    } catch {
+      showSeekFlash('Screenshot Failed');
+    }
+  }, [captureFrameDataUrl, series.title, episode.episodeNumber, onNotify]);
+
+  const handleSetFrameAsCover = useCallback(async () => {
+    if (isStandalone) return;
+    const dataUrl = captureFrameDataUrl(960);
+    if (!dataUrl) return;
+    const updated = await window.emberAPI.saveSeriesCoverFromDataUrl(series.id, dataUrl);
+    if (updated) {
+      onSeriesUpdated(updated);
+      showSeekFlash('Cover Updated!');
+      onNotify?.(`Updated cover artwork for "${series.title}"`);
+    }
+  }, [captureFrameDataUrl, isStandalone, series.id, series.title, onSeriesUpdated, onNotify]);
+
+  const handleAddBookmark = useCallback(
+    async (customLabel?: string) => {
+      if (isStandalone) {
+        showSeekFlash('Import to save bookmarks');
+        return;
+      }
+      const thumbDataUrl = captureFrameDataUrl(360) || undefined;
+      const time = currentTimeRef.current;
+      const label =
+        (customLabel ?? bookmarkLabel).trim() || `Moment at ${formatTime(time)}`;
+      const updated = await window.emberAPI.addBookmark(series.id, episode.id, {
+        time,
+        label,
+        thumbDataUrl,
+      });
+      if (updated) {
+        onSeriesUpdated(updated);
+        setBookmarkLabel('');
+        showSeekFlash(`Pinned ${formatTime(time)}`);
+      }
+    },
+    [isStandalone, captureFrameDataUrl, bookmarkLabel, series.id, episode.id, onSeriesUpdated]
+  );
+
+  const handleCycleABLoop = useCallback(() => {
+    const t = currentTimeRef.current;
+    if (loopA === null) {
+      setLoopA(t);
+      setLoopB(null);
+      showSeekFlash(`Loop A: ${formatTime(t)}`);
+    } else if (loopB === null) {
+      if (t > loopA + 0.4) {
+        setLoopB(t);
+        showSeekFlash(`Loop A–B Active`);
+      } else {
+        setLoopA(t);
+        showSeekFlash(`Loop A: ${formatTime(t)}`);
+      }
+    } else {
+      setLoopA(null);
+      setLoopB(null);
+      showSeekFlash('A–B Loop Cleared');
+    }
+  }, [loopA, loopB]);
+
+  // Auto-hide controls on mouse inactivity
   const bumpControls = useCallback(() => {
     if (wmEditMode) return;
     setControlsVisible(true);
     if (hideTimerRef.current) window.clearTimeout(hideTimerRef.current);
-    if (!showWatermarkPanel && !showEpisodes && !showIntroPopover) {
+    if (!activePanel && !showShortcuts) {
       hideTimerRef.current = window.setTimeout(() => {
         if (videoRef.current && !videoRef.current.paused) {
           setControlsVisible(false);
         }
-      }, 2800);
+      }, 2600);
     }
-  }, [wmEditMode, showWatermarkPanel, showEpisodes, showIntroPopover]);
+  }, [wmEditMode, activePanel, showShortcuts]);
 
   useEffect(() => {
     if (wmEditMode) {
       setControlsVisible(false);
       if (hideTimerRef.current) window.clearTimeout(hideTimerRef.current);
-    } else if (showWatermarkPanel || showEpisodes || showIntroPopover) {
+    } else if (activePanel || showShortcuts) {
       setControlsVisible(true);
       if (hideTimerRef.current) window.clearTimeout(hideTimerRef.current);
     }
-  }, [wmEditMode, showWatermarkPanel, showEpisodes, showIntroPopover]);
+  }, [wmEditMode, activePanel, showShortcuts]);
 
-  // Handle video time updates + Automatic Intro Skip
+  // Video time updates + A-B Loop + Intro & Outro Auto-Skip
   const handleTimeUpdate = () => {
     const v = videoRef.current;
     if (!v) return;
@@ -408,6 +826,23 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
     if (!useStream && v.duration && Number.isFinite(v.duration)) {
       setDuration(v.duration);
       durationRef.current = v.duration;
+    }
+
+    // Track episode completion once when reaching 92%
+    if (
+      !isStandalone &&
+      !completedLoggedRef.current &&
+      durationRef.current > 20 &&
+      actualTime / durationRef.current >= 0.92
+    ) {
+      completedLoggedRef.current = true;
+      window.emberAPI.recordWatchTime(series.id, 0, true).catch(() => {});
+    }
+
+    // A–B Repeat Loop enforcement
+    if (loopA !== null && loopB !== null && actualTime >= loopB) {
+      seekTo(loopA);
+      return;
     }
 
     // Automatic Intro Skip
@@ -422,10 +857,23 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
       introSkippedForEpRef.current = episode.id;
       const jumpedFrom = actualTime;
       seekTo(intro.end);
-      setSkippedToast({ from: jumpedFrom });
+      setSkippedToast({ from: jumpedFrom, label: 'Intro skipped automatically' });
       window.setTimeout(() => {
         setSkippedToast((prev) => (prev?.from === jumpedFrom ? null : prev));
-      }, 6500);
+      }, 6000);
+    }
+
+    // Automatic Outro Skip -> Next Episode
+    const outro = episode.outro;
+    if (
+      outro &&
+      settings.outroSkipMode === 'auto' &&
+      nextEp &&
+      outroSkippedForEpRef.current !== episode.id &&
+      actualTime >= outro.start
+    ) {
+      outroSkippedForEpRef.current = episode.id;
+      onSelectEpisode(nextEp);
     }
   };
 
@@ -433,18 +881,20 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
     setPlaying(false);
     currentTimeRef.current = durationRef.current;
     saveCurrentProgress(true);
-    if (settings.autoPlayNext && nextEp) {
+    if (sleepOnEpEnd) {
+      setSleepOnEpEnd(false);
+      showSeekFlash('Sleep Timer — Episode Finished');
+      onNotify?.('Sleep timer paused playback at the end of the episode.');
+      return;
+    }
+    if (settings.autoPlayNext && nextEp && !upNextDismissed) {
       onSelectEpisode(nextEp);
     }
   };
 
-  // Watermark handlers (saved per anime by default unless user selects "Don't save")
+  // Watermark handlers (100% v1.2.4 behavior preserved)
   const enterWmEditMode = () => {
-    setShowWatermarkPanel(false);
-    setShowIntroPopover(false);
-    setShowEpisodes(false);
-    setShowAudioMenu(false);
-    setShowSubMenu(false);
+    setActivePanel(null);
     setControlsVisible(false);
     setWmEditMode(true);
   };
@@ -461,6 +911,10 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
     nextMode: WatermarkMode = wmMode,
     clearEpisodeId?: string
   ) => {
+    if (isStandalone) {
+      setTempRegions(nextRegions);
+      return;
+    }
     const updated = await window.emberAPI.updateWatermarks(
       series.id,
       nextRegions,
@@ -472,7 +926,7 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
   };
 
   const handleChangeRegions = (nextRegions: WatermarkRegion[]) => {
-    if (saveWmToAnime) {
+    if (saveWmToAnime && !isStandalone) {
       setTempRegions(null);
       const shouldEnable = nextRegions.some((r) => r.enabled)
         ? true
@@ -485,7 +939,7 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
 
   const handleToggleSaveToAnime = (nextSave: boolean) => {
     setSaveWmToAnime(nextSave);
-    if (nextSave && tempRegions !== null) {
+    if (nextSave && tempRegions !== null && !isStandalone) {
       const toSave = tempRegions;
       setTempRegions(null);
       persistAnimeWatermarks(
@@ -499,7 +953,7 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
   };
 
   const handleClearBoxes = () => {
-    if (saveWmToAnime) {
+    if (saveWmToAnime && !isStandalone) {
       setTempRegions(null);
       persistAnimeWatermarks([], series.watermarkRemovalEnabled, wmMode, episode.id);
     } else {
@@ -508,16 +962,17 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
   };
 
   const handleToggleWm = () => {
-    if (tempRegions !== null) {
-      const anyEnabled = tempRegions.some((r) => r.enabled);
-      setTempRegions(tempRegions.map((r) => ({ ...r, enabled: !anyEnabled })));
+    if (tempRegions !== null || isStandalone) {
+      const list = tempRegions ?? activeRegions;
+      const anyEnabled = list.some((r) => r.enabled);
+      setTempRegions(list.map((r) => ({ ...r, enabled: !anyEnabled })));
       return;
     }
     persistAnimeWatermarks(series.watermarks, !series.watermarkRemovalEnabled, wmMode);
   };
 
   const handleCinemaCleanEpisode = async () => {
-    if (isCleaning) return;
+    if (isCleaning || isStandalone) return;
     if (!activeRegions.some((r) => r.enabled)) {
       alert('Please select at least one watermark box first (Watermark → Select Area).');
       return;
@@ -538,7 +993,7 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
         showSeekFlash(
           res.skippedClean
             ? 'No Watermark Box Selected'
-            : `Cinema Cleaned (${res.detectedCount || 0} removed)!`
+            : `Cinema Cleaned (${res.detectedCount || 0})!`
         );
       }
     } catch (err: any) {
@@ -547,7 +1002,7 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
   };
 
   const handleCinemaCleanAll = async () => {
-    if (isCleaning) return;
+    if (isCleaning || isStandalone) return;
     const hasSavedBoxes =
       series.watermarks.some((w) => w.enabled) ||
       series.episodes.some((e) => (e.watermarkOverride || []).some((w) => w.enabled));
@@ -593,8 +1048,9 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
     }
   };
 
-  // Manual Intro Mark helpers
+  // Intro & Outro Mark helpers
   const setManualIntroStart = async () => {
+    if (isStandalone) return;
     const end =
       episode.intro && episode.intro.end > currentTime + 5
         ? episode.intro.end
@@ -609,6 +1065,7 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
   };
 
   const setManualIntroEnd = async () => {
+    if (isStandalone) return;
     const start =
       episode.intro && episode.intro.start < currentTime - 5
         ? episode.intro.start
@@ -623,18 +1080,61 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
   };
 
   const clearManualIntro = async () => {
-    const updated = await window.emberAPI.updateEpisodeIntro(
-      series.id,
-      episode.id,
-      undefined
-    );
+    if (isStandalone) return;
+    const updated = await window.emberAPI.updateEpisodeIntro(series.id, episode.id, undefined);
     if (updated) onSeriesUpdated(updated);
+  };
+
+  const setManualOutroStart = async () => {
+    if (isStandalone) return;
+    const end = duration > currentTime + 5 ? duration : currentTime + 90;
+    const updated = await window.emberAPI.updateEpisodeOutro(series.id, episode.id, {
+      start: Math.round(currentTime * 10) / 10,
+      end: Math.round(end * 10) / 10,
+      confidence: 1,
+      source: 'manual',
+    });
+    if (updated) onSeriesUpdated(updated);
+  };
+
+  const clearManualOutro = async () => {
+    if (isStandalone) return;
+    const updated = await window.emberAPI.updateEpisodeOutro(series.id, episode.id, undefined);
+    if (updated) onSeriesUpdated(updated);
+  };
+
+  // Picture preset & filter persistence
+  const applyVideoPreset = (preset: VideoPreset) => {
+    const f = { ...VIDEO_PRESET_FILTERS[preset].filters };
+    setVideoPreset(preset);
+    setVideoFilters(f);
+    onUpdateSettings({ videoPreset: preset, videoFilters: f }).catch(() => {});
+  };
+
+  const updateSingleFilter = (key: keyof VideoFilters, value: number) => {
+    const next = { ...videoFilters, [key]: value };
+    setVideoFilters(next);
+    onUpdateSettings({ videoFilters: next }).catch(() => {});
+  };
+
+  // Audio preset & EQ persistence
+  const applyAudioPreset = (preset: AudioPreset) => {
+    const gains = [...AUDIO_PRESET_GAINS[preset].gains];
+    setAudioPreset(preset);
+    setAudioEq(gains);
+    onUpdateSettings({ audioPreset: preset, audioEq: gains }).catch(() => {});
+  };
+
+  const updateEqBand = (idx: number, db: number) => {
+    const next = [...audioEq];
+    next[idx] = db;
+    setAudioEq(next);
+    onUpdateSettings({ audioEq: next }).catch(() => {});
   };
 
   // Switch audio track
   const handleSelectAudio = (trackIdx: number) => {
     setSelectedAudioTrack(trackIdx);
-    setShowAudioMenu(false);
     if (!useStream && trackIdx !== 0) {
       setUseStream(true);
       setStreamOffset(currentTime);
@@ -648,14 +1148,34 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
     if (subPath) {
       setExternalSubPath(subPath);
       setSelectedSubTrack('external');
-      setShowSubMenu(false);
+      setSubDelayMs(0);
     }
   };
 
-  // Keyboard shortcuts
+  // Drag-and-drop subtitle directly onto player
+  const handleDropSubtitle = async (e: React.DragEvent) => {
+    const files = Array.from(e.dataTransfer.files);
+    if (files.length === 0) return;
+    const firstPath = window.emberAPI.getPathForFile(files[0]);
+    if (!firstPath) return;
+    const ext = firstPath.toLowerCase().split('.').pop() || '';
+    if (['srt', 'ass', 'ssa', 'vtt'].includes(ext)) {
+      e.preventDefault();
+      e.stopPropagation();
+      setExternalSubPath(firstPath);
+      setSelectedSubTrack('external');
+      setSubDelayMs(0);
+      showSeekFlash(`Loaded Subtitle (.${ext})`);
+    }
+  };
+
+  // Comprehensive Cinema Keyboard Shortcuts
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if ((e.target as HTMLElement)?.tagName === 'INPUT') return;
+      const tag = (e.target as HTMLElement)?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+      if (e.ctrlKey && e.key.toLowerCase() === 'k') return; // handled globally
+
       switch (e.key) {
         case ' ':
         case 'k':
@@ -663,25 +1183,70 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
           e.preventDefault();
           togglePlay();
           break;
-        case 'ArrowRight':
+        case 'ArrowRight': {
           e.preventDefault();
-          skipBy(settings.seekSeconds);
+          const step = e.ctrlKey ? 30 : e.shiftKey ? 5 : settings.seekSeconds;
+          skipBy(step);
           break;
-        case 'ArrowLeft':
+        }
+        case 'ArrowLeft': {
           e.preventDefault();
-          skipBy(-settings.seekSeconds);
+          const step = e.ctrlKey ? 30 : e.shiftKey ? 5 : settings.seekSeconds;
+          skipBy(-step);
+          break;
+        }
+        case '.':
+          e.preventDefault();
+          frameStep(1);
+          break;
+        case ',':
+          e.preventDefault();
+          frameStep(-1);
           break;
         case 'ArrowUp':
           e.preventDefault();
-          setVolume((v) => Math.min(1, Math.round((v + 0.1) * 10) / 10));
+          setMuted(false);
+          setVolume((v) => {
+            const next = Math.min(2, Math.round((v + 0.05) * 100) / 100);
+            showSeekFlash(`Volume ${Math.round(next * 100)}%`);
+            return next;
+          });
           break;
         case 'ArrowDown':
           e.preventDefault();
-          setVolume((v) => Math.max(0, Math.round((v - 0.1) * 10) / 10));
+          setVolume((v) => {
+            const next = Math.max(0, Math.round((v - 0.05) * 100) / 100);
+            showSeekFlash(`Volume ${Math.round(next * 100)}%`);
+            return next;
+          });
+          break;
+        case '[':
+          e.preventDefault();
+          setPlaybackRate((r) => {
+            const next = Math.max(0.25, Math.round((r - 0.25) * 100) / 100);
+            showSeekFlash(`Speed ${next}x`);
+            return next;
+          });
+          break;
+        case ']':
+          e.preventDefault();
+          setPlaybackRate((r) => {
+            const next = Math.min(4, Math.round((r + 0.25) * 100) / 100);
+            showSeekFlash(`Speed ${next}x`);
+            return next;
+          });
+          break;
+        case '\\':
+          e.preventDefault();
+          setPlaybackRate(1);
+          showSeekFlash('Speed 1x');
           break;
         case 'm':
         case 'M':
-          setMuted((m) => !m);
+          setMuted((m) => {
+            showSeekFlash(!m ? 'Muted' : `Volume ${Math.round(volume * 100)}%`);
+            return !m;
+          });
           break;
         case 'f':
         case 'F':
@@ -698,6 +1263,61 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
         case 'w':
         case 'W':
           handleToggleWm();
+          showSeekFlash(wmEnabled ? 'Watermark Shield OFF' : 'Watermark Shield ON');
+          break;
+        case 's':
+        case 'S':
+          if (!e.ctrlKey) {
+            e.preventDefault();
+            handleTakeScreenshot();
+          }
+          break;
+        case 'l':
+        case 'L':
+          e.preventDefault();
+          handleCycleABLoop();
+          break;
+        case 'b':
+        case 'B':
+          e.preventDefault();
+          handleAddBookmark();
+          break;
+        case 'z':
+        case 'Z':
+          e.preventDefault();
+          setSubDelayMs((d) => {
+            const next = Math.max(-5000, d - 100);
+            showSeekFlash(`Sub Delay ${next > 0 ? `+${next}` : next}ms`);
+            return next;
+          });
+          break;
+        case 'x':
+        case 'X':
+          e.preventDefault();
+          setSubDelayMs((d) => {
+            const next = Math.min(5000, d + 100);
+            showSeekFlash(`Sub Delay ${next > 0 ? `+${next}` : next}ms`);
+            return next;
+          });
+          break;
+        case 't':
+        case 'T':
+          e.preventDefault();
+          onToggleAlwaysOnTop?.();
+          showSeekFlash(alwaysOnTop ? 'Unpinned' : 'Always on Top');
+          break;
+        case 'i':
+        case 'I':
+          e.preventDefault();
+          togglePiP();
+          break;
+        case 'Tab':
+          e.preventDefault();
+          setShowStatsHud((s) => !s);
+          break;
+        case '?':
+          e.preventDefault();
+          setShowShortcuts((s) => !s);
           break;
         case 'Enter':
           if (wmEditMode) {
@@ -707,6 +1327,8 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
           break;
         case 'Escape':
           if (wmEditMode) exitWmEditMode();
+          else if (showShortcuts) setShowShortcuts(false);
+          else if (activePanel) setActivePanel(null);
           else if (isFullscreen) toggleFullscreen();
           break;
       }
@@ -716,8 +1338,10 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
   }, [
     togglePlay,
     skipBy,
+    frameStep,
     settings.seekSeconds,
     toggleFullscreen,
+    togglePiP,
     nextEp,
     prevEp,
     onSelectEpisode,
@@ -726,12 +1350,37 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
     wmEnabled,
     activeRegions,
     wmMode,
+    volume,
+    handleTakeScreenshot,
+    handleCycleABLoop,
+    handleAddBookmark,
+    onToggleAlwaysOnTop,
+    alwaysOnTop,
+    showShortcuts,
+    activePanel,
   ]);
 
   const inIntroWindow =
     episode.intro &&
     currentTime >= episode.intro.start &&
     currentTime < episode.intro.end - 1;
+
+  const inOutroWindow =
+    episode.outro &&
+    nextEp &&
+    settings.outroSkipMode === 'button' &&
+    currentTime >= episode.outro.start;
+
+  const remainingSec = Math.max(0, duration - currentTime);
+  const showUpNext =
+    !wmEditMode &&
+    !upNextDismissed &&
+    !sleepOnEpEnd &&
+    settings.autoPlayNext &&
+    Boolean(nextEp) &&
+    duration > 30 &&
+    remainingSec > 0 &&
+    remainingSec <= (settings.upNextCountdownSeconds || 10);
 
   const progressPct = duration > 0 ? Math.min(100, (currentTime / duration) * 100) : 0;
   const introStartPct =
@@ -740,17 +1389,83 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
     episode.intro && duration > 0
       ? ((episode.intro.end - episode.intro.start) / duration) * 100
       : 0;
+  const outroStartPct =
+    episode.outro && duration > 0 ? (episode.outro.start / duration) * 100 : 0;
+  const outroWidthPct =
+    episode.outro && duration > 0
+      ? Math.max(2, ((episode.outro.end - episode.outro.start) / duration) * 100)
+      : 0;
+
+  const videoFilterCss = useMemo(() => buildVideoFilterCss(videoFilters), [videoFilters]);
+  const videoTransformCss = useMemo(() => {
+    const parts: string[] = [];
+    if (videoZoom !== 1) parts.push(`scale(${videoZoom})`);
+    if (flipH) parts.push('scaleX(-1)');
+    if (rotateDeg !== 0) parts.push(`rotate(${rotateDeg}deg)`);
+    return parts.length > 0 ? parts.join(' ') : undefined;
+  }, [videoZoom, flipH, rotateDeg]);
+
+  const videoAspectClass = useMemo(() => {
+    switch (aspectMode) {
+      case 'fill':
+        return 'w-full h-full object-cover';
+      case 'stretch':
+        return 'w-full h-full object-fill';
+      case '16:9':
+        return 'w-full max-h-full aspect-video object-cover';
+      case '21:9':
+        return 'w-full max-h-full aspect-[21/9] object-cover';
+      default:
+        return 'w-full h-full object-contain';
+    }
+  }, [aspectMode]);
+
+  const sleepRemainingMin =
+    sleepTimerEndsAt && sleepTimerEndsAt > sleepTickNow
+      ? Math.ceil((sleepTimerEndsAt - sleepTickNow) / 60000)
+      : 0;
+
+  const filteredDrawerEpisodes = useMemo(() => {
+    const q = epDrawerSearch.trim().toLowerCase();
+    if (!q) return series.episodes;
+    return series.episodes.filter((ep) =>
+      `${ep.title} ep ${ep.episodeNumber} ${ep.season || ''}`.toLowerCase().includes(q)
+    );
+  }, [series.episodes, epDrawerSearch]);
+
+  const scrubPreviewUrl =
+    hoverTime !== null && settings.showHoverThumbnails && !isFileMissing
+      ? getScrubFrameUrl(serverPort, episode.filePath, hoverTime)
+      : undefined;
 
   return (
     <div
       ref={containerRef}
       onMouseMove={bumpControls}
-      className="relative flex-1 bg-black flex flex-col overflow-hidden select-none"
+      onDragOver={(e) => e.preventDefault()}
+      onDrop={handleDropSubtitle}
+      className={`relative flex-1 bg-black flex flex-col overflow-hidden select-none ${
+        !controlsVisible && !wmEditMode && playing ? 'cursor-none' : ''
+      }`}
     >
-      {/* Video Element */}
+      {/* Real-Time Ambilight Cinema Glow Canvas */}
+      {settings.ambilightEnabled && !wmEditMode && !isFileMissing && (
+        <canvas
+          ref={ambilightCanvasRef}
+          width={32}
+          height={18}
+          className="absolute inset-0 w-full h-full object-cover blur-[78px] saturate-150 opacity-45 scale-110 pointer-events-none transition-opacity duration-500"
+        />
+      )}
+
+      {/* Video Stage */}
       <div
-        className="relative flex-1 flex items-center justify-center bg-black overflow-hidden"
+        className="relative flex-1 flex items-center justify-center overflow-hidden"
         onClick={() => {
+          if (activePanel) {
+            setActivePanel(null);
+            return;
+          }
           if (!wmEditMode) togglePlay();
         }}
         onDoubleClick={() => {
@@ -764,6 +1479,10 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
           autoPlay
           playsInline
           crossOrigin="anonymous"
+          style={{
+            filter: videoFilterCss !== 'none' ? videoFilterCss : undefined,
+            transform: videoTransformCss,
+          }}
           onLoadedMetadata={() => {
             const v = videoRef.current;
             if (!v) return;
@@ -771,15 +1490,23 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
               v.currentTime = pendingResumeRef.current;
               pendingResumeRef.current = 0;
             }
+            if (audioPreset !== 'flat' || audioEq.some((g) => g !== 0) || volume > 1) {
+              ensureAudioGraph();
+            }
           }}
-          onPlay={() => setPlaying(true)}
+          onPlay={() => {
+            setPlaying(true);
+            if (audioCtxRef.current?.state === 'suspended') {
+              audioCtxRef.current.resume().catch(() => {});
+            }
+          }}
           onPause={() => {
             setPlaying(false);
             saveCurrentProgress(true);
           }}
           onTimeUpdate={handleTimeUpdate}
           onEnded={handleEnded}
-          className="w-full h-full object-contain"
+          className={`${videoAspectClass} relative z-[2] transition-transform duration-200`}
         >
           {subtitleUrl && (
             <track
@@ -788,6 +1515,7 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
               src={subtitleUrl}
               default
               label="Subtitles"
+              onLoad={() => applySubDelayToTrack(subDelayMs)}
             />
           )}
         </video>
@@ -806,32 +1534,34 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
           />
         )}
 
-        {/* Minimal Floating Action Bar during Clean Full-Screen Box Selection */}
+        {/* Minimal Floating Bar during Clean Full-Screen Watermark Box Selection */}
         {wmEditMode && (
           <div
             onClick={(e) => e.stopPropagation()}
             onPointerDown={(e) => e.stopPropagation()}
-            className={`absolute bottom-4 left-1/2 -translate-x-1/2 z-40 flex items-center gap-2.5 px-3.5 py-2 rounded-2xl bg-black/80 backdrop-blur-md border border-white/15 shadow-2xl transition-opacity duration-150 ${
+            className={`cinema-glass-strong absolute bottom-5 left-1/2 -translate-x-1/2 z-40 flex items-center gap-3 px-4 py-2 rounded-2xl transition-opacity duration-150 ${
               isDraggingWm ? 'opacity-0 pointer-events-none' : 'opacity-100'
             }`}
           >
-            <label className="flex items-center gap-1.5 text-xs text-zinc-200 cursor-pointer select-none whitespace-nowrap">
-              <input
-                type="checkbox"
-                checked={saveWmToAnime}
-                onChange={(e) => handleToggleSaveToAnime(e.target.checked)}
-                className="accent-ember-500"
-              />
-              <span>
-                {saveWmToAnime ? 'Save for this anime' : "Don't save (this session only)"}
-              </span>
-            </label>
+            {!isStandalone && (
+              <label className="flex items-center gap-1.5 text-xs text-zinc-200 cursor-pointer select-none whitespace-nowrap">
+                <input
+                  type="checkbox"
+                  checked={saveWmToAnime}
+                  onChange={(e) => handleToggleSaveToAnime(e.target.checked)}
+                  className="accent-ember-500"
+                />
+                <span>
+                  {saveWmToAnime ? 'Save for this anime' : "Don't save (session only)"}
+                </span>
+              </label>
+            )}
 
             {activeRegions.length > 0 && (
               <button
                 type="button"
                 onClick={handleClearBoxes}
-                className="px-2.5 py-1 rounded-lg bg-red-500/20 hover:bg-red-500/35 border border-red-500/40 text-xs font-medium text-red-200 transition-colors"
+                className="tactile px-2.5 py-1 rounded-lg bg-red-500/20 hover:bg-red-500/35 border border-red-500/40 text-xs font-medium text-red-200"
               >
                 Clear
               </button>
@@ -840,7 +1570,7 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
             <button
               type="button"
               onClick={exitWmEditMode}
-              className="inline-flex items-center gap-1 px-3 py-1 rounded-lg bg-ember-500 hover:bg-ember-400 text-white text-xs font-semibold shadow transition-colors"
+              className="cinema-btn-primary inline-flex items-center gap-1 px-3.5 py-1 rounded-lg text-white text-xs font-semibold"
             >
               <Check className="w-3.5 h-3.5" />
               Done
@@ -854,22 +1584,24 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
             <div className="w-14 h-14 rounded-2xl bg-red-500/15 border border-red-500/35 flex items-center justify-center mb-4">
               <AlertTriangle className="w-7 h-7 text-red-400" />
             </div>
-            <h2 className="text-lg font-bold text-white">Video File Dislocated</h2>
+            <h2 className="font-display text-lg font-bold text-white">Video File Dislocated</h2>
             <p className="text-xs text-zinc-400 max-w-md mt-1.5 leading-relaxed">
-              Ember Player could not find this episode at its saved path. If you moved the
-              folder, click Relocate Folder below to restore playback without losing progress.
+              Ember Player could not locate this episode at its saved path. Relocate the folder
+              to resume seamlessly without losing watch progress.
             </p>
             <div className="flex items-center gap-3 mt-5">
               <button
+                type="button"
                 onClick={() => onRelocateSeries(series.id)}
-                className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-gradient-to-r from-ember-500 to-ember-600 hover:from-ember-400 hover:to-ember-500 text-white text-xs font-semibold shadow-lg"
+                className="cinema-btn-primary inline-flex items-center gap-2 px-5 py-2.5 rounded-xl text-white text-xs font-semibold"
               >
                 <FolderSync className="w-4 h-4" />
                 Relocate Folder
               </button>
               <button
+                type="button"
                 onClick={onBack}
-                className="px-4 py-2.5 rounded-xl bg-surface-850 hover:bg-surface-800 border border-white/10 text-xs text-zinc-200"
+                className="tactile px-4 py-2.5 rounded-xl bg-surface-850 hover:bg-surface-800 border border-white/10 text-xs text-zinc-200"
               >
                 Back to Series
               </button>
@@ -877,24 +1609,69 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
           </div>
         )}
 
-        {/* Seek / Action center badge */}
+        {/* Center Action Feedback Pill */}
         {!wmEditMode && seekBadge && (
-          <div className="absolute z-30 pointer-events-none px-5 py-2.5 rounded-2xl bg-black/75 border border-ember-500/40 text-ember-300 font-semibold text-base shadow-2xl backdrop-blur-md">
+          <div
+            key={seekBadge}
+            className="cinema-glass-strong animate-flash-pop absolute z-30 pointer-events-none px-5 py-2.5 rounded-2xl text-ember-200 font-display font-semibold text-base tracking-tight"
+          >
             {seekBadge}
           </div>
         )}
 
-        {/* Manual "Skip Intro" Button (when in button mode) */}
+        {/* Technical Stats HUD (Tab) */}
+        {!wmEditMode && showStatsHud && (
+          <StatsHud
+            episode={episode}
+            mediaInfo={mediaInfo}
+            useStream={useStream}
+            playbackRate={playbackRate}
+            volumePercent={Math.round(volume * 100)}
+            wmActive={wmEnabled && activeRegions.some((r) => r.enabled)}
+            ambilight={settings.ambilightEnabled}
+            gpuLabel={gpuLabel}
+            onClose={() => setShowStatsHud(false)}
+          />
+        )}
+
+        {/* Up-Next Countdown Card */}
+        {showUpNext && nextEp && (
+          <UpNextOverlay
+            nextEpisode={nextEp}
+            serverPort={serverPort}
+            secondsRemaining={remainingSec}
+            onPlayNow={() => onSelectEpisode(nextEp)}
+            onCancel={() => setUpNextDismissed(true)}
+          />
+        )}
+
+        {/* Manual "Skip Intro" Button */}
         {!wmEditMode && inIntroWindow && settings.introSkipMode === 'button' && episode.intro && (
           <button
+            type="button"
             onClick={(e) => {
               e.stopPropagation();
               seekTo(episode.intro!.end);
             }}
-            className="absolute bottom-24 right-7 z-30 inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-gradient-to-r from-ember-500 to-ember-600 hover:from-ember-400 hover:to-ember-500 text-white font-semibold text-sm shadow-2xl shadow-ember-600/50 border border-ember-300/30 transition-all hover:scale-105"
+            className="cinema-btn-primary animate-slide-right-in absolute bottom-28 right-7 z-30 inline-flex items-center gap-2 px-5 py-2.5 rounded-xl text-white font-semibold text-sm"
           >
             <Sparkles className="w-4 h-4" />
             Skip Intro
+          </button>
+        )}
+
+        {/* Manual "Skip Outro -> Next Ep" Button */}
+        {!wmEditMode && inOutroWindow && !showUpNext && nextEp && (
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              onSelectEpisode(nextEp);
+            }}
+            className="cinema-btn-primary animate-slide-right-in absolute bottom-28 right-7 z-30 inline-flex items-center gap-2 px-5 py-2.5 rounded-xl text-white font-semibold text-sm"
+          >
+            <FastForward className="w-4 h-4" />
+            Skip Credits • Next Ep
           </button>
         )}
 
@@ -902,16 +1679,17 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
         {!wmEditMode && skippedToast && (
           <div
             onClick={(e) => e.stopPropagation()}
-            className="absolute bottom-24 right-7 z-30 flex items-center gap-3 px-4 py-2.5 rounded-xl bg-surface-900/95 border border-ember-500/50 text-xs text-zinc-100 shadow-2xl backdrop-blur-md"
+            className="cinema-glass-strong animate-slide-right-in absolute bottom-28 right-7 z-30 flex items-center gap-3 px-4 py-2.5 rounded-xl text-xs text-zinc-100"
           >
             <Sparkles className="w-4 h-4 text-ember-400" />
-            <span>Intro skipped automatically</span>
+            <span>{skippedToast.label}</span>
             <button
+              type="button"
               onClick={() => {
                 seekTo(skippedToast.from);
                 setSkippedToast(null);
               }}
-              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-ember-500/20 hover:bg-ember-500/35 text-ember-300 font-medium transition-colors"
+              className="tactile inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-ember-500/20 hover:bg-ember-500/35 text-ember-200 font-medium"
             >
               <Undo2 className="w-3 h-3" />
               Undo
@@ -920,164 +1698,263 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
         )}
       </div>
 
-      {/* Top Overlay Bar */}
+      {/* ====================================================================
+          TOP OVERLAY BAR (Cinema Glass Controls)
+         ==================================================================== */}
       {!wmEditMode && (
-      <div
-        className={`absolute top-0 inset-x-0 z-30 bg-gradient-to-b from-black/85 via-black/45 to-transparent px-5 py-4 flex items-center justify-between transition-opacity duration-200 ${
-          controlsVisible ? 'opacity-100' : 'opacity-0 pointer-events-none'
-        }`}
-      >
-        <div className="flex items-center gap-3 min-w-0">
-          <button
-            onClick={onBack}
-            className="p-2 rounded-xl bg-black/50 hover:bg-white/15 text-zinc-200 hover:text-white border border-white/10 transition-colors"
-            title="Back to series"
-          >
-            <ChevronLeft className="w-4 h-4" />
-          </button>
-          <div className="min-w-0">
-            <div className="text-[11px] font-medium text-ember-400 uppercase tracking-wider truncate">
-              {series.title} {episode.season ? `• ${episode.season} ` : ''}• EP {episode.episodeNumber}
-            </div>
-            <div className="text-sm font-semibold text-white truncate max-w-[460px]">
-              {episode.title}
-            </div>
-          </div>
-        </div>
-
-        {/* Top-Right Feature Pills: Watermark Shield + Intro + Episodes */}
-        <div className="flex items-center gap-2">
-          {/* Watermark Quick Controls */}
-          <button
-            onClick={() => {
-              setShowWatermarkPanel((v) => !v);
-              setShowIntroPopover(false);
-              setShowEpisodes(false);
-            }}
-            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-medium border transition-all ${
-              wmEditMode || showWatermarkPanel
-                ? 'bg-ember-500 text-white border-ember-400 shadow-lg shadow-ember-600/30'
-                : wmEnabled && activeRegions.some((r) => r.enabled)
-                ? 'bg-ember-500/20 text-ember-200 border-ember-500/40 hover:bg-ember-500/30'
-                : 'bg-black/55 text-zinc-300 border-white/15 hover:bg-white/15'
-            }`}
-          >
-            <Eraser className="w-3.5 h-3.5" />
-            Watermark {wmEnabled && activeRegions.some((r) => r.enabled) ? 'ON' : ''}
-          </button>
-
-          <button
-            onClick={() => {
-              setShowIntroPopover((v) => !v);
-              setShowWatermarkPanel(false);
-              setShowEpisodes(false);
-            }}
-            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-medium border transition-all ${
-              showIntroPopover
-                ? 'bg-ember-500 text-white border-ember-400'
-                : episode.intro
-                ? 'bg-amber-500/20 text-amber-200 border-amber-500/40 hover:bg-amber-500/30'
-                : 'bg-black/55 text-zinc-300 border-white/15 hover:bg-white/15'
-            }`}
-          >
-            <Sparkles className="w-3.5 h-3.5" />
-            Intro {episode.intro ? `${formatTime(episode.intro.start)}–${formatTime(episode.intro.end)}` : 'Mark'}
-          </button>
-
-          <button
-            onClick={() => {
-              setShowEpisodes((v) => !v);
-              setShowWatermarkPanel(false);
-              setShowIntroPopover(false);
-            }}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-black/55 hover:bg-white/15 text-zinc-200 text-xs font-medium border border-white/15 transition-colors"
-          >
-            <ListVideo className="w-3.5 h-3.5" />
-            Episodes
-          </button>
-
-          <button
-            onClick={onOpenSettings}
-            className="p-2 rounded-xl bg-black/55 hover:bg-white/15 text-zinc-300 hover:text-white border border-white/15"
-            title="Player Settings"
-          >
-            <Settings className="w-3.5 h-3.5" />
-          </button>
-        </div>
-      </div>
-      )}
-
-      {/* Watermark Control Floating Panel */}
-      {!wmEditMode && showWatermarkPanel && (
         <div
           onClick={(e) => e.stopPropagation()}
-          className="absolute top-16 right-5 z-40 w-80 rounded-2xl bg-surface-900/95 backdrop-blur-xl border border-white/15 shadow-2xl p-4 space-y-3.5"
+          className={`absolute top-0 inset-x-0 z-30 bg-gradient-to-b from-black/90 via-black/45 to-transparent px-5 py-4 flex items-center justify-between gap-4 transition-opacity duration-200 ${
+            controlsVisible ? 'opacity-100' : 'opacity-0 pointer-events-none'
+          }`}
+        >
+          <div className="flex items-center gap-3 min-w-0">
+            <button
+              type="button"
+              onClick={onBack}
+              className="tactile p-2 rounded-xl cinema-glass text-zinc-200 hover:text-white"
+              title="Back"
+            >
+              <ChevronLeft className="w-4 h-4" />
+            </button>
+            <div className="min-w-0">
+              <div className="text-[10.5px] font-bold text-ember-400 uppercase tracking-[0.12em] truncate">
+                {series.title}
+                {episode.season ? ` • ${episode.season}` : ''}
+                {!isStandalone ? ` • EP ${episode.episodeNumber}` : ''}
+              </div>
+              <div className="font-display text-sm font-semibold text-white truncate max-w-[380px]">
+                {episode.title}
+              </div>
+            </div>
+          </div>
+
+          {/* Right Feature Pills */}
+          <div className="flex items-center gap-1.5 flex-wrap justify-end">
+            {/* Active Loop / Sleep badges */}
+            {loopA !== null && (
+              <button
+                type="button"
+                onClick={handleCycleABLoop}
+                className="tactile inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-emerald-500/20 border border-emerald-500/40 text-emerald-200 text-[11px] font-mono font-semibold"
+                title="Click or press L to cycle A–B Loop"
+              >
+                <Repeat className="w-3 h-3" />
+                {loopB !== null
+                  ? `A–B ${formatTime(loopA)}–${formatTime(loopB)}`
+                  : `Loop A ${formatTime(loopA)}`}
+              </button>
+            )}
+
+            {(sleepRemainingMin > 0 || sleepOnEpEnd) && (
+              <button
+                type="button"
+                onClick={() => togglePanel('tools')}
+                className="tactile inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-violet-500/20 border border-violet-500/40 text-violet-200 text-[11px] font-mono font-semibold"
+              >
+                <Moon className="w-3 h-3" />
+                {sleepOnEpEnd ? 'Sleep: Ep End' : `${sleepRemainingMin}m`}
+              </button>
+            )}
+
+            {/* Watermark Studio */}
+            <button
+              type="button"
+              onClick={() => togglePanel('watermark')}
+              className={`tactile inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-medium border ${
+                activePanel === 'watermark'
+                  ? 'bg-ember-500 text-white border-ember-400 shadow-lg shadow-ember-600/30'
+                  : wmEnabled && activeRegions.some((r) => r.enabled)
+                  ? 'bg-ember-500/20 text-ember-200 border-ember-500/40'
+                  : 'cinema-glass text-zinc-200 hover:text-white'
+              }`}
+            >
+              <Eraser className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">Watermark</span>
+              {wmEnabled && activeRegions.some((r) => r.enabled) && (
+                <span className="text-[10px] font-bold">ON</span>
+              )}
+            </button>
+
+            {/* Intro & Outro */}
+            {!isStandalone && (
+              <button
+                type="button"
+                onClick={() => togglePanel('intro')}
+                className={`tactile inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-medium border ${
+                  activePanel === 'intro'
+                    ? 'bg-ember-500 text-white border-ember-400'
+                    : episode.intro || episode.outro
+                    ? 'bg-amber-500/20 text-amber-200 border-amber-500/35'
+                    : 'cinema-glass text-zinc-200 hover:text-white'
+                }`}
+              >
+                <Sparkles className="w-3.5 h-3.5" />
+                <span className="hidden md:inline">
+                  {episode.intro
+                    ? `OP ${formatTime(episode.intro.start)}`
+                    : 'OP / ED'}
+                </span>
+              </button>
+            )}
+
+            {/* Picture & Aspect Studio */}
+            <button
+              type="button"
+              onClick={() => togglePanel('picture')}
+              className={`tactile inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl text-xs font-medium border ${
+                activePanel === 'picture'
+                  ? 'bg-ember-500 text-white border-ember-400'
+                  : videoPreset !== 'original' || aspectMode !== 'fit'
+                  ? 'bg-ember-500/20 text-ember-200 border-ember-500/35'
+                  : 'cinema-glass text-zinc-200 hover:text-white'
+              }`}
+              title="Picture & Aspect Studio"
+            >
+              <SlidersHorizontal className="w-3.5 h-3.5" />
+              <span className="hidden lg:inline">Picture</span>
+            </button>
+
+            {/* Scene Bookmarks */}
+            {!isStandalone && (
+              <button
+                type="button"
+                onClick={() => togglePanel('bookmarks')}
+                className={`tactile inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl text-xs font-medium border ${
+                  activePanel === 'bookmarks'
+                    ? 'bg-ember-500 text-white border-ember-400'
+                    : (episode.bookmarks?.length || 0) > 0
+                    ? 'bg-ember-500/15 text-ember-200 border-ember-500/35'
+                    : 'cinema-glass text-zinc-200 hover:text-white'
+                }`}
+                title="Scene Bookmarks (B)"
+              >
+                <Bookmark className="w-3.5 h-3.5" />
+                {(episode.bookmarks?.length || 0) > 0 && (
+                  <span className="font-mono text-[10.5px] tabular-nums">
+                    {episode.bookmarks!.length}
+                  </span>
+                )}
+              </button>
+            )}
+
+            {/* Episodes Drawer */}
+            {!isStandalone && series.episodes.length > 1 && (
+              <button
+                type="button"
+                onClick={() => togglePanel('episodes')}
+                className={`tactile inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-medium border ${
+                  activePanel === 'episodes'
+                    ? 'bg-ember-500 text-white border-ember-400'
+                    : 'cinema-glass text-zinc-200 hover:text-white'
+                }`}
+              >
+                <ListVideo className="w-3.5 h-3.5" />
+                <span className="hidden sm:inline">Episodes</span>
+              </button>
+            )}
+
+            {/* More Tools (Sleep, Loop, Ambilight, Stats, Cover) */}
+            <button
+              type="button"
+              onClick={() => togglePanel('tools')}
+              className={`tactile p-2 rounded-xl border ${
+                activePanel === 'tools'
+                  ? 'bg-ember-500 text-white border-ember-400'
+                  : 'cinema-glass text-zinc-200 hover:text-white'
+              }`}
+              title="More Tools (Sleep Timer, A–B Loop, Stats, Shortcuts)"
+            >
+              <MoreHorizontal className="w-3.5 h-3.5" />
+            </button>
+
+            <button
+              type="button"
+              onClick={onOpenSettings}
+              className="tactile p-2 rounded-xl cinema-glass text-zinc-300 hover:text-white"
+              title="Player Settings"
+            >
+              <Settings className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* ====================================================================
+          FLOATING STUDIO POPOVERS (Mutually Exclusive)
+         ==================================================================== */}
+
+      {/* 1) WATERMARK STUDIO */}
+      {!wmEditMode && activePanel === 'watermark' && (
+        <div
+          onClick={(e) => e.stopPropagation()}
+          className="cinema-glass-strong animate-popover-in absolute top-16 right-5 z-40 w-80 rounded-2xl p-4 space-y-3.5"
         >
           <div className="flex items-center justify-between">
             <div className="flex items-center gap-2 text-sm font-semibold text-white">
               <Eraser className="w-4 h-4 text-ember-400" />
-              Watermark Removal
+              Watermark Studio
             </div>
             <button
-              onClick={() => {
-                setShowWatermarkPanel(false);
-                setWmEditMode(false);
-              }}
+              type="button"
+              onClick={() => setActivePanel(null)}
               className="text-zinc-400 hover:text-white"
             >
               <X className="w-4 h-4" />
             </button>
           </div>
 
-          {/* Select Watermark Area (hides all UI for clean full-screen selection) */}
           <button
+            type="button"
             onClick={enterWmEditMode}
-            className="w-full inline-flex items-center justify-center gap-2 px-3 py-2.5 rounded-xl bg-gradient-to-r from-ember-500 to-ember-600 hover:from-ember-400 hover:to-ember-500 text-white text-xs font-semibold shadow-md shadow-ember-600/25 transition-all"
+            className="cinema-btn-primary w-full inline-flex items-center justify-center gap-2 px-3 py-2.5 rounded-xl text-white text-xs font-semibold"
           >
             <Crosshair className="w-3.5 h-3.5" />
             {activeRegions.length > 0 ? 'Change Watermark Box' : 'Select Watermark Area'}
           </button>
 
-          {/* Save per anime toggle */}
-          <div className="p-2.5 rounded-xl bg-surface-850 border border-white/10 space-y-1.5">
-            <label className="flex items-center gap-2 text-xs text-zinc-200 cursor-pointer">
-              <input
-                type="checkbox"
-                checked={saveWmToAnime}
-                onChange={(e) => handleToggleSaveToAnime(e.target.checked)}
-                className="accent-ember-500"
-              />
-              <span>Save box position for this anime</span>
-            </label>
-            <p className="text-[11px] text-zinc-400 leading-snug">
-              {saveWmToAnime
-                ? 'Selected box position is remembered across all episodes of this anime.'
-                : "Don't save: changes apply only to this session and won't overwrite saved boxes."}
-            </p>
-            {tempRegions !== null && (
-              <div className="flex items-center justify-between pt-1 border-t border-white/10 text-[11px]">
-                <span className="text-amber-300 font-medium">Unsaved box active</span>
-                <div className="flex items-center gap-2">
-                  <button
-                    onClick={() => handleToggleSaveToAnime(true)}
-                    className="text-ember-300 hover:text-ember-200 font-medium"
-                  >
-                    Save to Anime
-                  </button>
-                  <button
-                    onClick={() => setTempRegions(null)}
-                    className="text-zinc-400 hover:text-zinc-200"
-                  >
-                    Discard
-                  </button>
+          {!isStandalone && (
+            <div className="p-2.5 rounded-xl bg-surface-850/90 border border-white/[0.08] space-y-1.5">
+              <label className="flex items-center gap-2 text-xs text-zinc-200 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={saveWmToAnime}
+                  onChange={(e) => handleToggleSaveToAnime(e.target.checked)}
+                  className="accent-ember-500"
+                />
+                <span>Save box position for this anime</span>
+              </label>
+              <p className="text-[11px] text-zinc-400 leading-snug">
+                {saveWmToAnime
+                  ? 'Remembered automatically across all episodes of this series.'
+                  : "Don't save: applies only to this session."}
+              </p>
+              {tempRegions !== null && (
+                <div className="flex items-center justify-between pt-1 border-t border-white/10 text-[11px]">
+                  <span className="text-amber-300 font-medium">Unsaved box active</span>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => handleToggleSaveToAnime(true)}
+                      className="text-ember-300 hover:text-ember-200 font-medium"
+                    >
+                      Save
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setTempRegions(null)}
+                      className="text-zinc-400 hover:text-zinc-200"
+                    >
+                      Discard
+                    </button>
+                  </div>
                 </div>
-              </div>
-            )}
-          </div>
+              )}
+            </div>
+          )}
 
-          {/* Removal style */}
           <div>
-            <div className="text-[11px] text-zinc-400 mb-1.5">Removal Style</div>
+            <div className="text-[11px] text-zinc-400 mb-1.5">WebGL Removal Mode</div>
             <div className="grid grid-cols-3 gap-1.5">
               {(
                 [
@@ -1088,10 +1965,17 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
               ).map((m) => (
                 <button
                   key={m.id}
-                  onClick={() => persistAnimeWatermarks(series.watermarks, series.watermarkRemovalEnabled, m.id)}
-                  className={`py-1.5 rounded-lg text-xs font-medium border transition-colors ${
+                  type="button"
+                  onClick={() =>
+                    persistAnimeWatermarks(
+                      series.watermarks,
+                      series.watermarkRemovalEnabled,
+                      m.id
+                    )
+                  }
+                  className={`tactile py-1.5 rounded-lg text-xs font-medium border ${
                     wmMode === m.id
-                      ? 'bg-ember-500/20 border-ember-500 text-ember-300'
+                      ? 'bg-ember-500/20 border-ember-500 text-ember-200'
                       : 'bg-surface-850 border-white/10 text-zinc-400 hover:text-white'
                   }`}
                 >
@@ -1101,7 +1985,6 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
             </div>
           </div>
 
-          {/* Enable / Disable + Clear */}
           <div className="flex items-center justify-between pt-1 border-t border-white/10">
             <label className="flex items-center gap-2 text-xs text-zinc-200 cursor-pointer">
               <input
@@ -1114,10 +1997,11 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
             </label>
             {activeRegions.length > 0 && (
               <button
+                type="button"
                 onClick={handleClearBoxes}
                 className="text-xs text-red-400 hover:text-red-300"
               >
-                {saveWmToAnime ? 'Clear Saved Boxes' : 'Clear Temp Boxes'}
+                Clear
               </button>
             )}
           </div>
@@ -1125,162 +2009,676 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
           {episode.watermarkCleaned && (
             <div className="px-2.5 py-1.5 rounded-lg bg-emerald-500/15 border border-emerald-500/30 text-[11px] text-emerald-300 flex items-center gap-1.5">
               <Check className="w-3.5 h-3.5 shrink-0" />
-              This episode is already Cinema Cleaned!
+              Episode is permanently Cinema Cleaned
             </div>
           )}
 
-          {/* Cinema Clean Permanent Actions */}
-          <div className="space-y-2 pt-1 border-t border-white/10">
-            {isCleaning ? (
-              <button
-                onClick={onCancelClean}
-                className="w-full inline-flex items-center justify-center gap-2 py-2 rounded-xl bg-red-500/25 hover:bg-red-500/40 border border-red-500/50 text-xs font-semibold text-red-100 transition-all"
-              >
-                <Square className="w-3.5 h-3.5 fill-red-400 text-red-400" />
-                Stop Cinema Clean
-              </button>
-            ) : (
-              <>
+          {!isStandalone && (
+            <div className="space-y-2 pt-1 border-t border-white/10">
+              {isCleaning ? (
                 <button
-                  onClick={handleCinemaCleanEpisode}
-                  disabled={isCleaning || isFileMissing}
-                  className="w-full inline-flex items-center justify-center gap-2 py-2 rounded-xl bg-gradient-to-r from-ember-500 to-ember-600 hover:from-ember-400 hover:to-ember-500 text-xs font-semibold text-white disabled:opacity-40 disabled:pointer-events-none transition-all shadow-md shadow-ember-600/25"
+                  type="button"
+                  onClick={onCancelClean}
+                  className="tactile w-full inline-flex items-center justify-center gap-2 py-2 rounded-xl bg-red-500/25 hover:bg-red-500/40 border border-red-500/50 text-xs font-semibold text-red-100"
                 >
-                  <Sparkles className="w-3.5 h-3.5" />
-                  Cinema Clean This Episode (GPU)
+                  <Square className="w-3.5 h-3.5 fill-red-400 text-red-400" />
+                  Stop Cinema Clean
                 </button>
-
-                {series.episodes.length > 1 && (
-                  <button
-                    onClick={handleCinemaCleanAll}
-                    disabled={isCleaning}
-                    className="w-full inline-flex items-center justify-center gap-2 py-2 rounded-xl bg-ember-500/15 hover:bg-ember-500/25 border border-ember-500/35 text-xs font-medium text-ember-200 disabled:opacity-40 disabled:pointer-events-none transition-colors"
-                  >
-                    <Wand2 className="w-3.5 h-3.5 text-ember-400" />
-                    Cinema Clean All ({series.episodes.length} Eps, GPU)
-                  </button>
-                )}
-              </>
-            )}
-
-            <button
-              onClick={handleExportClean}
-              disabled={exporting || !activeRegions.some((r) => r.enabled)}
-              className="w-full inline-flex items-center justify-center gap-2 py-1.5 rounded-xl bg-surface-850 hover:bg-surface-800 border border-white/10 hover:border-ember-500/50 text-[11px] font-medium text-zinc-300 disabled:opacity-40 transition-colors"
-            >
-              {exporting ? (
-                <Loader2 className="w-3 h-3 animate-spin text-ember-400" />
               ) : (
-                <Download className="w-3 h-3 text-ember-400" />
+                <>
+                  <button
+                    type="button"
+                    onClick={handleCinemaCleanEpisode}
+                    disabled={isCleaning || isFileMissing}
+                    className="cinema-btn-primary w-full inline-flex items-center justify-center gap-2 py-2 rounded-xl text-xs font-semibold text-white disabled:opacity-40 disabled:pointer-events-none"
+                  >
+                    <Sparkles className="w-3.5 h-3.5" />
+                    Cinema Clean This Episode (GPU)
+                  </button>
+
+                  {series.episodes.length > 1 && (
+                    <button
+                      type="button"
+                      onClick={handleCinemaCleanAll}
+                      disabled={isCleaning}
+                      className="tactile w-full inline-flex items-center justify-center gap-2 py-2 rounded-xl bg-ember-500/15 hover:bg-ember-500/25 border border-ember-500/35 text-xs font-medium text-ember-200 disabled:opacity-40 disabled:pointer-events-none"
+                    >
+                      <Wand2 className="w-3.5 h-3.5 text-ember-400" />
+                      Cinema Clean All ({series.episodes.length} Eps, GPU)
+                    </button>
+                  )}
+                </>
               )}
-              {exporting ? 'Exporting Copy...' : 'Export Separate Clean Copy...'}
-            </button>
-          </div>
+
+              <button
+                type="button"
+                onClick={handleExportClean}
+                disabled={exporting || !activeRegions.some((r) => r.enabled)}
+                className="tactile w-full inline-flex items-center justify-center gap-2 py-1.5 rounded-xl bg-surface-850 hover:bg-surface-800 border border-white/10 text-[11px] font-medium text-zinc-300 disabled:opacity-40"
+              >
+                {exporting ? (
+                  <Loader2 className="w-3 h-3 animate-spin text-ember-400" />
+                ) : (
+                  <Download className="w-3 h-3 text-ember-400" />
+                )}
+                {exporting ? 'Exporting Copy...' : 'Export Separate Clean Copy...'}
+              </button>
+            </div>
+          )}
         </div>
       )}
 
-      {/* Intro Manual Adjustment Popover */}
-      {!wmEditMode && showIntroPopover && (
+      {/* 2) INTRO & OUTRO STUDIO */}
+      {!wmEditMode && activePanel === 'intro' && (
         <div
           onClick={(e) => e.stopPropagation()}
-          className="absolute top-16 right-5 z-40 w-72 rounded-2xl bg-surface-900/95 backdrop-blur-xl border border-white/15 shadow-2xl p-4 space-y-3"
+          className="cinema-glass-strong animate-popover-in absolute top-16 right-5 z-40 w-80 rounded-2xl p-4 space-y-4"
         >
           <div className="flex items-center justify-between">
             <div className="flex items-center gap-2 text-sm font-semibold text-white">
               <Sparkles className="w-4 h-4 text-ember-400" />
-              Episode Intro
+              Intro & Outro Markers
             </div>
             <button
-              onClick={() => setShowIntroPopover(false)}
+              type="button"
+              onClick={() => setActivePanel(null)}
               className="text-zinc-400 hover:text-white"
             >
               <X className="w-4 h-4" />
             </button>
           </div>
 
-          {episode.intro ? (
-            <div className="p-2.5 rounded-xl bg-ember-500/10 border border-ember-500/25 text-xs text-ember-200 flex items-center justify-between">
-              <span>
-                {formatTime(episode.intro.start)} → {formatTime(episode.intro.end)}
-              </span>
-              <span className="text-[10px] uppercase text-ember-400">
-                {episode.intro.source}
-              </span>
+          {/* Opening Intro */}
+          <div className="space-y-2">
+            <div className="text-[11px] font-semibold uppercase tracking-wider text-amber-300">
+              Opening / Intro (OP)
             </div>
-          ) : (
-            <p className="text-xs text-zinc-400">
-              No intro set yet. Scan intros from the series page or mark manually below.
-            </p>
-          )}
-
-          <div className="grid grid-cols-2 gap-2">
-            <button
-              onClick={setManualIntroStart}
-              className="px-2.5 py-2 rounded-xl bg-surface-850 hover:bg-surface-800 border border-white/10 text-xs text-zinc-200"
-            >
-              Start = {formatTime(currentTime)}
-            </button>
-            <button
-              onClick={setManualIntroEnd}
-              className="px-2.5 py-2 rounded-xl bg-surface-850 hover:bg-surface-800 border border-white/10 text-xs text-zinc-200"
-            >
-              End = {formatTime(currentTime)}
-            </button>
+            {episode.intro ? (
+              <div className="p-2.5 rounded-xl bg-amber-500/12 border border-amber-500/25 text-xs text-amber-200 flex items-center justify-between font-mono tabular-nums">
+                <span>
+                  {formatTime(episode.intro.start)} → {formatTime(episode.intro.end)}
+                </span>
+                <button
+                  type="button"
+                  onClick={clearManualIntro}
+                  className="text-red-400 hover:text-red-300 text-[11px] font-sans"
+                >
+                  Clear
+                </button>
+              </div>
+            ) : (
+              <p className="text-[11px] text-zinc-400">No intro marker set yet.</p>
+            )}
+            <div className="grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                onClick={setManualIntroStart}
+                className="tactile px-2.5 py-2 rounded-xl bg-surface-850 hover:bg-surface-800 border border-white/10 text-xs text-zinc-200 font-mono tabular-nums"
+              >
+                Start = {formatTime(currentTime)}
+              </button>
+              <button
+                type="button"
+                onClick={setManualIntroEnd}
+                className="tactile px-2.5 py-2 rounded-xl bg-surface-850 hover:bg-surface-800 border border-white/10 text-xs text-zinc-200 font-mono tabular-nums"
+              >
+                End = {formatTime(currentTime)}
+              </button>
+            </div>
           </div>
 
-          {episode.intro && (
+          {/* Ending Outro */}
+          <div className="space-y-2 pt-3 border-t border-white/[0.08]">
+            <div className="text-[11px] font-semibold uppercase tracking-wider text-violet-300">
+              Ending / Credits (ED)
+            </div>
+            {episode.outro ? (
+              <div className="p-2.5 rounded-xl bg-violet-500/12 border border-violet-500/25 text-xs text-violet-200 flex items-center justify-between font-mono tabular-nums">
+                <span>Starts at {formatTime(episode.outro.start)}</span>
+                <button
+                  type="button"
+                  onClick={clearManualOutro}
+                  className="text-red-400 hover:text-red-300 text-[11px] font-sans"
+                >
+                  Clear
+                </button>
+              </div>
+            ) : (
+              <p className="text-[11px] text-zinc-400">
+                Mark where end credits begin for instant Next Episode skip.
+              </p>
+            )}
             <button
-              onClick={clearManualIntro}
-              className="w-full py-1.5 text-xs text-red-400 hover:text-red-300"
+              type="button"
+              onClick={setManualOutroStart}
+              className="tactile w-full px-2.5 py-2 rounded-xl bg-surface-850 hover:bg-surface-800 border border-white/10 text-xs text-zinc-200 font-mono tabular-nums"
             >
-              Clear Intro for This Episode
+              Set Credits Start = {formatTime(currentTime)}
             </button>
-          )}
+          </div>
         </div>
       )}
 
-      {/* Episode Drawer */}
-      {!wmEditMode && showEpisodes && (
+      {/* 3) PICTURE & ASPECT STUDIO */}
+      {!wmEditMode && activePanel === 'picture' && (
         <div
           onClick={(e) => e.stopPropagation()}
-          className="absolute top-16 bottom-24 right-5 z-40 w-80 rounded-2xl bg-surface-900/95 backdrop-blur-xl border border-white/15 shadow-2xl flex flex-col overflow-hidden"
+          className="cinema-glass-strong animate-popover-in absolute top-16 right-5 z-40 w-80 rounded-2xl p-4 space-y-4 max-h-[75vh] overflow-y-auto"
         >
-          <div className="px-4 py-3 border-b border-white/10 flex items-center justify-between">
-            <span className="text-xs font-semibold uppercase tracking-wider text-zinc-300">
-              Episodes ({series.episodes.length})
-            </span>
+          <div className="flex items-center justify-between">
+            <div className="flex items-center gap-2 text-sm font-semibold text-white">
+              <SlidersHorizontal className="w-4 h-4 text-ember-400" />
+              Picture & Aspect Studio
+            </div>
             <button
-              onClick={() => setShowEpisodes(false)}
+              type="button"
+              onClick={() => setActivePanel(null)}
               className="text-zinc-400 hover:text-white"
             >
               <X className="w-4 h-4" />
             </button>
           </div>
+
+          {/* 1-Click Color Presets */}
+          <div>
+            <div className="text-[11px] text-zinc-400 mb-1.5">Cinema Presets</div>
+            <div className="grid grid-cols-3 gap-1.5">
+              {(Object.keys(VIDEO_PRESET_FILTERS) as VideoPreset[]).map((key) => {
+                const p = VIDEO_PRESET_FILTERS[key];
+                const active = videoPreset === key;
+                return (
+                  <button
+                    key={key}
+                    type="button"
+                    onClick={() => applyVideoPreset(key)}
+                    title={p.desc}
+                    className={`tactile py-1.5 px-2 rounded-lg text-[11px] font-medium border truncate ${
+                      active
+                        ? 'bg-ember-500/20 border-ember-500 text-ember-200'
+                        : 'bg-surface-850 border-white/10 text-zinc-400 hover:text-white'
+                    }`}
+                  >
+                    {p.label}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* Fine Sliders */}
+          <div className="space-y-2.5">
+            {(
+              [
+                { key: 'brightness', label: 'Brightness', min: 50, max: 160, unit: '%' },
+                { key: 'contrast', label: 'Contrast', min: 50, max: 160, unit: '%' },
+                { key: 'saturate', label: 'Saturation', min: 0, max: 200, unit: '%' },
+                { key: 'warmth', label: 'Eye-Care Warmth', min: 0, max: 60, unit: '%' },
+                { key: 'sharpen', label: 'Anime Crispness', min: 0, max: 100, unit: '%' },
+              ] as const
+            ).map((s) => (
+              <div key={s.key} className="space-y-1">
+                <div className="flex items-center justify-between text-[11px]">
+                  <span className="text-zinc-300">{s.label}</span>
+                  <span className="font-mono tabular-nums text-ember-300">
+                    {videoFilters[s.key]}
+                    {s.unit}
+                  </span>
+                </div>
+                <input
+                  type="range"
+                  min={s.min}
+                  max={s.max}
+                  value={videoFilters[s.key]}
+                  onChange={(e) => updateSingleFilter(s.key, Number(e.target.value))}
+                  className="ember-slider w-full"
+                />
+              </div>
+            ))}
+          </div>
+
+          {/* Aspect Ratio & Transform */}
+          <div className="pt-3 border-t border-white/[0.08] space-y-2.5">
+            <div className="text-[11px] text-zinc-400">Aspect Ratio & Crop</div>
+            <div className="grid grid-cols-5 gap-1">
+              {(
+                [
+                  { id: 'fit', label: 'Fit' },
+                  { id: 'fill', label: 'Crop' },
+                  { id: '16:9', label: '16:9' },
+                  { id: '21:9', label: '21:9' },
+                  { id: 'stretch', label: 'Full' },
+                ] as const
+              ).map((m) => (
+                <button
+                  key={m.id}
+                  type="button"
+                  onClick={() => setAspectMode(m.id)}
+                  className={`tactile py-1.5 rounded-lg text-[10.5px] font-medium border ${
+                    aspectMode === m.id
+                      ? 'bg-ember-500/20 border-ember-500 text-ember-200'
+                      : 'bg-surface-850 border-white/10 text-zinc-400 hover:text-white'
+                  }`}
+                >
+                  {m.label}
+                </button>
+              ))}
+            </div>
+
+            <div className="space-y-1">
+              <div className="flex items-center justify-between text-[11px]">
+                <span className="text-zinc-300">Zoom</span>
+                <span className="font-mono tabular-nums text-ember-300">
+                  {Math.round(videoZoom * 100)}%
+                </span>
+              </div>
+              <input
+                type="range"
+                min={1}
+                max={2}
+                step={0.05}
+                value={videoZoom}
+                onChange={(e) => setVideoZoom(parseFloat(e.target.value))}
+                className="ember-slider w-full"
+              />
+            </div>
+
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setFlipH((f) => !f)}
+                className={`tactile flex-1 inline-flex items-center justify-center gap-1.5 py-1.5 rounded-xl border text-xs ${
+                  flipH
+                    ? 'bg-ember-500/20 border-ember-500 text-ember-200'
+                    : 'bg-surface-850 border-white/10 text-zinc-300'
+                }`}
+              >
+                <FlipHorizontal2 className="w-3.5 h-3.5" />
+                Flip H
+              </button>
+              <button
+                type="button"
+                onClick={() => setRotateDeg((d) => (d + 90) % 360)}
+                className={`tactile flex-1 inline-flex items-center justify-center gap-1.5 py-1.5 rounded-xl border text-xs ${
+                  rotateDeg !== 0
+                    ? 'bg-ember-500/20 border-ember-500 text-ember-200'
+                    : 'bg-surface-850 border-white/10 text-zinc-300'
+                }`}
+              >
+                <RotateCwSquare className="w-3.5 h-3.5" />
+                Rotate {rotateDeg > 0 ? `${rotateDeg}°` : ''}
+              </button>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => {
+                applyVideoPreset('original');
+                setAspectMode('fit');
+                setVideoZoom(1);
+                setFlipH(false);
+                setRotateDeg(0);
+              }}
+              className="w-full py-1.5 text-[11px] text-zinc-400 hover:text-white"
+            >
+              Reset Picture & Geometry
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* 4) BOOKMARKS STUDIO */}
+      {!wmEditMode && activePanel === 'bookmarks' && (
+        <div
+          onClick={(e) => e.stopPropagation()}
+          className="cinema-glass-strong animate-popover-in absolute top-16 right-5 z-40 w-80 rounded-2xl p-4 space-y-3 max-h-[72vh] flex flex-col"
+        >
+          <div className="flex items-center justify-between">
+            <div className="flex items-center gap-2 text-sm font-semibold text-white">
+              <Bookmark className="w-4 h-4 text-ember-400" />
+              Scene Bookmarks
+            </div>
+            <button
+              type="button"
+              onClick={() => setActivePanel(null)}
+              className="text-zinc-400 hover:text-white"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              handleAddBookmark();
+            }}
+            className="flex gap-2"
+          >
+            <input
+              type="text"
+              value={bookmarkLabel}
+              onChange={(e) => setBookmarkLabel(e.target.value)}
+              placeholder={`Label at ${formatTime(currentTime)}...`}
+              className="flex-1 px-3 py-1.5 rounded-xl bg-surface-850 border border-white/10 text-xs text-white placeholder-zinc-500 focus:outline-none focus:border-ember-500"
+            />
+            <button
+              type="submit"
+              className="cinema-btn-primary px-3 py-1.5 rounded-xl text-white text-xs font-semibold shrink-0"
+            >
+              Pin
+            </button>
+          </form>
+
+          <div className="flex-1 overflow-y-auto space-y-1.5">
+            {(episode.bookmarks || []).length === 0 ? (
+              <div className="py-6 text-center text-xs text-zinc-500">
+                No bookmarks in this episode yet. Press <kbd className="font-mono text-zinc-300">B</kbd> anytime to pin a scene.
+              </div>
+            ) : (
+              (episode.bookmarks || []).map((bm) => (
+                <div
+                  key={bm.id}
+                  onClick={() => seekTo(bm.time)}
+                  className="group flex items-center gap-2.5 p-2 rounded-xl bg-surface-850/75 hover:bg-surface-800 border border-white/[0.06] cursor-pointer"
+                >
+                  {bm.thumbDataUrl && (
+                    <img
+                      src={bm.thumbDataUrl}
+                      alt={bm.label}
+                      className="w-14 aspect-video rounded-md object-cover shrink-0"
+                    />
+                  )}
+                  <div className="flex-1 min-w-0">
+                    <div className="text-xs font-medium text-zinc-100 truncate">{bm.label}</div>
+                    <div className="text-[10.5px] font-mono tabular-nums text-ember-400">
+                      {formatTime(bm.time)}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={async (e) => {
+                      e.stopPropagation();
+                      const updated = await window.emberAPI.removeBookmark(
+                        series.id,
+                        episode.id,
+                        bm.id
+                      );
+                      if (updated) onSeriesUpdated(updated);
+                    }}
+                    className="p-1 text-zinc-500 hover:text-red-400 opacity-0 group-hover:opacity-100"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              ))
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* 5) TOOLS & SLEEP TIMER POPOVER */}
+      {!wmEditMode && activePanel === 'tools' && (
+        <div
+          onClick={(e) => e.stopPropagation()}
+          className="cinema-glass-strong animate-popover-in absolute top-16 right-5 z-40 w-72 rounded-2xl p-4 space-y-3.5"
+        >
+          <div className="flex items-center justify-between">
+            <span className="text-sm font-semibold text-white">Cinema Tools</span>
+            <button
+              type="button"
+              onClick={() => setActivePanel(null)}
+              className="text-zinc-400 hover:text-white"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+
+          {/* A-B Repeat */}
+          <div className="space-y-1.5">
+            <div className="flex items-center justify-between text-[11px] text-zinc-400">
+              <span className="inline-flex items-center gap-1.5">
+                <Repeat className="w-3.5 h-3.5 text-emerald-400" /> A–B Scene Loop
+              </span>
+              {loopA !== null && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setLoopA(null);
+                    setLoopB(null);
+                  }}
+                  className="text-red-400 hover:text-red-300"
+                >
+                  Clear
+                </button>
+              )}
+            </div>
+            <div className="grid grid-cols-2 gap-1.5">
+              <button
+                type="button"
+                onClick={() => setLoopA(currentTime)}
+                className="tactile py-1.5 rounded-xl bg-surface-850 hover:bg-surface-800 border border-white/10 text-xs font-mono text-zinc-200"
+              >
+                {loopA !== null ? `A: ${formatTime(loopA)}` : 'Set Point A'}
+              </button>
+              <button
+                type="button"
+                onClick={() => setLoopB(currentTime)}
+                disabled={loopA === null || currentTime <= loopA}
+                className="tactile py-1.5 rounded-xl bg-surface-850 hover:bg-surface-800 border border-white/10 text-xs font-mono text-zinc-200 disabled:opacity-40"
+              >
+                {loopB !== null ? `B: ${formatTime(loopB)}` : 'Set Point B'}
+              </button>
+            </div>
+          </div>
+
+          {/* Sleep Timer */}
+          <div className="space-y-1.5 pt-2 border-t border-white/[0.08]">
+            <div className="flex items-center justify-between text-[11px] text-zinc-400">
+              <span className="inline-flex items-center gap-1.5">
+                <Moon className="w-3.5 h-3.5 text-violet-400" /> Sleep Timer
+              </span>
+              {(sleepTimerEndsAt || sleepOnEpEnd) && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSleepTimerEndsAt(null);
+                    setSleepOnEpEnd(false);
+                  }}
+                  className="text-red-400"
+                >
+                  Off
+                </button>
+              )}
+            </div>
+            <div className="grid grid-cols-3 gap-1.5">
+              {[15, 30, 45, 60].map((mins) => (
+                <button
+                  key={mins}
+                  type="button"
+                  onClick={() => {
+                    setSleepOnEpEnd(false);
+                    setSleepTimerEndsAt(Date.now() + mins * 60000);
+                    showSeekFlash(`Sleep in ${mins}m`);
+                  }}
+                  className="tactile py-1.5 rounded-xl bg-surface-850 hover:bg-surface-800 border border-white/10 text-xs text-zinc-200 font-mono"
+                >
+                  {mins}m
+                </button>
+              ))}
+              <button
+                type="button"
+                onClick={() => {
+                  setSleepTimerEndsAt(null);
+                  setSleepOnEpEnd((s) => !s);
+                  showSeekFlash(sleepOnEpEnd ? 'Sleep Off' : 'Sleep at Ep End');
+                }}
+                className={`tactile col-span-2 py-1.5 rounded-xl border text-xs ${
+                  sleepOnEpEnd
+                    ? 'bg-violet-500/20 border-violet-500 text-violet-200'
+                    : 'bg-surface-850 border-white/10 text-zinc-200'
+                }`}
+              >
+                End of Episode
+              </button>
+            </div>
+          </div>
+
+          {/* Quick Utility Buttons */}
+          <div className="space-y-1 pt-2 border-t border-white/[0.08]">
+            <button
+              type="button"
+              onClick={() =>
+                onUpdateSettings({ ambilightEnabled: !settings.ambilightEnabled })
+              }
+              className="w-full px-3 py-2 rounded-xl hover:bg-white/[0.06] flex items-center justify-between text-xs text-zinc-200"
+            >
+              <span className="inline-flex items-center gap-2">
+                <Sun className="w-3.5 h-3.5 text-ember-400" />
+                Ambilight Cinema Glow
+              </span>
+              <span
+                className={`text-[10px] font-bold px-1.5 py-0.5 rounded ${
+                  settings.ambilightEnabled
+                    ? 'bg-ember-500/25 text-ember-300'
+                    : 'bg-white/10 text-zinc-500'
+                }`}
+              >
+                {settings.ambilightEnabled ? 'ON' : 'OFF'}
+              </span>
+            </button>
+
+            {onToggleAlwaysOnTop && (
+              <button
+                type="button"
+                onClick={onToggleAlwaysOnTop}
+                className="w-full px-3 py-2 rounded-xl hover:bg-white/[0.06] flex items-center justify-between text-xs text-zinc-200"
+              >
+                <span className="inline-flex items-center gap-2">
+                  <Pin className="w-3.5 h-3.5 text-ember-400" />
+                  Always on Top (T)
+                </span>
+                <span
+                  className={`text-[10px] font-bold px-1.5 py-0.5 rounded ${
+                    alwaysOnTop
+                      ? 'bg-ember-500/25 text-ember-300'
+                      : 'bg-white/10 text-zinc-500'
+                  }`}
+                >
+                  {alwaysOnTop ? 'ON' : 'OFF'}
+                </span>
+              </button>
+            )}
+
+            {!isStandalone && (
+              <button
+                type="button"
+                onClick={handleSetFrameAsCover}
+                className="w-full px-3 py-2 rounded-xl hover:bg-white/[0.06] flex items-center gap-2 text-xs text-zinc-200"
+              >
+                <ImageIcon className="w-3.5 h-3.5 text-ember-400" />
+                Use Current Frame as Series Cover
+              </button>
+            )}
+
+            <button
+              type="button"
+              onClick={() => window.emberAPI.revealPath(episode.filePath)}
+              className="w-full px-3 py-2 rounded-xl hover:bg-white/[0.06] flex items-center gap-2 text-xs text-zinc-200"
+            >
+              <FolderOpen className="w-3.5 h-3.5 text-zinc-400" />
+              Show File in Explorer
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                setShowStatsHud((s) => !s);
+                setActivePanel(null);
+              }}
+              className="w-full px-3 py-2 rounded-xl hover:bg-white/[0.06] flex items-center gap-2 text-xs text-zinc-200"
+            >
+              <Activity className="w-3.5 h-3.5 text-zinc-400" />
+              Technical Stats HUD (Tab)
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                setShowShortcuts(true);
+                setActivePanel(null);
+              }}
+              className="w-full px-3 py-2 rounded-xl hover:bg-white/[0.06] flex items-center gap-2 text-xs text-zinc-200"
+            >
+              <Keyboard className="w-3.5 h-3.5 text-zinc-400" />
+              Keyboard Shortcuts (?)
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* 6) EPISODES DRAWER */}
+      {!wmEditMode && activePanel === 'episodes' && (
+        <div
+          onClick={(e) => e.stopPropagation()}
+          className="cinema-glass-strong animate-slide-right-in absolute top-16 bottom-28 right-5 z-40 w-80 rounded-2xl flex flex-col overflow-hidden"
+        >
+          <div className="px-4 py-3 border-b border-white/[0.08] flex items-center justify-between">
+            <span className="text-xs font-bold uppercase tracking-[0.1em] text-zinc-200">
+              Episodes ({series.episodes.length})
+            </span>
+            <button
+              type="button"
+              onClick={() => setActivePanel(null)}
+              className="text-zinc-400 hover:text-white"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+
+          {series.episodes.length > 8 && (
+            <div className="p-2.5 border-b border-white/[0.06]">
+              <div className="relative">
+                <Search className="w-3.5 h-3.5 text-zinc-500 absolute left-2.5 top-1/2 -translate-y-1/2" />
+                <input
+                  type="text"
+                  value={epDrawerSearch}
+                  onChange={(e) => setEpDrawerSearch(e.target.value)}
+                  placeholder="Jump to episode..."
+                  className="w-full pl-8 pr-2.5 py-1.5 rounded-lg bg-surface-950/80 border border-white/10 text-xs text-white placeholder-zinc-500 focus:outline-none focus:border-ember-500"
+                />
+              </div>
+            </div>
+          )}
+
           <div className="flex-1 overflow-y-auto divide-y divide-white/[0.05]">
-            {series.episodes.map((ep, idx) => {
+            {filteredDrawerEpisodes.map((ep, idx) => {
               const active = ep.id === episode.id;
-              const prevSeason = idx > 0 ? series.episodes[idx - 1].season : undefined;
+              const prevSeason = idx > 0 ? filteredDrawerEpisodes[idx - 1].season : undefined;
               const showSeasonHeader = ep.season && ep.season !== prevSeason;
+              const pct =
+                ep.duration > 0
+                  ? Math.min(100, Math.round((ep.lastPosition / ep.duration) * 100))
+                  : 0;
               return (
                 <React.Fragment key={ep.id}>
                   {showSeasonHeader && (
-                    <div className="px-4 py-1.5 bg-surface-950/90 text-[10px] font-bold uppercase tracking-wider text-ember-400 sticky top-0 z-10">
+                    <div className="px-4 py-1.5 bg-surface-950/95 text-[10px] font-bold uppercase tracking-[0.12em] text-ember-400 sticky top-0 z-10">
                       {ep.season}
                     </div>
                   )}
                   <button
+                    type="button"
                     onClick={() => {
                       onSelectEpisode(ep);
-                      setShowEpisodes(false);
+                      setActivePanel(null);
                     }}
                     className={`w-full text-left px-4 py-3 flex items-center gap-3 transition-colors ${
                       active
-                        ? 'bg-ember-500/20 text-ember-200'
-                        : 'hover:bg-white/5 text-zinc-300'
+                        ? 'bg-ember-500/20 text-ember-100'
+                        : 'hover:bg-white/[0.05] text-zinc-300'
                     }`}
                   >
                     <span
-                      className={`text-xs font-bold shrink-0 ${
+                      className={`font-mono text-xs font-bold shrink-0 tabular-nums ${
                         active ? 'text-ember-400' : 'text-zinc-500'
                       }`}
                     >
@@ -1288,12 +2686,20 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
                     </span>
                     <div className="min-w-0 flex-1">
                       <div className="text-xs font-medium truncate">{ep.title}</div>
-                      <div className="text-[10px] text-zinc-500 mt-0.5">
+                      <div className="text-[10px] text-zinc-500 mt-0.5 font-mono tabular-nums">
                         {ep.duration > 0 ? formatTime(ep.duration) : '--:--'}
-                        {ep.watermarkCleaned ? ' • Cinema Clean' : ''}
-                        {ep.intro ? ' • Intro Ready' : ''}
+                        {ep.watermarkCleaned ? ' • Clean' : ''}
+                        {ep.intro ? ' • OP' : ''}
                       </div>
+                      {pct > 0 && !ep.watched && (
+                        <div className="mt-1.5 h-0.5 w-full rounded-full bg-white/10 overflow-hidden">
+                          <div className="h-full bg-ember-500" style={{ width: `${pct}%` }} />
+                        </div>
+                      )}
                     </div>
+                    {ep.watched && (
+                      <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                    )}
                   </button>
                 </React.Fragment>
               );
@@ -1302,258 +2708,576 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
         </div>
       )}
 
-      {/* Bottom Controls Bar */}
+      {/* ====================================================================
+          BOTTOM FLOATING CINEMA DOCK
+         ==================================================================== */}
       {!wmEditMode && (
-      <div
-        onClick={(e) => e.stopPropagation()}
-        className={`absolute bottom-0 inset-x-0 z-30 bg-gradient-to-t from-black/95 via-black/75 to-transparent px-5 pt-10 pb-4 transition-opacity duration-200 ${
-          controlsVisible ? 'opacity-100' : 'opacity-0 pointer-events-none'
-        }`}
-      >
-        {/* Timeline / Seekbar with Intro highlight */}
-        <div className="relative group mb-3 flex items-center">
-          <div
-            onClick={(e) => {
-              const rect = e.currentTarget.getBoundingClientRect();
-              const ratio = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
-              seekTo(ratio * duration);
-            }}
-            className="relative w-full h-1.5 group-hover:h-2.5 bg-white/20 rounded-full cursor-pointer transition-all overflow-visible"
-          >
-            {/* Highlighted Intro Region */}
-            {episode.intro && introWidthPct > 0 && (
+        <div
+          onClick={(e) => e.stopPropagation()}
+          className={`absolute bottom-0 inset-x-0 z-30 bg-gradient-to-t from-black/95 via-black/75 to-transparent px-5 pt-10 pb-4 transition-opacity duration-200 ${
+            controlsVisible ? 'opacity-100' : 'opacity-0 pointer-events-none'
+          }`}
+        >
+          {/* Smart Hover-Expandable Timeline Scrubber with Live Frame Preview */}
+          <div className="relative mb-2.5">
+            {/* Hover Frame Preview Card */}
+            {hoverTime !== null && duration > 0 && (
               <div
-                style={{
-                  left: `${introStartPct}%`,
-                  width: `${introWidthPct}%`,
-                }}
-                className="absolute top-0 bottom-0 bg-amber-400/75 rounded-full pointer-events-none"
-                title={`Intro: ${formatTime(episode.intro.start)} – ${formatTime(episode.intro.end)}`}
-              />
-            )}
-
-            {/* Played progress */}
-            <div
-              style={{ width: `${progressPct}%` }}
-              className="absolute top-0 bottom-0 left-0 bg-gradient-to-r from-ember-600 to-ember-400 rounded-full pointer-events-none"
-            >
-              <div className="absolute right-0 top-1/2 -translate-y-1/2 translate-x-1/2 w-3.5 h-3.5 rounded-full bg-ember-400 shadow-[0_0_10px_rgba(249,93,22,0.9)] opacity-0 group-hover:opacity-100 transition-opacity" />
-            </div>
-          </div>
-        </div>
-
-        {/* Main Controls Row */}
-        <div className="flex items-center justify-between gap-4">
-          {/* Left: Prev, SkipBack, Play/Pause, SkipFwd, Next, Volume, Time */}
-          <div className="flex items-center gap-2">
-            <button
-              onClick={() => prevEp && onSelectEpisode(prevEp)}
-              disabled={!prevEp}
-              className="p-2 rounded-lg text-zinc-300 hover:text-white hover:bg-white/10 disabled:opacity-30 transition-colors"
-              title="Previous Episode (P)"
-            >
-              <SkipBack className="w-4 h-4" />
-            </button>
-
-            <button
-              onClick={() => skipBy(-settings.seekSeconds)}
-              className="relative p-2 rounded-lg text-zinc-200 hover:text-ember-400 hover:bg-white/10 transition-colors flex items-center gap-0.5"
-              title={`Rewind ${settings.seekSeconds}s (←)`}
-            >
-              <RotateCcw className="w-4 h-4" />
-              <span className="text-[10px] font-bold">{settings.seekSeconds}</span>
-            </button>
-
-            <button
-              onClick={togglePlay}
-              className="w-10 h-10 rounded-full bg-ember-500 hover:bg-ember-400 text-white flex items-center justify-center shadow-lg shadow-ember-600/40 transition-all active:scale-95"
-              title="Play / Pause (Space)"
-            >
-              {playing ? (
-                <Pause className="w-4 h-4 fill-white" />
-              ) : (
-                <Play className="w-4 h-4 fill-white ml-0.5" />
-              )}
-            </button>
-
-            <button
-              onClick={() => skipBy(settings.seekSeconds)}
-              className="relative p-2 rounded-lg text-zinc-200 hover:text-ember-400 hover:bg-white/10 transition-colors flex items-center gap-0.5"
-              title={`Forward ${settings.seekSeconds}s (→)`}
-            >
-              <span className="text-[10px] font-bold">{settings.seekSeconds}</span>
-              <RotateCw className="w-4 h-4" />
-            </button>
-
-            <button
-              onClick={() => nextEp && onSelectEpisode(nextEp)}
-              disabled={!nextEp}
-              className="p-2 rounded-lg text-zinc-300 hover:text-white hover:bg-white/10 disabled:opacity-30 transition-colors"
-              title="Next Episode (N)"
-            >
-              <SkipForward className="w-4 h-4" />
-            </button>
-
-            {/* Volume */}
-            <div className="flex items-center gap-1.5 ml-2">
-              <button
-                onClick={() => setMuted((m) => !m)}
-                className="p-1.5 rounded-lg text-zinc-300 hover:text-white"
-                title="Mute (M)"
+                style={{ left: `${Math.max(9, Math.min(91, hoverPct))}%` }}
+                className="pointer-events-none absolute bottom-7 -translate-x-1/2 z-40 flex flex-col items-center"
               >
-                {muted || volume === 0 ? (
-                  <VolumeX className="w-4 h-4 text-zinc-400" />
-                ) : (
-                  <Volume2 className="w-4 h-4" />
-                )}
-              </button>
-              <input
-                type="range"
-                min={0}
-                max={1}
-                step={0.05}
-                value={muted ? 0 : volume}
-                onChange={(e) => {
-                  setMuted(false);
-                  setVolume(parseFloat(e.target.value));
-                }}
-                className="ember-slider w-20"
-              />
-            </div>
-
-            {/* Timestamp */}
-            <div className="ml-2 text-xs font-mono text-zinc-300">
-              <span>{formatTime(currentTime)}</span>
-              <span className="text-zinc-500 mx-1">/</span>
-              <span className="text-zinc-400">{formatTime(duration)}</span>
-            </div>
-          </div>
-
-          {/* Right: Speed, Audio Track, Subtitles, Fullscreen */}
-          <div className="flex items-center gap-1.5 relative">
-            {/* Playback speed */}
-            <button
-              onClick={() => {
-                const speeds = [0.5, 0.75, 1, 1.25, 1.5, 2];
-                const next = speeds[(speeds.indexOf(playbackRate) + 1) % speeds.length];
-                setPlaybackRate(next);
-              }}
-              className="px-2.5 py-1.5 rounded-lg text-xs font-mono text-zinc-300 hover:text-white hover:bg-white/10"
-              title="Playback Speed"
-            >
-              {playbackRate}x
-            </button>
-
-            {/* Audio Tracks */}
-            {mediaInfo && mediaInfo.audioTracks.length > 1 && (
-              <div className="relative">
-                <button
-                  onClick={() => {
-                    setShowAudioMenu((v) => !v);
-                    setShowSubMenu(false);
-                  }}
-                  className="p-2 rounded-lg text-zinc-300 hover:text-ember-400 hover:bg-white/10"
-                  title="Audio Tracks"
-                >
-                  <AudioLines className="w-4 h-4" />
-                </button>
-                {showAudioMenu && (
-                  <div className="absolute bottom-11 right-0 w-56 rounded-xl bg-surface-900/95 border border-white/15 shadow-2xl py-1.5 z-50">
-                    <div className="px-3 py-1 text-[10px] uppercase tracking-wider text-zinc-500">
-                      Audio Track
+                <div className="cinema-glass-strong rounded-xl overflow-hidden p-1 shadow-2xl">
+                  {scrubPreviewUrl && (
+                    <div className="w-40 aspect-video rounded-lg overflow-hidden bg-surface-950 mb-1">
+                      <img
+                        src={scrubPreviewUrl}
+                        alt=""
+                        className="w-full h-full object-cover"
+                      />
                     </div>
-                    {mediaInfo.audioTracks.map((t) => (
-                      <button
-                        key={t.index}
-                        onClick={() => handleSelectAudio(t.index)}
-                        className="w-full px-3 py-1.5 text-left text-xs text-zinc-200 hover:bg-white/10 flex items-center justify-between"
-                      >
-                        <span className="truncate">{t.title}</span>
-                        {selectedAudioTrack === t.index && (
-                          <Check className="w-3.5 h-3.5 text-ember-400 shrink-0" />
-                        )}
-                      </button>
-                    ))}
+                  )}
+                  <div className="text-center font-mono tabular-nums text-[11px] font-semibold text-white px-2 pb-0.5">
+                    {formatTime(hoverTime)}
                   </div>
-                )}
+                </div>
               </div>
             )}
 
-            {/* Subtitles */}
-            <div className="relative">
-              <button
-                onClick={() => {
-                  setShowSubMenu((v) => !v);
-                  setShowAudioMenu(false);
-                }}
-                className={`p-2 rounded-lg hover:bg-white/10 ${
-                  selectedSubTrack !== -1 ? 'text-ember-400' : 'text-zinc-300 hover:text-white'
-                }`}
-                title="Subtitles"
-              >
-                <Subtitles className="w-4 h-4" />
-              </button>
-              {showSubMenu && (
-                <div className="absolute bottom-11 right-0 w-60 rounded-xl bg-surface-900/95 border border-white/15 shadow-2xl py-1.5 z-50">
-                  <div className="px-3 py-1 text-[10px] uppercase tracking-wider text-zinc-500">
-                    Subtitles
-                  </div>
-                  <button
-                    onClick={() => {
-                      setSelectedSubTrack(-1);
-                      setShowSubMenu(false);
+            <div
+              onMouseMove={(e) => {
+                const rect = e.currentTarget.getBoundingClientRect();
+                const ratio = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+                setHoverPct(ratio * 100);
+                setHoverTime(ratio * duration);
+              }}
+              onMouseLeave={() => setHoverTime(null)}
+              onClick={(e) => {
+                const rect = e.currentTarget.getBoundingClientRect();
+                const ratio = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+                seekTo(ratio * duration);
+              }}
+              className="group py-2.5 cursor-pointer"
+            >
+              <div className="relative w-full h-1.5 group-hover:h-2.5 bg-white/20 rounded-full transition-all duration-150 overflow-visible">
+                {/* Hover ghost progress */}
+                {hoverTime !== null && (
+                  <div
+                    style={{ width: `${hoverPct}%` }}
+                    className="absolute inset-y-0 left-0 bg-white/20 rounded-full pointer-events-none"
+                  />
+                )}
+
+                {/* Highlighted Intro Region (Amber) */}
+                {episode.intro && introWidthPct > 0 && (
+                  <div
+                    style={{ left: `${introStartPct}%`, width: `${introWidthPct}%` }}
+                    className="absolute inset-y-0 bg-amber-400/80 rounded-full pointer-events-none"
+                    title={`Intro: ${formatTime(episode.intro.start)} – ${formatTime(episode.intro.end)}`}
+                  />
+                )}
+
+                {/* Highlighted Outro Region (Violet) */}
+                {episode.outro && outroWidthPct > 0 && (
+                  <div
+                    style={{ left: `${outroStartPct}%`, width: `${outroWidthPct}%` }}
+                    className="absolute inset-y-0 bg-violet-400/75 rounded-full pointer-events-none"
+                    title={`Credits: ${formatTime(episode.outro.start)}`}
+                  />
+                )}
+
+                {/* Highlighted A-B Loop Range (Emerald) */}
+                {loopA !== null && duration > 0 && (
+                  <div
+                    style={{
+                      left: `${(loopA / duration) * 100}%`,
+                      width:
+                        loopB !== null
+                          ? `${Math.max(0.5, ((loopB - loopA) / duration) * 100)}%`
+                          : '3px',
                     }}
-                    className="w-full px-3 py-1.5 text-left text-xs text-zinc-200 hover:bg-white/10 flex items-center justify-between"
-                  >
-                    <span>Off</span>
-                    {selectedSubTrack === -1 && (
-                      <Check className="w-3.5 h-3.5 text-ember-400" />
-                    )}
-                  </button>
-                  {mediaInfo?.subtitleTracks
-                    .filter((t) => t.isText)
-                    .map((t) => (
-                      <button
-                        key={t.index}
-                        onClick={() => {
-                          setSelectedSubTrack(t.index);
-                          setShowSubMenu(false);
-                        }}
-                        className="w-full px-3 py-1.5 text-left text-xs text-zinc-200 hover:bg-white/10 flex items-center justify-between"
-                      >
-                        <span className="truncate">{t.title}</span>
-                        {selectedSubTrack === t.index && (
-                          <Check className="w-3.5 h-3.5 text-ember-400 shrink-0" />
-                        )}
-                      </button>
-                    ))}
-                  <div className="border-t border-white/10 mt-1 pt-1">
-                    <button
-                      onClick={handleLoadExternalSub}
-                      className="w-full px-3 py-1.5 text-left text-xs text-ember-400 hover:bg-white/10"
-                    >
-                      + Load External (.srt / .ass / .vtt)
-                    </button>
-                  </div>
+                    className="absolute inset-y-0 bg-emerald-400/85 rounded-full pointer-events-none"
+                  />
+                )}
+
+                {/* Played Progress */}
+                <div
+                  style={{ width: `${progressPct}%` }}
+                  className="absolute inset-y-0 left-0 bg-gradient-to-r from-ember-600 via-ember-500 to-ember-300 rounded-full pointer-events-none"
+                >
+                  <div className="absolute right-0 top-1/2 -translate-y-1/2 translate-x-1/2 w-3.5 h-3.5 rounded-full bg-white border-2 border-ember-400 shadow-[0_0_12px_rgb(var(--accent-500)/0.95)] opacity-0 group-hover:opacity-100 transition-opacity" />
                 </div>
+
+                {/* Bookmark Pins */}
+                {(episode.bookmarks || []).map((bm) => {
+                  if (duration <= 0) return null;
+                  const pct = (bm.time / duration) * 100;
+                  return (
+                    <button
+                      key={bm.id}
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        seekTo(bm.time);
+                      }}
+                      style={{ left: `${pct}%` }}
+                      title={`${bm.label} (${formatTime(bm.time)})`}
+                      className="absolute top-1/2 -translate-y-1/2 -translate-x-1/2 w-2.5 h-2.5 rounded-full bg-white ring-2 ring-ember-500 hover:scale-125 transition-transform z-10"
+                    />
+                  );
+                })}
+              </div>
+            </div>
+          </div>
+
+          {/* Controls Row */}
+          <div className="flex items-center justify-between gap-3">
+            {/* Left Transport + Volume + Time */}
+            <div className="flex items-center gap-1.5">
+              {!isStandalone && (
+                <button
+                  type="button"
+                  onClick={() => prevEp && onSelectEpisode(prevEp)}
+                  disabled={!prevEp}
+                  className="tactile p-2 rounded-xl text-zinc-300 hover:text-white hover:bg-white/10 disabled:opacity-30"
+                  title="Previous Episode (P)"
+                >
+                  <SkipBack className="w-4 h-4" />
+                </button>
               )}
+
+              <button
+                type="button"
+                onClick={() => skipBy(-settings.seekSeconds)}
+                className="tactile p-2 rounded-xl text-zinc-200 hover:text-ember-300 hover:bg-white/10 flex items-center gap-0.5"
+                title={`Rewind ${settings.seekSeconds}s (←)`}
+              >
+                <RotateCcw className="w-4 h-4" />
+                <span className="text-[10px] font-mono font-bold tabular-nums">
+                  {settings.seekSeconds}
+                </span>
+              </button>
+
+              <button
+                type="button"
+                onClick={togglePlay}
+                className="cinema-btn-primary w-10 h-10 rounded-full text-white flex items-center justify-center"
+                title="Play / Pause (Space)"
+              >
+                {playing ? (
+                  <Pause className="w-4 h-4 fill-white" />
+                ) : (
+                  <Play className="w-4 h-4 fill-white ml-0.5" />
+                )}
+              </button>
+
+              <button
+                type="button"
+                onClick={() => skipBy(settings.seekSeconds)}
+                className="tactile p-2 rounded-xl text-zinc-200 hover:text-ember-300 hover:bg-white/10 flex items-center gap-0.5"
+                title={`Forward ${settings.seekSeconds}s (→)`}
+              >
+                <span className="text-[10px] font-mono font-bold tabular-nums">
+                  {settings.seekSeconds}
+                </span>
+                <RotateCw className="w-4 h-4" />
+              </button>
+
+              {!isStandalone && (
+                <button
+                  type="button"
+                  onClick={() => nextEp && onSelectEpisode(nextEp)}
+                  disabled={!nextEp}
+                  className="tactile p-2 rounded-xl text-zinc-300 hover:text-white hover:bg-white/10 disabled:opacity-30"
+                  title="Next Episode (N)"
+                >
+                  <SkipForward className="w-4 h-4" />
+                </button>
+              )}
+
+              {/* Volume + 200% Boost Slider */}
+              <div className="flex items-center gap-1.5 ml-1.5">
+                <button
+                  type="button"
+                  onClick={() => setMuted((m) => !m)}
+                  className="tactile p-1.5 rounded-lg text-zinc-300 hover:text-white"
+                  title="Mute (M)"
+                >
+                  {muted || volume === 0 ? (
+                    <VolumeX className="w-4 h-4 text-zinc-400" />
+                  ) : (
+                    <Volume2 className={`w-4 h-4 ${volume > 1 ? 'text-ember-400' : ''}`} />
+                  )}
+                </button>
+                <input
+                  type="range"
+                  min={0}
+                  max={2}
+                  step={0.05}
+                  value={muted ? 0 : volume}
+                  onChange={(e) => {
+                    setMuted(false);
+                    setVolume(parseFloat(e.target.value));
+                  }}
+                  className="ember-slider w-20"
+                  title={`Volume: ${Math.round((muted ? 0 : volume) * 100)}% (supports up to 200% boost)`}
+                />
+                {volume > 1 && !muted && (
+                  <span className="font-mono text-[10px] font-bold text-ember-400 tabular-nums">
+                    {Math.round(volume * 100)}%
+                  </span>
+                )}
+              </div>
+
+              {/* Clickable Time / Remaining Toggle */}
+              <button
+                type="button"
+                onClick={() => setShowRemaining((r) => !r)}
+                className="ml-2 px-2 py-1 rounded-lg hover:bg-white/[0.06] text-xs font-mono tabular-nums text-zinc-200"
+                title="Click to toggle remaining time"
+              >
+                <span>{formatTime(currentTime)}</span>
+                <span className="text-zinc-500 mx-1">/</span>
+                <span className="text-zinc-400">
+                  {showRemaining ? `-${formatTime(remainingSec)}` : formatTime(duration)}
+                </span>
+              </button>
             </div>
 
-            {/* Fullscreen */}
-            <button
-              onClick={toggleFullscreen}
-              className="p-2 rounded-lg text-zinc-300 hover:text-white hover:bg-white/10"
-              title="Fullscreen (F)"
-            >
-              {isFullscreen ? (
-                <Minimize className="w-4 h-4" />
-              ) : (
-                <Maximize className="w-4 h-4" />
-              )}
-            </button>
+            {/* Right Cinema Studio Cluster */}
+            <div className="flex items-center gap-1 relative">
+              {/* Screenshot */}
+              <button
+                type="button"
+                onClick={handleTakeScreenshot}
+                className="tactile p-2 rounded-xl text-zinc-300 hover:text-white hover:bg-white/10"
+                title="Capture Full-Res Screenshot (S)"
+              >
+                <Camera className="w-4 h-4" />
+              </button>
+
+              {/* Speed Popover */}
+              <div className="relative">
+                <button
+                  type="button"
+                  onClick={() => togglePanel('speed')}
+                  className={`tactile px-2.5 py-1.5 rounded-xl text-xs font-mono tabular-nums ${
+                    activePanel === 'speed' || playbackRate !== 1
+                      ? 'bg-ember-500/20 text-ember-300'
+                      : 'text-zinc-300 hover:text-white hover:bg-white/10'
+                  }`}
+                  title="Playback Speed ([ / ])"
+                >
+                  {playbackRate}x
+                </button>
+                {activePanel === 'speed' && (
+                  <div className="cinema-glass-strong animate-popover-in absolute bottom-12 right-0 w-60 rounded-2xl p-3.5 space-y-3 z-50">
+                    <div className="flex items-center justify-between text-xs font-semibold text-white">
+                      <span className="inline-flex items-center gap-1.5">
+                        <Gauge className="w-3.5 h-3.5 text-ember-400" /> Speed
+                      </span>
+                      <span className="font-mono text-ember-300 tabular-nums">
+                        {playbackRate.toFixed(2)}x
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      min={0.25}
+                      max={4}
+                      step={0.05}
+                      value={playbackRate}
+                      onChange={(e) => setPlaybackRate(parseFloat(e.target.value))}
+                      className="ember-slider w-full"
+                    />
+                    <div className="grid grid-cols-4 gap-1">
+                      {[0.5, 0.75, 1, 1.25, 1.5, 2, 2.5, 3].map((spd) => (
+                        <button
+                          key={spd}
+                          type="button"
+                          onClick={() => setPlaybackRate(spd)}
+                          className={`tactile py-1 rounded-lg text-[11px] font-mono ${
+                            playbackRate === spd
+                              ? 'bg-ember-500 text-white'
+                              : 'bg-surface-850 text-zinc-300 hover:text-white'
+                          }`}
+                        >
+                          {spd}x
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              {/* Audio Tracks + 6-Band Equalizer Studio */}
+              <div className="relative">
+                <button
+                  type="button"
+                  onClick={() => togglePanel('audio')}
+                  className={`tactile p-2 rounded-xl ${
+                    activePanel === 'audio' || audioPreset !== 'flat'
+                      ? 'bg-ember-500/20 text-ember-300'
+                      : 'text-zinc-300 hover:text-white hover:bg-white/10'
+                  }`}
+                  title="Audio Tracks & 6-Band Equalizer"
+                >
+                  <AudioLines className="w-4 h-4" />
+                </button>
+                {activePanel === 'audio' && (
+                  <div className="cinema-glass-strong animate-popover-in absolute bottom-12 right-0 w-80 rounded-2xl p-4 space-y-3.5 z-50 max-h-[65vh] overflow-y-auto">
+                    <div className="flex items-center justify-between text-xs font-semibold text-white">
+                      <span className="inline-flex items-center gap-1.5">
+                        <AudioLines className="w-3.5 h-3.5 text-ember-400" />
+                        Audio & 6-Band Equalizer
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => applyAudioPreset('flat')}
+                        className="text-[11px] text-zinc-400 hover:text-white font-normal"
+                      >
+                        Reset
+                      </button>
+                    </div>
+
+                    {/* Embedded Audio Tracks */}
+                    {mediaInfo && mediaInfo.audioTracks.length > 1 && (
+                      <div className="space-y-1 pb-2.5 border-b border-white/[0.08]">
+                        <div className="text-[10px] uppercase tracking-wider text-zinc-500">
+                          Audio Track
+                        </div>
+                        {mediaInfo.audioTracks.map((t) => (
+                          <button
+                            key={t.index}
+                            type="button"
+                            onClick={() => handleSelectAudio(t.index)}
+                            className="w-full px-2.5 py-1.5 rounded-lg text-left text-xs text-zinc-200 hover:bg-white/10 flex items-center justify-between"
+                          >
+                            <span className="truncate">{t.title}</span>
+                            {selectedAudioTrack === t.index && (
+                              <Check className="w-3.5 h-3.5 text-ember-400 shrink-0" />
+                            )}
+                          </button>
+                        ))}
+                      </div>
+                    )}
+
+                    {/* EQ Presets */}
+                    <div className="grid grid-cols-3 gap-1.5">
+                      {(Object.keys(AUDIO_PRESET_GAINS) as AudioPreset[]).map((p) => (
+                        <button
+                          key={p}
+                          type="button"
+                          onClick={() => applyAudioPreset(p)}
+                          title={AUDIO_PRESET_GAINS[p].desc}
+                          className={`tactile py-1.5 px-1.5 rounded-lg text-[11px] font-medium border truncate ${
+                            audioPreset === p
+                              ? 'bg-ember-500/20 border-ember-500 text-ember-200'
+                              : 'bg-surface-850 border-white/10 text-zinc-400 hover:text-white'
+                          }`}
+                        >
+                          {AUDIO_PRESET_GAINS[p].label}
+                        </button>
+                      ))}
+                    </div>
+
+                    {/* 6-Band EQ Sliders */}
+                    <div className="space-y-2 pt-1">
+                      {AUDIO_BANDS.map((band, idx) => (
+                        <div key={band.freq} className="flex items-center gap-2.5">
+                          <span className="w-10 text-[10.5px] font-mono text-zinc-400 tabular-nums">
+                            {band.label}
+                          </span>
+                          <input
+                            type="range"
+                            min={-12}
+                            max={12}
+                            step={1}
+                            value={audioEq[idx] || 0}
+                            onChange={(e) => updateEqBand(idx, Number(e.target.value))}
+                            className="ember-slider flex-1"
+                          />
+                          <span className="w-10 text-right text-[10.5px] font-mono text-ember-300 tabular-nums">
+                            {audioEq[idx] > 0 ? `+${audioEq[idx]}` : audioEq[idx]}dB
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              {/* Subtitles Studio (Tracks + Sidecar Auto-Detect + Live Delay Sync + Styling) */}
+              <div className="relative">
+                <button
+                  type="button"
+                  onClick={() => togglePanel('subtitles')}
+                  className={`tactile p-2 rounded-xl ${
+                    activePanel === 'subtitles' || selectedSubTrack !== -1
+                      ? 'bg-ember-500/20 text-ember-300'
+                      : 'text-zinc-300 hover:text-white hover:bg-white/10'
+                  }`}
+                  title="Subtitle Studio (Delay Z/X)"
+                >
+                  <Subtitles className="w-4 h-4" />
+                </button>
+                {activePanel === 'subtitles' && (
+                  <div className="cinema-glass-strong animate-popover-in absolute bottom-12 right-0 w-72 rounded-2xl p-3.5 space-y-3 z-50 max-h-[65vh] overflow-y-auto">
+                    <div className="text-xs font-semibold text-white">Subtitle Studio</div>
+
+                    <div className="space-y-0.5">
+                      <button
+                        type="button"
+                        onClick={() => setSelectedSubTrack(-1)}
+                        className="w-full px-2.5 py-1.5 rounded-lg text-left text-xs text-zinc-200 hover:bg-white/10 flex items-center justify-between"
+                      >
+                        <span>Off</span>
+                        {selectedSubTrack === -1 && (
+                          <Check className="w-3.5 h-3.5 text-ember-400" />
+                        )}
+                      </button>
+
+                      {mediaInfo?.subtitleTracks
+                        .filter((t) => t.isText)
+                        .map((t) => (
+                          <button
+                            key={t.index}
+                            type="button"
+                            onClick={() => {
+                              setSelectedSubTrack(t.index);
+                              setSubDelayMs(0);
+                            }}
+                            className="w-full px-2.5 py-1.5 rounded-lg text-left text-xs text-zinc-200 hover:bg-white/10 flex items-center justify-between"
+                          >
+                            <span className="truncate">{t.title}</span>
+                            {selectedSubTrack === t.index && (
+                              <Check className="w-3.5 h-3.5 text-ember-400 shrink-0" />
+                            )}
+                          </button>
+                        ))}
+
+                      {sidecarSubs.map((sub) => (
+                        <button
+                          key={sub.filePath}
+                          type="button"
+                          onClick={() => {
+                            setExternalSubPath(sub.filePath);
+                            setSelectedSubTrack('external');
+                            setSubDelayMs(0);
+                          }}
+                          className="w-full px-2.5 py-1.5 rounded-lg text-left text-xs text-amber-200 hover:bg-white/10 flex items-center justify-between"
+                        >
+                          <span className="truncate">{sub.label}</span>
+                          {selectedSubTrack === 'external' &&
+                            externalSubPath === sub.filePath && (
+                              <Check className="w-3.5 h-3.5 text-ember-400 shrink-0" />
+                            )}
+                        </button>
+                      ))}
+
+                      <button
+                        type="button"
+                        onClick={handleLoadExternalSub}
+                        className="w-full px-2.5 py-1.5 rounded-lg text-left text-xs text-ember-400 hover:bg-white/10 font-medium"
+                      >
+                        + Load External (.srt / .ass / .vtt)
+                      </button>
+                    </div>
+
+                    {/* Live Subtitle Timing Delay */}
+                    <div className="pt-2.5 border-t border-white/[0.08] space-y-2">
+                      <div className="flex items-center justify-between text-[11px]">
+                        <span className="text-zinc-400">Timing Delay (Z / X)</span>
+                        <span className="font-mono text-ember-300 tabular-nums">
+                          {subDelayMs > 0 ? `+${subDelayMs}` : subDelayMs} ms
+                        </span>
+                      </div>
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => setSubDelayMs((d) => Math.max(-5000, d - 100))}
+                          className="tactile flex-1 py-1 rounded-lg bg-surface-850 hover:bg-surface-800 border border-white/10 text-xs font-mono text-zinc-200"
+                        >
+                          -100ms
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setSubDelayMs(0)}
+                          className="tactile px-2.5 py-1 rounded-lg bg-surface-850 hover:bg-surface-800 border border-white/10 text-[11px] text-zinc-400"
+                        >
+                          0
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setSubDelayMs((d) => Math.min(5000, d + 100))}
+                          className="tactile flex-1 py-1 rounded-lg bg-surface-850 hover:bg-surface-800 border border-white/10 text-xs font-mono text-zinc-200"
+                        >
+                          +100ms
+                        </button>
+                      </div>
+                    </div>
+
+                    {/* Quick Subtitle Size */}
+                    <div className="pt-2.5 border-t border-white/[0.08] space-y-1.5">
+                      <div className="flex items-center justify-between text-[11px]">
+                        <span className="text-zinc-400">Text Size</span>
+                        <span className="font-mono text-ember-300 tabular-nums">
+                          {settings.subtitleStyle.fontSize}%
+                        </span>
+                      </div>
+                      <input
+                        type="range"
+                        min={75}
+                        max={175}
+                        step={5}
+                        value={settings.subtitleStyle.fontSize}
+                        onChange={(e) =>
+                          onUpdateSettings({
+                            subtitleStyle: {
+                              ...settings.subtitleStyle,
+                              fontSize: Number(e.target.value),
+                            },
+                          })
+                        }
+                        className="ember-slider w-full"
+                      />
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              {/* Picture-in-Picture */}
+              <button
+                type="button"
+                onClick={togglePiP}
+                className="tactile p-2 rounded-xl text-zinc-300 hover:text-white hover:bg-white/10"
+                title="Picture-in-Picture (I)"
+              >
+                <PictureInPicture2 className="w-4 h-4" />
+              </button>
+
+              {/* Fullscreen */}
+              <button
+                type="button"
+                onClick={toggleFullscreen}
+                className="tactile p-2 rounded-xl text-zinc-300 hover:text-white hover:bg-white/10"
+                title="Fullscreen (F)"
+              >
+                {isFullscreen ? (
+                  <Minimize className="w-4 h-4" />
+                ) : (
+                  <Maximize className="w-4 h-4" />
+                )}
+              </button>
+            </div>
           </div>
         </div>
-      </div>
+      )}
+
+      {/* Shortcuts Cheat Sheet Overlay */}
+      {showShortcuts && (
+        <ShortcutsOverlay
+          seekSeconds={settings.seekSeconds}
+          onClose={() => setShowShortcuts(false)}
+        />
       )}
     </div>
   );

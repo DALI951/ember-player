@@ -1,21 +1,35 @@
-# Ember Player
+# Ember Player v2.0
 
-A sleek, dark-orange Windows desktop media player built for **Anime & TV Series** with **AI Watermark Removal** and **Automatic Cross-Episode Intro Skipping**.
+A cinema-grade Windows desktop media player engineered for **Anime & TV Series** — featuring a luxury multi-theme Obsidian UI, GPU-accelerated watermark removal, automatic cross-episode intro skipping, real-time Ambilight glow, a 6-band Web Audio equalizer, Subtitle Studio, Scene Bookmarks, Watch Analytics, and an instant Command Palette.
 
-## Features
+## Highlights
 
-- **Anime & Series Library**: Organize your shows in a clean dark-orange library. Add new series by selecting video files from your PC — files are linked in place with zero extra disk space used.
-- **AI Watermark Detection & Live Removal**:
-  - Automatic computer-vision detection of static logos/watermarks across frames.
-  - Manual drag-to-draw, move, and resize watermark boxes directly over the video if fine-tuning is needed.
-  - Real-time 60 FPS WebGL removal (`Smart Inpaint`, `Soft Blur`, or `Edge Patch`) during playback.
-  - Optional one-click **Export Watermark-Free Video** via bundled FFmpeg `delogo`.
-- **Automatic Cross-Episode Intro Detection & Skip**:
-  - Scans audio fingerprints across episodes in a series to find repeated opening sequences — even when episodes have different cold-open lengths.
-  - Auto-skips intros with an instant **Undo** toast, or switch to a manual **Skip Intro** button in Settings.
-- **Full Media Player Support**:
-  - Plays **MKV, MP4, HEVC, WebM, AVI, MOV** with embedded multi-audio tracks and subtitles (ASS/SRT/VTT) plus external subtitle loading.
-  - Play/Pause, configurable forward/backward skip (default 10s), Previous/Next episode, playback speed, volume, fullscreen, and keyboard shortcuts.
+### Luxury Cinema Design & Atmosphere
+- **5 OKLCH-Calibrated Cinema Themes**: Switch instantly between **Ember Obsidian**, **Cinema Gold**, **Sakura Crimson**, **Cyber Cyan**, and **Pure OLED**.
+- **Apple TV+ / Infuse-Inspired Library Hub**: Full-bleed ambient blurred hero spotlight carousel, Continue Watching rail, Cinema/Compact/List view switcher, multi-criteria sorting, Favorites, 5-star ratings, custom tags, personal notes, and custom cover artwork (upload any image or grab any playing video frame).
+- **Instant Command Palette (`Ctrl+K`)**: Jump straight to any series, episode, bookmarked moment, theme, or action from anywhere.
+- **Drag & Drop Everywhere**: Drop folders to import seasons, drop single videos for instant Quick Play, drop `.srt`/`.ass`/`.vtt` subtitles onto the player, or drop cover artwork onto a series.
+
+### Ultimate Cinema Video Player
+- **Real-Time Ambilight Cinema Glow**: Live edge-sampled theater glow behind the frame.
+- **Hover-Expandable Timeline Scrubber**: Live FFmpeg frame thumbnail previews on hover plus colored timeline markers for Opening Intro (amber), Ending Credits (violet), A–B Loop (emerald), and Scene Bookmarks.
+- **GPU Watermark Studio & Cinema Clean**:
+  - Clean full-screen drag-to-draw watermark box selection saved per anime (or session-only).
+  - Real-time 60 FPS WebGL removal (`Cinema Inpaint`, `Soft Blur`, `Edge Patch`).
+  - Permanent GPU-accelerated Cinema Clean (NVENC / AMF / QSV with CPU fallback) for single episodes or entire series, with single-job protection and instant **Stop/Cancel**.
+- **Auto Intro & Outro Skipping**:
+  - Cross-episode audio fingerprinting with strict no-intro protection, auto-skip with **Undo** toast, manual OP/ED markers, and a Netflix-style **Up-Next** countdown overlay.
+- **6-Band Web Audio Equalizer & 200% Volume Boost**:
+  - Presets (`Flat`, `Anime / Cinema`, `Vocal Clarity`, `Bass Punch`, `Night Mode` with dynamic range compression) + custom 6-band sliders and pre-amp boost up to 200%.
+- **Picture & Aspect Studio**:
+  - Real-time color presets (`Anime Vivid`, `Cinema Film`, `OLED Deep`, `Night Comfort`, `HDR Pop`), brightness/contrast/saturation/warmth/crispness sliders, aspect ratio modes (`Fit`, `Crop`, `16:9`, `21:9`, `Stretch`), zoom (100%–200%), flip, and rotate.
+- **Subtitle Studio**:
+  - Auto-detects embedded subtitles and sidecar `.srt`/`.ass`/`.vtt` files in the video folder.
+  - Real-time millisecond delay shifting (`Z` / `X`) and customizable font size, color, typeface, and backdrop opacity.
+- **Prosumer Power Ergonomics**:
+  - Full-resolution PNG screenshots (`S`), frame-by-frame stepping (`,` / `.`), A–B scene looping (`L`), scene bookmarks with thumbnails (`B`), Sleep Timer, Always-on-Top (`T`), Picture-in-Picture (`I`), Technical Stats HUD (`Tab`), and Shortcuts Cheat Sheet (`?`).
+- **Watch Statistics & Metadata Protection**:
+  - 14-day watch activity chart, watch streaks, resolution breakdown, automatic dual-location library mirroring (`~/.ember-player/library.json`), manual backup export/restore, folder relocation for moved files, and in-app GitHub Releases auto-updater.
 
 ## Installation
 

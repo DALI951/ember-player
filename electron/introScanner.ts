@@ -46,11 +46,15 @@ function extractAudioPcm(
     ];
 
     const proc = spawn(ffmpeg, args, { windowsHide: true });
-    cancelToken?.track(proc);
+    cancelToken?.registerProcess(proc);
     const chunks: Buffer[] = [];
     proc.stdout.on('data', (c: Buffer) => chunks.push(c));
-    proc.on('error', reject);
+    proc.on('error', (err) => {
+      cancelToken?.unregisterProcess(proc);
+      reject(err);
+    });
     proc.on('close', () => {
+      cancelToken?.unregisterProcess(proc);
       if (cancelToken?.cancelled) return reject(new CancelledError());
       const buf = Buffer.concat(chunks);
       const samples = Math.floor(buf.length / 2);
