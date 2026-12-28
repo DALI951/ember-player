@@ -185,6 +185,47 @@ export interface EmberAPI {
   toggleFullscreen: () => Promise<boolean>;
   setAlwaysOnTop: (flag: boolean) => Promise<boolean>;
   isAlwaysOnTop: () => Promise<boolean>;
+  argonNotifyReady: () => void;
+  argonReportState: (state: {
+    view: {
+      kind: string;
+      section?: string;
+      seriesId?: string;
+      seriesTitle?: string;
+      episodeId?: string;
+      episodeNumber?: number;
+      episodeTitle?: string;
+      filePath?: string;
+    };
+    playback?: {
+      playing: boolean;
+      currentTime: number;
+      duration: number;
+      volume: number;
+      muted: boolean;
+      playbackRate: number;
+      isFullscreen: boolean;
+      hasIntro: boolean;
+    };
+  }) => void;
+  onArgonUiCommand: (
+    cb: (req: {
+      requestId: string;
+      action: string;
+      payload: Record<string, unknown>;
+    }) => void
+  ) => () => void;
+  argonRespondUiCommand: (
+    requestId: string,
+    result: {
+      ok: boolean;
+      message?: string;
+      data?: Record<string, unknown>;
+      error?: string;
+      statusCode?: number;
+    }
+  ) => void;
+  onArgonLibraryChanged: (cb: () => void) => () => void;
 }
 
 const api: EmberAPI = {
@@ -302,6 +343,24 @@ const api: EmberAPI = {
   toggleFullscreen: () => ipcRenderer.invoke('window:toggle-fullscreen'),
   setAlwaysOnTop: (flag) => ipcRenderer.invoke('window:set-always-on-top', flag),
   isAlwaysOnTop: () => ipcRenderer.invoke('window:is-always-on-top'),
+  argonNotifyReady: () => ipcRenderer.send('argon:renderer-ready'),
+  argonReportState: (state) => ipcRenderer.send('argon:state-update', state),
+  onArgonUiCommand: (cb) => {
+    const listener = (
+      _: unknown,
+      req: { requestId: string; action: string; payload: Record<string, unknown> }
+    ) => cb(req);
+    ipcRenderer.on('argon:ui-command', listener);
+    return () => ipcRenderer.removeListener('argon:ui-command', listener);
+  },
+  argonRespondUiCommand: (requestId, result) => {
+    ipcRenderer.send(`argon:ui-command-result:${requestId}`, result);
+  },
+  onArgonLibraryChanged: (cb) => {
+    const listener = () => cb();
+    ipcRenderer.on('argon:library-changed', listener);
+    return () => ipcRenderer.removeListener('argon:library-changed', listener);
+  },
 };
 
 contextBridge.exposeInMainWorld('emberAPI', api);

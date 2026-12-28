@@ -95,6 +95,29 @@ export const App: React.FC = () => {
   const updateLockRef = useRef(false);
   const [updateInfo, setUpdateInfo] = useState<UpdateInfo | null>(null);
   const [dragOverApp, setDragOverApp] = useState(false);
+  const argonPlayerHandlerRef = useRef<
+    | ((
+        action: string,
+        payload: Record<string, unknown>
+      ) => Promise<{
+        ok: boolean;
+        message?: string;
+        data?: Record<string, unknown>;
+        error?: string;
+        statusCode?: number;
+      }>)
+    | null
+  >(null);
+  const [playerLiveState, setPlayerLiveState] = useState<{
+    playing: boolean;
+    currentTime: number;
+    duration: number;
+    volume: number;
+    muted: boolean;
+    playbackRate: number;
+    isFullscreen: boolean;
+    hasIntro: boolean;
+  } | null>(null);
 
   const showToast = useCallback((msg: string) => {
     setToast(msg);
@@ -157,6 +180,11 @@ export const App: React.FC = () => {
       setAppVersion(ver);
       setFileHealth(health);
       setAlwaysOnTop(pin);
+      window.emberAPI.argonNotifyReady();
+    });
+
+    const unsubArgonLib = window.emberAPI.onArgonLibraryChanged(() => {
+      reloadLibrary().catch(() => {});
     });
 
     const handleWindowFocus = () => {
@@ -209,9 +237,10 @@ export const App: React.FC = () => {
       window.removeEventListener('keydown', handleGlobalKeyDown);
       unsubProgress();
       unsubFs();
+      unsubArgonLib();
       window.clearTimeout(updateTimer);
     };
-  }, [refreshFileHealth, showToast]);
+  }, [refreshFileHealth, reloadLibrary, showToast]);
 
   const replaceSeriesInState = useCallback((updated: Series) => {
     setSeriesList((prev) => {
@@ -654,6 +683,148 @@ export const App: React.FC = () => {
   const isPlayerView = view.kind === 'player' || view.kind === 'standalone';
   const showSidebar = !isPlayerView && !isFullscreen;
 
+  // Report live view & playback state to Argon Bridge in main process
+  useEffect(() => {
+    const viewPayload: {
+      kind: string;
+      section?: string;
+      seriesId?: string;
+      seriesTitle?: string;
+      episodeId?: string;
+      episodeNumber?: number;
+      episodeTitle?: string;
+      filePath?: string;
+    } = { kind: view.kind };
+
+    if (view.kind === 'nav') {
+      viewPayload.section = view.section;
+    } else if (view.kind === 'series') {
+      viewPayload.seriesId = view.seriesId;
+      viewPayload.seriesTitle = activeSeries?.title;
+    } else if (view.kind === 'player') {
+      viewPayload.seriesId = view.seriesId;
+      viewPayload.seriesTitle = activeSeries?.title;
+      viewPayload.episodeId = view.episodeId;
+      viewPayload.episodeNumber = activeEpisode?.episodeNumber;
+      viewPayload.episodeTitle = activeEpisode?.title;
+      viewPayload.filePath = activeEpisode?.filePath;
+    } else if (view.kind === 'standalone') {
+      viewPayload.seriesTitle = 'Quick Play';
+      viewPayload.episodeTitle = view.episode.title;
+      viewPayload.filePath = view.episode.filePath;
+    }
+
+    window.emberAPI.argonReportState({
+      view: viewPayload,
+      playback: isPlayerView ? playerLiveState || undefined : undefined,
+    });
+  }, [view, activeSeries, activeEpisode, isPlayerView, playerLiveState]);
+
+  // Clear stale playback snapshot when leaving player view
+  useEffect(() => {
+    if (!isPlayerView) {
+      setPlayerLiveState(null);
+    }
+  }, [isPlayerView]);
+
+  // Handle live UI & playback commands dispatched from Argon Bridge
+  useEffect(() => {
+    return window.emberAPI.onArgonUiCommand(async ({ requestId, action, payload }) => {
+      try {
+        if (action === 'navigate') {
+          setWmEditMode(false);
+          if (typeof payload.section === 'string') {
+            const section = payload.section as NavSection;
+            if (section === 'stats') {
+              reloadLibrary().catch(() => {});
+            }
+            setView({ kind: 'nav', section });
+            window.emberAPI.argonRespondUiCommand(requestId, {
+              ok: true,
+              message: `Navigated to ${section}.`,
+              data: { section },
+            });
+            return;
+          }
+          if (typeof payload.seriesId === 'string') {
+            setView({ kind: 'series', seriesId: payload.seriesId });
+            window.emberAPI.argonRespondUiCommand(requestId, {
+              ok: true,
+              message: `Opened ${String(payload.seriesTitle || 'series')}.`,
+              data: { seriesId: payload.seriesId, seriesTitle: payload.seriesTitle },
+            });
+            return;
+          }
+          window.emberAPI.argonRespondUiCommand(requestId, {
+            ok: false,
+            statusCode: 400,
+            error: 'Invalid navigate target.',
+          });
+          return;
+        }
+
+        if (action === 'play_series') {
+          setWmEditMode(false);
+          const seriesId = String(payload.seriesId || '');
+          const episodeId = String(payload.episodeId || '');
+          const startAt = typeof payload.startAt === 'number' ? payload.startAt : undefined;
+          setView({ kind: 'player', seriesId, episodeId, startAt });
+          window.emberAPI.argonRespondUiCommand(requestId, {
+            ok: true,
+            message: `Playing ${String(payload.seriesTitle || 'series')} Episode ${String(payload.episodeNumber || '')}.`,
+            data: {
+              seriesId,
+              seriesTitle: payload.seriesTitle,
+              episodeId,
+              episodeNumber: payload.episodeNumber,
+              episodeTitle: payload.episodeTitle,
+              startAt: startAt ?? null,
+            },
+          });
+          return;
+        }
+
+        if (action === 'play_file') {
+          setWmEditMode(false);
+          const filePath = String(payload.filePath || '');
+          await launchStandaloneVideo(filePath);
+          window.emberAPI.argonRespondUiCommand(requestId, {
+            ok: true,
+            message: `Playing ${filePath.split(/[\\/]/).pop() || 'video file'}.`,
+            data: { filePath },
+          });
+          return;
+        }
+
+        if (action === 'playback_control' || action === 'add_bookmark') {
+          if (!argonPlayerHandlerRef.current) {
+            window.emberAPI.argonRespondUiCommand(requestId, {
+              ok: false,
+              statusCode: 400,
+              error: 'No video is currently open in the player.',
+            });
+            return;
+          }
+          const result = await argonPlayerHandlerRef.current(action, payload);
+          window.emberAPI.argonRespondUiCommand(requestId, result);
+          return;
+        }
+
+        window.emberAPI.argonRespondUiCommand(requestId, {
+          ok: false,
+          statusCode: 404,
+          error: `Unsupported UI action "${action}".`,
+        });
+      } catch (err: any) {
+        window.emberAPI.argonRespondUiCommand(requestId, {
+          ok: false,
+          statusCode: 500,
+          error: err?.message || 'Failed to execute UI command.',
+        });
+      }
+    });
+  }, [launchStandaloneVideo, reloadLibrary]);
+
   const titleBarTitle =
     view.kind === 'standalone'
       ? view.episode.title
@@ -837,6 +1008,10 @@ export const App: React.FC = () => {
             onCinemaCleanEpisode={handleCinemaCleanEpisode}
             onCinemaCleanAll={(id) => handleCinemaCleanAll(id, true, false)}
             onCancelClean={handleCancelActiveTask}
+            onRegisterArgonHandler={(handler) => {
+              argonPlayerHandlerRef.current = handler;
+            }}
+            onPlaybackStateChange={setPlayerLiveState}
           />
         )}
 
@@ -864,6 +1039,10 @@ export const App: React.FC = () => {
             onCinemaCleanEpisode={async () => null}
             onCinemaCleanAll={async () => {}}
             onCancelClean={async () => {}}
+            onRegisterArgonHandler={(handler) => {
+              argonPlayerHandlerRef.current = handler;
+            }}
+            onPlaybackStateChange={setPlayerLiveState}
           />
         )}
       </div>

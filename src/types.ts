@@ -377,6 +377,47 @@ export interface EmberAPI {
   toggleFullscreen: () => Promise<boolean>;
   setAlwaysOnTop: (flag: boolean) => Promise<boolean>;
   isAlwaysOnTop: () => Promise<boolean>;
+  argonNotifyReady: () => void;
+  argonReportState: (state: {
+    view: {
+      kind: string;
+      section?: string;
+      seriesId?: string;
+      seriesTitle?: string;
+      episodeId?: string;
+      episodeNumber?: number;
+      episodeTitle?: string;
+      filePath?: string;
+    };
+    playback?: {
+      playing: boolean;
+      currentTime: number;
+      duration: number;
+      volume: number;
+      muted: boolean;
+      playbackRate: number;
+      isFullscreen: boolean;
+      hasIntro: boolean;
+    };
+  }) => void;
+  onArgonUiCommand: (
+    cb: (req: {
+      requestId: string;
+      action: string;
+      payload: Record<string, unknown>;
+    }) => void
+  ) => () => void;
+  argonRespondUiCommand: (
+    requestId: string,
+    result: {
+      ok: boolean;
+      message?: string;
+      data?: Record<string, unknown>;
+      error?: string;
+      statusCode?: number;
+    }
+  ) => void;
+  onArgonLibraryChanged: (cb: () => void) => () => void;
 }
 
 declare global {

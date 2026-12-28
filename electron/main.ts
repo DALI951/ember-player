@@ -18,14 +18,27 @@ import { guessSeriesTitle } from './titleGuesser';
 import { checkAllLibraryHealth, matchEpisodesToFolder, scanVideoFolder } from './folderScanner';
 import { checkForUpdates, downloadAndInstallUpdate } from './updater';
 import { Episode, SidecarSubtitle, TaskProgress, WatermarkMode, WatermarkRegion } from './types';
+import {
+  ArgonBridge,
+  ArgonCliInvocation,
+  ArgonExecuteResult,
+  ArgonRendererState,
+  parseArgonCliArgs,
+} from './argonBridge';
+import { executeArgonCommand } from './argonExecutor';
 
 let mainWindow: BrowserWindow | null = null;
 let store: LibraryStore;
 let mediaServer: MediaServer;
+let argonBridge: ArgonBridge | null = null;
 let activeCleanToken: CancelToken | null = null;
 let activeCleanTaskId: string | null = null;
 let activeIntroToken: CancelToken | null = null;
 let updateDownloadInProgress = false;
+let latestTaskProgress: TaskProgress | null = null;
+let latestRendererState: ArgonRendererState = { view: { kind: 'nav', section: 'home' } };
+let rendererReady = false;
+let pendingCliInvocation: ArgonCliInvocation | null = parseArgonCliArgs(process.argv);
 
 const isDev = !app.isPackaged;
 const VIDEO_EXTS = new Set(['.mp4', '.mkv', '.webm', '.avi', '.mov', '.m4v', '.flv', '.wmv', '.ts']);
@@ -33,8 +46,256 @@ const SUB_EXTS = new Set(['.srt', '.ass', '.ssa', '.vtt']);
 const IMG_EXTS = new Set(['.png', '.jpg', '.jpeg', '.webp', '.gif']);
 
 function sendProgress(progress: TaskProgress): void {
+  latestTaskProgress = progress;
   if (mainWindow && !mainWindow.isDestroyed()) {
     mainWindow.webContents.send('task:progress', progress);
+  }
+}
+
+function focusMainWindow(): void {
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  if (mainWindow.isMinimized()) {
+    mainWindow.restore();
+  }
+  if (!mainWindow.isVisible()) {
+    mainWindow.show();
+  }
+  const wasOnTop = mainWindow.isAlwaysOnTop();
+  if (!wasOnTop) {
+    mainWindow.setAlwaysOnTop(true);
+  }
+  mainWindow.focus();
+  if (!wasOnTop) {
+    mainWindow.setAlwaysOnTop(false);
+  }
+}
+
+function notifyLibraryChanged(): void {
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send('argon:library-changed');
+  }
+}
+
+function sendUiCommand(
+  action: string,
+  payload: Record<string, unknown> = {},
+  timeoutMs = 5000
+): Promise<ArgonExecuteResult> {
+  if (!mainWindow || mainWindow.isDestroyed()) {
+    return Promise.resolve({
+      ok: false,
+      statusCode: 503,
+      error: 'Ember Player main window is not ready.',
+    });
+  }
+  const requestId = crypto.randomUUID();
+  const channel = `argon:ui-command-result:${requestId}`;
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => {
+      ipcMain.removeAllListeners(channel);
+      resolve({
+        ok: false,
+        statusCode: 504,
+        error: `Timed out waiting for Ember Player UI to handle "${action}".`,
+      });
+    }, timeoutMs);
+
+    ipcMain.once(channel, (_event, result: ArgonExecuteResult) => {
+      clearTimeout(timer);
+      resolve(result || { ok: true, message: 'Done.' });
+    });
+
+    mainWindow!.webContents.send('argon:ui-command', { requestId, action, payload });
+  });
+}
+
+function flushPendingCliInvocation(): void {
+  if (!pendingCliInvocation || !argonBridge) return;
+  const invocation = pendingCliInvocation;
+  pendingCliInvocation = null;
+  argonBridge
+    .execute(invocation.command, invocation.args, invocation.focus)
+    .catch((err) => console.error('[ArgonBridge] CLI command execution failed:', err));
+}
+
+async function runCinemaCleanSeries(
+  seriesId: string,
+  replaceOriginal = true,
+  forceReclean = false
+) {
+  if (activeCleanToken) {
+    return { busy: true as const };
+  }
+  const series = store.getSeries(seriesId);
+  if (!series) return null;
+
+  const targets = series.episodes.filter(
+    (ep) => fs.existsSync(ep.filePath) && (forceReclean || !ep.watermarkCleaned)
+  );
+
+  const taskId = crypto.randomUUID();
+  if (targets.length === 0) {
+    sendProgress({
+      taskId,
+      type: 'batch-clean',
+      status: 'done',
+      progress: 100,
+      message: 'All available episodes are already cinema-clean!',
+    });
+    return {
+      series,
+      cleanedCount: 0,
+      skippedCount: series.episodes.length,
+      failedCount: 0,
+      cancelled: false,
+    };
+  }
+
+  const token = createCancelToken();
+  activeCleanToken = token;
+  activeCleanTaskId = taskId;
+
+  let cleanedCount = 0;
+  let skippedCount = 0;
+  let failedCount = 0;
+  let wasCancelled = false;
+
+  try {
+    for (let i = 0; i < targets.length; i++) {
+      if (token.cancelled) {
+        wasCancelled = true;
+        break;
+      }
+
+      const ep = targets[i];
+      const basePct = (i / targets.length) * 100;
+      const slicePct = 100 / targets.length;
+
+      const epSourceRegions =
+        ep.watermarkOverride !== undefined ? ep.watermarkOverride : series.watermarks;
+      const manualRegions = epSourceRegions.filter((w) => w.enabled);
+
+      try {
+        const res = await cinemaCleanEpisodeFile({
+          inputPath: ep.filePath,
+          manualRegions,
+          replaceOriginal,
+          cancelToken: token,
+          onProgress: (epPct, msg) => {
+            const overall = Math.min(99, Math.round(basePct + (epPct / 100) * slicePct));
+            sendProgress({
+              taskId,
+              type: 'batch-clean',
+              status: 'running',
+              progress: overall,
+              message: `[${i + 1}/${targets.length}] ${ep.title}: ${msg}`,
+            });
+          },
+        });
+
+        store.markEpisodeCleaned(series.id, ep.id, res.outputPath, ep.filePath);
+        if (res.skippedClean) skippedCount++;
+        else cleanedCount++;
+      } catch (err) {
+        if (err instanceof CancelledError || token.cancelled) {
+          wasCancelled = true;
+          break;
+        }
+        console.error(`Failed to cinema clean ${ep.filePath}:`, err);
+        failedCount++;
+      }
+    }
+  } finally {
+    if (activeCleanTaskId === taskId) {
+      activeCleanToken = null;
+      activeCleanTaskId = null;
+    }
+  }
+
+  const finalSeries = store.getSeries(series.id) || series;
+  const summary = wasCancelled
+    ? `Cinema Clean stopped (${cleanedCount} cleaned before stop)`
+    : `Cinema Clean finished: ${cleanedCount} cleaned, ${skippedCount} already clean${
+        failedCount > 0 ? `, ${failedCount} failed` : ''
+      }`;
+
+  sendProgress({
+    taskId,
+    type: 'batch-clean',
+    status: 'done',
+    progress: 100,
+    message: summary,
+  });
+  sendDesktopNotification(`Ember Player — ${series.title}`, summary);
+  notifyLibraryChanged();
+
+  return {
+    series: finalSeries,
+    cleanedCount,
+    skippedCount,
+    failedCount,
+    cancelled: wasCancelled,
+  };
+}
+
+async function runIntroScanSeries(seriesId: string) {
+  if (activeIntroToken) return null;
+  const series = store.getSeries(seriesId);
+  if (!series) return null;
+  const settings = store.getAll().settings;
+  const taskId = crypto.randomUUID();
+  const token = createCancelToken();
+  activeIntroToken = token;
+  try {
+    const existingEps = series.episodes.filter((e) => fs.existsSync(e.filePath));
+    const intros = await scanSeriesIntros(
+      existingEps,
+      settings.introScanMaxMinutes,
+      (progress, message) => {
+        sendProgress({
+          taskId,
+          type: 'intro-scan',
+          status: progress >= 100 ? 'done' : 'running',
+          progress,
+          message,
+        });
+      },
+      token
+    );
+    const updated = store.updateSeriesIntros(seriesId, intros) || null;
+    const found = Object.values(intros).filter(Boolean).length;
+    sendDesktopNotification(
+      `Ember Player — Intro Scan Complete`,
+      found > 0
+        ? `Detected intros across ${found} episodes of ${series.title}.`
+        : `No repeated intro found in ${series.title}.`
+    );
+    notifyLibraryChanged();
+    return updated;
+  } catch (err: any) {
+    if (err instanceof CancelledError || token.cancelled) {
+      sendProgress({
+        taskId,
+        type: 'intro-scan',
+        status: 'done',
+        progress: 100,
+        message: 'Intro scan stopped by user',
+      });
+      return store.getSeries(seriesId) || null;
+    }
+    sendProgress({
+      taskId,
+      type: 'intro-scan',
+      status: 'error',
+      progress: 100,
+      message: err?.message || 'Intro scan failed',
+    });
+    sendDesktopNotification('Ember Player — Intro Scan Failed', err?.message || 'Intro scan failed');
+    throw err;
+  } finally {
+    if (activeIntroToken === token) {
+      activeIntroToken = null;
+    }
   }
 }
 
@@ -89,26 +350,123 @@ async function createWindow(): Promise<void> {
     await mainWindow.loadFile(path.join(__dirname, '..', 'dist', 'index.html'));
   }
 
+  mainWindow.webContents.once('did-finish-load', () => {
+    if (pendingCliInvocation) {
+      setTimeout(() => {
+        if (pendingCliInvocation) {
+          flushPendingCliInvocation();
+        }
+      }, 1200);
+    }
+  });
+
   mainWindow.on('closed', () => {
     mainWindow = null;
+    rendererReady = false;
   });
 }
 
 app.setAppUserModelId('com.emberplayer.app');
 
-app.whenReady().then(async () => {
-  store = new LibraryStore(app.getPath('userData'));
-  mediaServer = new MediaServer();
-  await mediaServer.start();
-
-  registerIpcHandlers();
-  await createWindow();
-
-  app.on('activate', () => {
-    if (BrowserWindow.getAllWindows().length === 0) {
-      createWindow();
+const gotSingleInstanceLock = app.requestSingleInstanceLock();
+if (!gotSingleInstanceLock) {
+  app.quit();
+} else {
+  app.on('second-instance', (_event, commandLine) => {
+    const cliCmd = parseArgonCliArgs(commandLine);
+    if (cliCmd) {
+      if (argonBridge && rendererReady) {
+        argonBridge
+          .execute(cliCmd.command, cliCmd.args, cliCmd.focus)
+          .catch((err) => console.error('[ArgonBridge] Forwarded CLI command failed:', err));
+      } else {
+        pendingCliInvocation = cliCmd;
+        if (cliCmd.focus) focusMainWindow();
+      }
+      return;
     }
+    focusMainWindow();
   });
+
+  app.whenReady().then(async () => {
+    const userDataDir = app.getPath('userData');
+    store = new LibraryStore(userDataDir);
+    mediaServer = new MediaServer();
+    await mediaServer.start();
+
+    argonBridge = new ArgonBridge({
+      userDataDir,
+      appVersion: app.getVersion(),
+      executablePath: process.execPath,
+      focusWindow: focusMainWindow,
+      executeCommand: (command, args) =>
+        executeArgonCommand(
+          {
+            store,
+            userDataDir,
+            focusWindow: focusMainWindow,
+            getRendererState: () => latestRendererState,
+            getActiveTask: () => latestTaskProgress,
+            sendUiCommand,
+            notifyLibraryChanged,
+            cancelActiveTasks: () => {
+              const cancelledJobs: string[] = [];
+              if (activeCleanToken) {
+                activeCleanToken.cancel();
+                cancelledJobs.push('Cinema Clean');
+              }
+              if (activeIntroToken) {
+                activeIntroToken.cancel();
+                cancelledJobs.push('Intro Scan');
+              }
+              return { cancelled: cancelledJobs.length > 0, cancelledJobs };
+            },
+            isCleanBusy: () => Boolean(activeCleanToken),
+            isIntroBusy: () => Boolean(activeIntroToken),
+            startCinemaCleanSeries: (seriesId, replaceOriginal, forceReclean) => {
+              runCinemaCleanSeries(seriesId, replaceOriginal, forceReclean).catch((err) =>
+                console.error('[ArgonBridge] Background Cinema Clean error:', err)
+              );
+            },
+            startIntroScanSeries: (seriesId) => {
+              runIntroScanSeries(seriesId).catch((err) =>
+                console.error('[ArgonBridge] Background Intro Scan error:', err)
+              );
+            },
+          },
+          command,
+          args
+        ),
+    });
+
+    // Non-blocking startup of collision-free local Argon control server on 127.0.0.1:0
+    argonBridge.start().catch((err) => {
+      console.error('[ArgonBridge] Failed to start local control server:', err);
+    });
+
+    registerIpcHandlers();
+    await createWindow();
+
+    app.on('activate', () => {
+      if (BrowserWindow.getAllWindows().length === 0) {
+        createWindow();
+      }
+    });
+  });
+}
+
+app.on('before-quit', () => {
+  argonBridge?.stop();
+});
+
+process.on('SIGINT', () => {
+  argonBridge?.stop();
+  app.quit();
+});
+
+process.on('SIGTERM', () => {
+  argonBridge?.stop();
+  app.quit();
 });
 
 app.on('window-all-closed', () => {
@@ -116,6 +474,7 @@ app.on('window-all-closed', () => {
   activeCleanToken = null;
   activeIntroToken?.cancel();
   activeIntroToken = null;
+  argonBridge?.stop();
   mediaServer?.stop();
   if (process.platform !== 'darwin') {
     app.quit();
@@ -749,122 +1108,12 @@ function registerIpcHandlers(): void {
 
   ipcMain.handle(
     'watermark:cinema-clean-series',
-    async (_, payload: { seriesId: string; replaceOriginal?: boolean; forceReclean?: boolean }) => {
-      if (activeCleanToken) {
-        return { busy: true };
-      }
-      const series = store.getSeries(payload.seriesId);
-      if (!series) return null;
-
-      const replaceOriginal = payload.replaceOriginal !== false;
-      const targets = series.episodes.filter(
-        (ep) =>
-          fs.existsSync(ep.filePath) && (payload.forceReclean || !ep.watermarkCleaned)
-      );
-
-      const taskId = crypto.randomUUID();
-      if (targets.length === 0) {
-        sendProgress({
-          taskId,
-          type: 'batch-clean',
-          status: 'done',
-          progress: 100,
-          message: 'All available episodes are already cinema-clean!',
-        });
-        return {
-          series,
-          cleanedCount: 0,
-          skippedCount: series.episodes.length,
-          failedCount: 0,
-          cancelled: false,
-        };
-      }
-
-      const token = createCancelToken();
-      activeCleanToken = token;
-      activeCleanTaskId = taskId;
-
-      let cleanedCount = 0;
-      let skippedCount = 0;
-      let failedCount = 0;
-      let wasCancelled = false;
-
-      try {
-        for (let i = 0; i < targets.length; i++) {
-          if (token.cancelled) {
-            wasCancelled = true;
-            break;
-          }
-
-          const ep = targets[i];
-          const basePct = (i / targets.length) * 100;
-          const slicePct = 100 / targets.length;
-
-          const epSourceRegions =
-            ep.watermarkOverride !== undefined ? ep.watermarkOverride : series.watermarks;
-          const manualRegions = epSourceRegions.filter((w) => w.enabled);
-
-          try {
-            const res = await cinemaCleanEpisodeFile({
-              inputPath: ep.filePath,
-              manualRegions,
-              replaceOriginal,
-              cancelToken: token,
-              onProgress: (epPct, msg) => {
-                const overall = Math.min(99, Math.round(basePct + (epPct / 100) * slicePct));
-                sendProgress({
-                  taskId,
-                  type: 'batch-clean',
-                  status: 'running',
-                  progress: overall,
-                  message: `[${i + 1}/${targets.length}] ${ep.title}: ${msg}`,
-                });
-              },
-            });
-
-            store.markEpisodeCleaned(series.id, ep.id, res.outputPath, ep.filePath);
-            if (res.skippedClean) skippedCount++;
-            else cleanedCount++;
-          } catch (err) {
-            if (err instanceof CancelledError || token.cancelled) {
-              wasCancelled = true;
-              break;
-            }
-            console.error(`Failed to cinema clean ${ep.filePath}:`, err);
-            failedCount++;
-          }
-        }
-      } finally {
-        if (activeCleanTaskId === taskId) {
-          activeCleanToken = null;
-          activeCleanTaskId = null;
-        }
-      }
-
-      const finalSeries = store.getSeries(series.id) || series;
-      const summary = wasCancelled
-        ? `Cinema Clean stopped (${cleanedCount} cleaned before stop)`
-        : `Cinema Clean finished: ${cleanedCount} cleaned, ${skippedCount} already clean${
-            failedCount > 0 ? `, ${failedCount} failed` : ''
-          }`;
-
-      sendProgress({
-        taskId,
-        type: 'batch-clean',
-        status: 'done',
-        progress: 100,
-        message: summary,
-      });
-      sendDesktopNotification(`Ember Player — ${series.title}`, summary);
-
-      return {
-        series: finalSeries,
-        cleanedCount,
-        skippedCount,
-        failedCount,
-        cancelled: wasCancelled,
-      };
-    }
+    async (_, payload: { seriesId: string; replaceOriginal?: boolean; forceReclean?: boolean }) =>
+      runCinemaCleanSeries(
+        payload.seriesId,
+        payload.replaceOriginal !== false,
+        Boolean(payload.forceReclean)
+      )
   );
 
   ipcMain.handle('intro:cancel-scan', () => {
@@ -873,65 +1122,9 @@ function registerIpcHandlers(): void {
     return true;
   });
 
-  ipcMain.handle('intro:scan-series', async (_, seriesId: string) => {
-    if (activeIntroToken) return null;
-    const series = store.getSeries(seriesId);
-    if (!series) return null;
-    const settings = store.getAll().settings;
-    const taskId = crypto.randomUUID();
-    const token = createCancelToken();
-    activeIntroToken = token;
-    try {
-      const existingEps = series.episodes.filter((e) => fs.existsSync(e.filePath));
-      const intros = await scanSeriesIntros(
-        existingEps,
-        settings.introScanMaxMinutes,
-        (progress, message) => {
-          sendProgress({
-            taskId,
-            type: 'intro-scan',
-            status: progress >= 100 ? 'done' : 'running',
-            progress,
-            message,
-          });
-        },
-        token
-      );
-      const updated = store.updateSeriesIntros(seriesId, intros) || null;
-      const found = Object.values(intros).filter(Boolean).length;
-      sendDesktopNotification(
-        `Ember Player — Intro Scan Complete`,
-        found > 0
-          ? `Detected intros across ${found} episodes of ${series.title}.`
-          : `No repeated intro found in ${series.title}.`
-      );
-      return updated;
-    } catch (err: any) {
-      if (err instanceof CancelledError || token.cancelled) {
-        sendProgress({
-          taskId,
-          type: 'intro-scan',
-          status: 'done',
-          progress: 100,
-          message: 'Intro scan stopped by user',
-        });
-        return store.getSeries(seriesId) || null;
-      }
-      sendProgress({
-        taskId,
-        type: 'intro-scan',
-        status: 'error',
-        progress: 100,
-        message: err?.message || 'Intro scan failed',
-      });
-      sendDesktopNotification('Ember Player — Intro Scan Failed', err?.message || 'Intro scan failed');
-      throw err;
-    } finally {
-      if (activeIntroToken === token) {
-        activeIntroToken = null;
-      }
-    }
-  });
+  ipcMain.handle('intro:scan-series', async (_, seriesId: string) =>
+    runIntroScanSeries(seriesId)
+  );
 
   ipcMain.handle(
     'intro:update-episode',
@@ -1005,5 +1198,16 @@ function registerIpcHandlers(): void {
   });
   ipcMain.handle('window:is-always-on-top', () => {
     return mainWindow ? mainWindow.isAlwaysOnTop() : false;
+  });
+
+  ipcMain.on('argon:renderer-ready', () => {
+    rendererReady = true;
+    flushPendingCliInvocation();
+  });
+
+  ipcMain.on('argon:state-update', (_, state: ArgonRendererState) => {
+    if (state && typeof state === 'object') {
+      latestRendererState = state;
+    }
   });
 }

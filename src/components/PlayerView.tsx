@@ -122,6 +122,30 @@ interface PlayerViewProps {
   } | null>;
   onCinemaCleanAll: (seriesId: string) => Promise<void>;
   onCancelClean: () => Promise<void>;
+  onRegisterArgonHandler?: (
+    handler:
+      | ((
+          action: string,
+          payload: Record<string, unknown>
+        ) => Promise<{
+          ok: boolean;
+          message?: string;
+          data?: Record<string, unknown>;
+          error?: string;
+          statusCode?: number;
+        }>)
+      | null
+  ) => void;
+  onPlaybackStateChange?: (state: {
+    playing: boolean;
+    currentTime: number;
+    duration: number;
+    volume: number;
+    muted: boolean;
+    playbackRate: number;
+    isFullscreen: boolean;
+    hasIntro: boolean;
+  }) => void;
 }
 
 const origCueTimes = new WeakMap<TextTrackCue, { start: number; end: number }>();
@@ -148,6 +172,8 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
   onCinemaCleanEpisode,
   onCinemaCleanAll,
   onCancelClean,
+  onRegisterArgonHandler,
+  onPlaybackStateChange,
 }) => {
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -769,6 +795,241 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
     },
     [isStandalone, captureFrameDataUrl, bookmarkLabel, series.id, episode.id, onSeriesUpdated]
   );
+
+  // Report live playback snapshot (throttled to whole-second currentTime changes) to Argon Bridge
+  const wholeSecond = Math.floor(currentTime);
+  useEffect(() => {
+    onPlaybackStateChange?.({
+      playing,
+      currentTime: Math.round(currentTimeRef.current * 10) / 10,
+      duration: Math.round((duration || 0) * 10) / 10,
+      volume: Math.round(volume * 100) / 100,
+      muted,
+      playbackRate,
+      isFullscreen,
+      hasIntro: Boolean(episode.intro),
+    });
+  }, [
+    onPlaybackStateChange,
+    playing,
+    wholeSecond,
+    duration,
+    volume,
+    muted,
+    playbackRate,
+    isFullscreen,
+    episode.intro,
+  ]);
+
+  // Register live Argon playback & bookmark command handler
+  useEffect(() => {
+    if (!onRegisterArgonHandler) return;
+    const handler = async (
+      action: string,
+      payload: Record<string, unknown>
+    ): Promise<{
+      ok: boolean;
+      message?: string;
+      data?: Record<string, unknown>;
+      error?: string;
+      statusCode?: number;
+    }> => {
+      if (action === 'add_bookmark') {
+        if (isStandalone) {
+          return {
+            ok: false,
+            statusCode: 400,
+            error: 'Bookmarks require the video to be part of a library series.',
+          };
+        }
+        const targetTime =
+          typeof payload.time === 'number' && Number.isFinite(payload.time) && payload.time >= 0
+            ? payload.time
+            : currentTimeRef.current;
+        const label =
+          typeof payload.label === 'string' && payload.label.trim()
+            ? payload.label.trim()
+            : `Moment at ${formatTime(targetTime)}`;
+        const thumbDataUrl = captureFrameDataUrl(360) || undefined;
+        const updated = await window.emberAPI.addBookmark(series.id, episode.id, {
+          time: targetTime,
+          label,
+          thumbDataUrl,
+        });
+        if (!updated) {
+          return { ok: false, statusCode: 500, error: 'Failed to save bookmark.' };
+        }
+        onSeriesUpdated(updated);
+        showSeekFlash(`Pinned ${formatTime(targetTime)}`);
+        return {
+          ok: true,
+          message: `Bookmarked "${label}" at ${formatTime(targetTime)}.`,
+          data: { seriesId: series.id, episodeId: episode.id, time: targetTime, label },
+        };
+      }
+
+      if (action !== 'playback_control') {
+        return { ok: false, statusCode: 400, error: `Unsupported player action "${action}".` };
+      }
+
+      const subAction = String(payload.action || '');
+      const v = videoRef.current;
+
+      switch (subAction) {
+        case 'play': {
+          if (!v) return { ok: false, statusCode: 400, error: 'Video element not ready.' };
+          await v.play().catch(() => {});
+          return { ok: true, message: 'Playback resumed.', data: { playing: true } };
+        }
+        case 'pause': {
+          if (!v) return { ok: false, statusCode: 400, error: 'Video element not ready.' };
+          v.pause();
+          return { ok: true, message: 'Playback paused.', data: { playing: false } };
+        }
+        case 'toggle': {
+          if (!v) return { ok: false, statusCode: 400, error: 'Video element not ready.' };
+          const willPlay = v.paused;
+          if (willPlay) await v.play().catch(() => {});
+          else v.pause();
+          return {
+            ok: true,
+            message: willPlay ? 'Playback resumed.' : 'Playback paused.',
+            data: { playing: willPlay },
+          };
+        }
+        case 'next_episode': {
+          if (!nextEp) {
+            return { ok: false, statusCode: 400, error: 'Already on the last episode.' };
+          }
+          onSelectEpisode(nextEp);
+          return {
+            ok: true,
+            message: `Switched to Episode ${nextEp.episodeNumber}: ${nextEp.title}.`,
+            data: { episodeId: nextEp.id, episodeNumber: nextEp.episodeNumber, title: nextEp.title },
+          };
+        }
+        case 'prev_episode': {
+          if (!prevEp) {
+            return { ok: false, statusCode: 400, error: 'Already on the first episode.' };
+          }
+          onSelectEpisode(prevEp);
+          return {
+            ok: true,
+            message: `Switched to Episode ${prevEp.episodeNumber}: ${prevEp.title}.`,
+            data: { episodeId: prevEp.id, episodeNumber: prevEp.episodeNumber, title: prevEp.title },
+          };
+        }
+        case 'seek': {
+          if (typeof payload.seconds !== 'number' || !Number.isFinite(payload.seconds)) {
+            return { ok: false, statusCode: 400, error: 'Provide numeric "seconds" for seek.' };
+          }
+          seekTo(payload.seconds);
+          showSeekFlash(formatTime(payload.seconds));
+          return {
+            ok: true,
+            message: `Seeked to ${formatTime(payload.seconds)}.`,
+            data: { currentTime: payload.seconds },
+          };
+        }
+        case 'seek_relative': {
+          const delta =
+            typeof payload.seconds === 'number' && Number.isFinite(payload.seconds)
+              ? payload.seconds
+              : settings.seekSeconds;
+          const target = Math.max(0, Math.min(duration || 999999, currentTimeRef.current + delta));
+          seekTo(target);
+          showSeekFlash(delta >= 0 ? `+${delta}s` : `${delta}s`);
+          return {
+            ok: true,
+            message: `Seeked ${delta >= 0 ? 'forward' : 'backward'} ${Math.abs(delta)} seconds to ${formatTime(target)}.`,
+            data: { currentTime: target, delta },
+          };
+        }
+        case 'set_volume': {
+          if (typeof payload.volume !== 'number' || !Number.isFinite(payload.volume)) {
+            return { ok: false, statusCode: 400, error: 'Provide numeric "volume" (0..200 or 0..2).' };
+          }
+          const normalized = payload.volume > 2 ? payload.volume / 100 : payload.volume;
+          const clamped = Math.max(0, Math.min(2, normalized));
+          setVolume(clamped);
+          if (clamped > 0 && muted) setMuted(false);
+          const pct = Math.round(clamped * 100);
+          showSeekFlash(`Volume ${pct}%`);
+          return { ok: true, message: `Volume set to ${pct}%.`, data: { volume: clamped, percent: pct } };
+        }
+        case 'mute': {
+          setMuted(true);
+          showSeekFlash('Muted');
+          return { ok: true, message: 'Audio muted.', data: { muted: true } };
+        }
+        case 'unmute': {
+          setMuted(false);
+          showSeekFlash('Unmuted');
+          return { ok: true, message: 'Audio unmuted.', data: { muted: false } };
+        }
+        case 'toggle_mute': {
+          const nextMuted = !muted;
+          setMuted(nextMuted);
+          showSeekFlash(nextMuted ? 'Muted' : 'Unmuted');
+          return {
+            ok: true,
+            message: nextMuted ? 'Audio muted.' : 'Audio unmuted.',
+            data: { muted: nextMuted },
+          };
+        }
+        case 'set_speed': {
+          if (typeof payload.speed !== 'number' || !Number.isFinite(payload.speed)) {
+            return { ok: false, statusCode: 400, error: 'Provide numeric "speed" (0.25..4.0).' };
+          }
+          const clamped = Math.max(0.25, Math.min(4, payload.speed));
+          setPlaybackRate(clamped);
+          showSeekFlash(`${clamped}x`);
+          return { ok: true, message: `Playback speed set to ${clamped}x.`, data: { playbackRate: clamped } };
+        }
+        case 'toggle_fullscreen': {
+          const nextFs = await window.emberAPI.toggleFullscreen();
+          setIsFullscreen(nextFs);
+          return {
+            ok: true,
+            message: nextFs ? 'Entered fullscreen.' : 'Exited fullscreen.',
+            data: { isFullscreen: nextFs },
+          };
+        }
+        case 'skip_intro': {
+          if (!episode.intro) {
+            return { ok: false, statusCode: 400, error: 'No intro segment detected for this episode.' };
+          }
+          seekTo(episode.intro.end);
+          showSeekFlash('Skipped Intro');
+          return {
+            ok: true,
+            message: `Skipped intro to ${formatTime(episode.intro.end)}.`,
+            data: { currentTime: episode.intro.end },
+          };
+        }
+        default:
+          return { ok: false, statusCode: 400, error: `Unknown playback action "${subAction}".` };
+      }
+    };
+
+    onRegisterArgonHandler(handler);
+    return () => onRegisterArgonHandler(null);
+  }, [
+    onRegisterArgonHandler,
+    isStandalone,
+    captureFrameDataUrl,
+    series.id,
+    episode.id,
+    episode.intro,
+    onSeriesUpdated,
+    nextEp,
+    prevEp,
+    onSelectEpisode,
+    seekTo,
+    settings.seekSeconds,
+    duration,
+    muted,
+  ]);
 
   const handleCycleABLoop = useCallback(() => {
     const t = currentTimeRef.current;
