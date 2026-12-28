@@ -38,7 +38,19 @@ let updateDownloadInProgress = false;
 let latestTaskProgress: TaskProgress | null = null;
 let latestRendererState: ArgonRendererState = { view: { kind: 'nav', section: 'home' } };
 let rendererReady = false;
+const rendererReadyWaiters: Array<() => void> = [];
 let pendingCliInvocation: ArgonCliInvocation | null = parseArgonCliArgs(process.argv);
+
+function waitForRendererReady(timeoutMs = 10000): Promise<boolean> {
+  if (rendererReady) return Promise.resolve(true);
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => resolve(false), timeoutMs);
+    rendererReadyWaiters.push(() => {
+      clearTimeout(timer);
+      resolve(true);
+    });
+  });
+}
 
 const isDev = !app.isPackaged;
 const VIDEO_EXTS = new Set(['.mp4', '.mkv', '.webm', '.avi', '.mov', '.m4v', '.flv', '.wmv', '.ts']);
@@ -76,17 +88,18 @@ function notifyLibraryChanged(): void {
   }
 }
 
-function sendUiCommand(
+async function sendUiCommand(
   action: string,
   payload: Record<string, unknown> = {},
-  timeoutMs = 5000
+  timeoutMs = 8000
 ): Promise<ArgonExecuteResult> {
-  if (!mainWindow || mainWindow.isDestroyed()) {
-    return Promise.resolve({
+  const ready = await waitForRendererReady(timeoutMs);
+  if (!ready || !mainWindow || mainWindow.isDestroyed()) {
+    return {
       ok: false,
       statusCode: 503,
       error: 'Ember Player main window is not ready.',
-    });
+    };
   }
   const requestId = crypto.randomUUID();
   const channel = `argon:ui-command-result:${requestId}`;
@@ -1202,6 +1215,10 @@ function registerIpcHandlers(): void {
 
   ipcMain.on('argon:renderer-ready', () => {
     rendererReady = true;
+    while (rendererReadyWaiters.length > 0) {
+      const fn = rendererReadyWaiters.shift();
+      fn?.();
+    }
     flushPendingCliInvocation();
   });
 
