@@ -62,6 +62,23 @@ export interface ArgonRendererState {
     playbackRate: number;
     isFullscreen: boolean;
     hasIntro: boolean;
+    hasOutro?: boolean;
+    aspectMode?: string;
+    videoZoom?: number;
+    flipH?: boolean;
+    rotateDeg?: number;
+    loopA?: number | null;
+    loopB?: number | null;
+    sleepTimerEndsAt?: number | null;
+    sleepOnEpEnd?: boolean;
+    selectedAudioTrack?: number;
+    selectedSubTrack?: number | 'external' | -1;
+    externalSubPath?: string | null;
+    subDelayMs?: number;
+    audioPreset?: string;
+    videoPreset?: string;
+    activePanel?: string | null;
+    showStatsHud?: boolean;
   };
 }
 
@@ -73,38 +90,77 @@ export const ARGON_DESCRIPTION =
 export const ARGON_WINDOW_TITLE_HINT = 'Ember Player';
 
 export const ARGON_COMMANDS: ArgonCommandDefinition[] = [
+  // ── Core Utilities & Window Controls ─────────────────────────────────────────
   {
     name: 'focus_window',
     description: 'Restore and bring the Ember Player main window to the foreground.',
     risk: 'safe',
+    parameters: { type: 'object', properties: {}, required: [] },
+  },
+  {
+    name: 'window_control',
+    description:
+      'Control the Ember Player window and UI chrome: minimize, maximize, unmaximize, toggle_maximize, fullscreen, exit_fullscreen, toggle_fullscreen, set_always_on_top, toggle_always_on_top, toggle_sidebar, open_settings, close_settings, open_command_palette, close_command_palette, open_add_series_modal, open_series_settings, close_modals, go_back.',
+    risk: 'safe',
     parameters: {
       type: 'object',
-      properties: {},
-      required: [],
+      properties: {
+        action: {
+          type: 'string',
+          description: 'Window or UI chrome action to perform.',
+          enum: [
+            'minimize',
+            'maximize',
+            'unmaximize',
+            'toggle_maximize',
+            'fullscreen',
+            'exit_fullscreen',
+            'toggle_fullscreen',
+            'set_always_on_top',
+            'toggle_always_on_top',
+            'toggle_sidebar',
+            'open_settings',
+            'close_settings',
+            'open_command_palette',
+            'close_command_palette',
+            'open_add_series_modal',
+            'open_series_settings',
+            'close_modals',
+            'go_back',
+          ],
+        },
+        alwaysOnTop: {
+          type: 'boolean',
+          description: 'Target pinned state when action is set_always_on_top.',
+        },
+        seriesId: {
+          type: 'string',
+          description: 'Series ID when action is open_series_settings.',
+        },
+        seriesTitle: {
+          type: 'string',
+          description: 'Series title (exact or partial match) when action is open_series_settings.',
+        },
+      },
+      required: ['action'],
     },
   },
   {
     name: 'get_status',
     description:
-      'Get current Ember Player state including active view, now playing series/episode/playback timestamp, active background task progress, and library counts.',
+      'Get current Ember Player state including active view, now playing series/episode/playback state, tracks, transforms, active background task progress, window state, GPU info, and library counts.',
     risk: 'safe',
-    parameters: {
-      type: 'object',
-      properties: {},
-      required: [],
-    },
+    parameters: { type: 'object', properties: {}, required: [] },
   },
   {
     name: 'cancel_task',
     description:
       'Immediately cancel any active background job (Cinema Clean watermark removal or Intro Scan) and safely clean up partial temp files without corrupting originals.',
     risk: 'safe',
-    parameters: {
-      type: 'object',
-      properties: {},
-      required: [],
-    },
+    parameters: { type: 'object', properties: {}, required: [] },
   },
+
+  // ── Library, Series, Cover Art & Files ───────────────────────────────────────
   {
     name: 'list_library',
     description:
@@ -131,21 +187,294 @@ export const ARGON_COMMANDS: ArgonCommandDefinition[] = [
     },
   },
   {
+    name: 'get_series_details',
+    description:
+      'Get complete details for a series: all episodes (IDs, numbers, seasons, file paths, durations, watched status, resume positions, intros/outros, bookmarks, cleaned status), watermarks, covers, metadata, and missing file health.',
+    risk: 'safe',
+    parameters: {
+      type: 'object',
+      properties: {
+        seriesId: { type: 'string', description: 'ID of the series.' },
+        seriesTitle: { type: 'string', description: 'Title (exact or partial match) of the series.' },
+      },
+      required: [],
+    },
+  },
+  {
     name: 'search_library',
     description:
-      'Search Ember Player series, episodes, tags, and notes for a keyword query.',
+      'Search Ember Player series, episodes, tags, notes, and scene bookmarks for a keyword query.',
     risk: 'safe',
     parameters: {
       type: 'object',
       properties: {
         query: {
           type: 'string',
-          description: 'Search text to match against series titles, episode titles, tags, or notes.',
+          description: 'Search text to match against series titles, episode titles, tags, notes, or bookmarks.',
         },
       },
       required: ['query'],
     },
   },
+  {
+    name: 'check_library_health',
+    description:
+      'Check file health (missing or moved video files on disk) across the entire library or a specific series.',
+    risk: 'safe',
+    parameters: {
+      type: 'object',
+      properties: {
+        seriesId: { type: 'string', description: 'Optional series ID to check.' },
+        seriesTitle: { type: 'string', description: 'Optional series title to check.' },
+      },
+      required: [],
+    },
+  },
+  {
+    name: 'import_folder',
+    description:
+      'Scan a local folder for video files and create a new series in the Ember Player library (or add new episodes to an existing series).',
+    risk: 'safe',
+    parameters: {
+      type: 'object',
+      properties: {
+        folderPath: { type: 'string', description: 'Absolute path to the folder containing video files.' },
+        title: { type: 'string', description: 'Optional custom series title (auto-guessed from folder name if omitted).' },
+        type: { type: 'string', description: 'Media category for the imported series.', enum: ['anime', 'series'] },
+        seriesId: { type: 'string', description: 'Optional existing series ID to append discovered videos to.' },
+        autoScanIntros: { type: 'boolean', description: 'If true and >=2 episodes, start intro scan after importing.' },
+      },
+      required: ['folderPath'],
+    },
+  },
+  {
+    name: 'import_files',
+    description:
+      'Create a new series from specific local video file paths, or append those video files to an existing series.',
+    risk: 'safe',
+    parameters: {
+      type: 'object',
+      properties: {
+        filePaths: {
+          type: 'array',
+          description: 'Array of absolute paths to local video files.',
+          items: { type: 'string' },
+        },
+        title: { type: 'string', description: 'Optional title when creating a new series.' },
+        type: { type: 'string', description: 'Media type when creating a new series.', enum: ['anime', 'series'] },
+        seriesId: { type: 'string', description: 'Optional existing series ID to append files to.' },
+        seriesTitle: { type: 'string', description: 'Optional existing series title to append files to.' },
+      },
+      required: ['filePaths'],
+    },
+  },
+  {
+    name: 'rescan_series_folder',
+    description: 'Rescan a series root folder on disk to import any newly added video files.',
+    risk: 'safe',
+    parameters: {
+      type: 'object',
+      properties: {
+        seriesId: { type: 'string', description: 'ID of the series to rescan.' },
+        seriesTitle: { type: 'string', description: 'Title (exact or partial match) of the series to rescan.' },
+      },
+      required: [],
+    },
+  },
+  {
+    name: 'relocate_series',
+    description:
+      'Relocate a series whose files moved to a new folder on disk, matching existing episodes and optionally importing any new files found there.',
+    risk: 'safe',
+    parameters: {
+      type: 'object',
+      properties: {
+        seriesId: { type: 'string', description: 'ID of the series to relocate.' },
+        seriesTitle: { type: 'string', description: 'Title (exact or partial match) of the series to relocate.' },
+        folderPath: { type: 'string', description: 'Absolute path to the new folder containing the video files.' },
+        includeNewFiles: { type: 'boolean', description: 'Whether to also add unmatched new videos in the folder (default true).' },
+      },
+      required: ['folderPath'],
+    },
+  },
+  {
+    name: 'update_series',
+    description:
+      'Update metadata for a series in the library (title, type, favorite status, 1-5 rating, tags, notes, or customCoverPath).',
+    risk: 'safe',
+    parameters: {
+      type: 'object',
+      properties: {
+        seriesId: { type: 'string', description: 'ID of the series to update.' },
+        seriesTitle: { type: 'string', description: 'Title (exact or partial match) of the series to update.' },
+        title: { type: 'string', description: 'New title for the series.' },
+        type: { type: 'string', description: 'Media type.', enum: ['anime', 'series'] },
+        favorite: { type: 'boolean', description: 'Mark or unmark the series as favorite.' },
+        rating: { type: 'number', description: 'Rating from 1 to 5 (or 0 to clear).' },
+        tags: { type: 'array', description: 'List of string tags to set on the series.', items: { type: 'string' } },
+        notes: { type: 'string', description: 'Personal notes for the series.' },
+        customCoverPath: {
+          type: 'string',
+          description: 'Absolute path to a local image file to set as custom cover, or empty string to reset to default.',
+        },
+      },
+      required: [],
+    },
+  },
+  {
+    name: 'set_series_cover',
+    description:
+      'Change or reset the cover photo for a series. Supports setting a local image file (imagePath), capturing the currently playing video frame (useCurrentFrame: true), or resetting to the default thumbnail (reset: true).',
+    risk: 'safe',
+    parameters: {
+      type: 'object',
+      properties: {
+        seriesId: { type: 'string', description: 'ID of the series (optional when useCurrentFrame is true).' },
+        seriesTitle: { type: 'string', description: 'Title (exact or partial match) of the series.' },
+        imagePath: { type: 'string', description: 'Absolute path to a local image file (.png, .jpg, .jpeg, .webp).' },
+        useCurrentFrame: { type: 'boolean', description: 'If true, capture the current playing video frame as the series cover photo.' },
+        reset: { type: 'boolean', description: 'If true, remove custom cover art and restore the default cover.' },
+      },
+      required: [],
+    },
+  },
+  {
+    name: 'set_episode_watched',
+    description:
+      'Mark a specific episode (or all episodes of a series/season) as watched or unwatched.',
+    risk: 'safe',
+    parameters: {
+      type: 'object',
+      properties: {
+        seriesId: { type: 'string', description: 'ID of the series.' },
+        seriesTitle: { type: 'string', description: 'Title (exact or partial match) of the series.' },
+        episodeId: { type: 'string', description: 'Specific episode ID (omit to apply to whole series/season).' },
+        episodeNumber: { type: 'number', description: 'Specific 1-based episode number.' },
+        season: { type: 'string', description: 'Optional season name when marking multiple episodes.' },
+        watched: { type: 'boolean', description: 'True to mark watched, false to mark unwatched.' },
+      },
+      required: ['watched'],
+    },
+  },
+  {
+    name: 'update_episode_progress',
+    description: 'Set the saved playback resume position (in seconds) for a specific episode.',
+    risk: 'safe',
+    parameters: {
+      type: 'object',
+      properties: {
+        seriesId: { type: 'string', description: 'ID of the series.' },
+        seriesTitle: { type: 'string', description: 'Title (exact or partial match) of the series.' },
+        episodeId: { type: 'string', description: 'Specific episode ID.' },
+        episodeNumber: { type: 'number', description: 'Specific 1-based episode number.' },
+        position: { type: 'number', description: 'Resume position in seconds.' },
+      },
+      required: ['position'],
+    },
+  },
+  {
+    name: 'remove_episode',
+    description:
+      'Remove a specific episode (or all missing episodes when removeMissing is true) from a series in the library without deleting files on disk.',
+    risk: 'confirm',
+    parameters: {
+      type: 'object',
+      properties: {
+        seriesId: { type: 'string', description: 'ID of the series.' },
+        seriesTitle: { type: 'string', description: 'Title (exact or partial match) of the series.' },
+        episodeId: { type: 'string', description: 'Specific episode ID to remove.' },
+        episodeNumber: { type: 'number', description: 'Specific 1-based episode number to remove.' },
+        removeMissing: { type: 'boolean', description: 'If true, remove all episodes whose files are missing on disk.' },
+      },
+      required: [],
+    },
+  },
+  {
+    name: 'delete_series',
+    description:
+      'Remove a series entry from the Ember Player library (does not delete video files from disk).',
+    risk: 'confirm',
+    parameters: {
+      type: 'object',
+      properties: {
+        seriesId: { type: 'string', description: 'ID of the series to remove.' },
+        seriesTitle: { type: 'string', description: 'Title (exact or partial match) of the series to remove.' },
+      },
+      required: [],
+    },
+  },
+  {
+    name: 'reveal_in_explorer',
+    description:
+      'Open a series folder, a specific episode file, or any local path in Windows File Explorer.',
+    risk: 'safe',
+    parameters: {
+      type: 'object',
+      properties: {
+        path: { type: 'string', description: 'Direct file or folder path to reveal.' },
+        seriesId: { type: 'string', description: 'Series ID whose folder or episode file should be revealed.' },
+        seriesTitle: { type: 'string', description: 'Series title whose folder or episode file should be revealed.' },
+        episodeNumber: { type: 'number', description: 'Optional episode number to highlight in Explorer.' },
+      },
+      required: [],
+    },
+  },
+
+  // ── Bookmarks & Watch Stats ──────────────────────────────────────────────────
+  {
+    name: 'list_bookmarks',
+    description: 'List saved scene bookmarks across the entire library or filtered to a specific series.',
+    risk: 'safe',
+    parameters: {
+      type: 'object',
+      properties: {
+        seriesId: { type: 'string', description: 'Optional series ID filter.' },
+        seriesTitle: { type: 'string', description: 'Optional series title filter.' },
+      },
+      required: [],
+    },
+  },
+  {
+    name: 'add_bookmark',
+    description:
+      'Add a scene bookmark to the currently playing episode (at current or specified time) or to any specified series and episode.',
+    risk: 'safe',
+    parameters: {
+      type: 'object',
+      properties: {
+        label: { type: 'string', description: 'Short label describing the bookmarked scene.' },
+        time: { type: 'number', description: 'Timestamp in seconds (defaults to current playback position when playing).' },
+        seriesId: { type: 'string', description: 'Optional series ID if bookmarking outside the active player.' },
+        seriesTitle: { type: 'string', description: 'Optional series title if bookmarking outside the active player.' },
+        episodeId: { type: 'string', description: 'Optional episode ID.' },
+        episodeNumber: { type: 'number', description: 'Optional 1-based episode number.' },
+      },
+      required: [],
+    },
+  },
+  {
+    name: 'remove_bookmark',
+    description: 'Remove a saved scene bookmark from an episode.',
+    risk: 'confirm',
+    parameters: {
+      type: 'object',
+      properties: {
+        bookmarkId: { type: 'string', description: 'ID of the bookmark to remove.' },
+        seriesId: { type: 'string', description: 'Optional series ID (auto-located if omitted).' },
+        episodeId: { type: 'string', description: 'Optional episode ID (auto-located if omitted).' },
+      },
+      required: ['bookmarkId'],
+    },
+  },
+  {
+    name: 'get_watch_stats',
+    description:
+      'Get watch statistics: total watch hours, completed episodes, daily watch history, current streak, and most-watched series.',
+    risk: 'safe',
+    parameters: { type: 'object', properties: {}, required: [] },
+  },
+
+  // ── Navigation & Full Live Playback Controls ─────────────────────────────────
   {
     name: 'navigate',
     description:
@@ -159,14 +488,8 @@ export const ARGON_COMMANDS: ArgonCommandDefinition[] = [
           description: 'Sidebar section to open.',
           enum: ['home', 'library', 'favorites', 'bookmarks', 'stats'],
         },
-        seriesId: {
-          type: 'string',
-          description: 'Series ID to open in detail view (alternative to section).',
-        },
-        seriesTitle: {
-          type: 'string',
-          description: 'Series title (exact or partial match) to open in detail view.',
-        },
+        seriesId: { type: 'string', description: 'Series ID to open in detail view.' },
+        seriesTitle: { type: 'string', description: 'Series title (exact or partial match) to open in detail view.' },
       },
       required: [],
     },
@@ -174,46 +497,29 @@ export const ARGON_COMMANDS: ArgonCommandDefinition[] = [
   {
     name: 'play_series',
     description:
-      'Start or resume playing a series in Ember Player. Automatically picks the next unwatched or last-watched episode unless episodeNumber or episodeId is specified.',
+      'Start or resume playing a series in Ember Player. Automatically picks the next unwatched or last-watched episode unless episodeNumber, episodeId, or season is specified.',
     risk: 'safe',
     parameters: {
       type: 'object',
       properties: {
-        seriesId: {
-          type: 'string',
-          description: 'ID of the series to play.',
-        },
-        seriesTitle: {
-          type: 'string',
-          description: 'Title (exact or partial match) of the series to play.',
-        },
-        episodeId: {
-          type: 'string',
-          description: 'Optional specific episode ID to play.',
-        },
-        episodeNumber: {
-          type: 'number',
-          description: 'Optional 1-based episode number to play.',
-        },
-        startAt: {
-          type: 'number',
-          description: 'Optional start timestamp in seconds.',
-        },
+        seriesId: { type: 'string', description: 'ID of the series to play.' },
+        seriesTitle: { type: 'string', description: 'Title (exact or partial match) of the series to play.' },
+        episodeId: { type: 'string', description: 'Optional specific episode ID to play.' },
+        episodeNumber: { type: 'number', description: 'Optional 1-based episode number to play.' },
+        season: { type: 'string', description: 'Optional season filter when picking episodeNumber.' },
+        startAt: { type: 'number', description: 'Optional start timestamp in seconds.' },
       },
       required: [],
     },
   },
   {
     name: 'play_file',
-    description: 'Quick-play a local video file directly in Ember Player standalone mode.',
+    description: 'Quick-play any local video file directly in Ember Player standalone mode.',
     risk: 'safe',
     parameters: {
       type: 'object',
       properties: {
-        filePath: {
-          type: 'string',
-          description: 'Absolute path to a local video file.',
-        },
+        filePath: { type: 'string', description: 'Absolute path to a local video file.' },
       },
       required: ['filePath'],
     },
@@ -221,14 +527,14 @@ export const ARGON_COMMANDS: ArgonCommandDefinition[] = [
   {
     name: 'playback_control',
     description:
-      'Control active video playback live (play, pause, toggle, next/previous episode, seek, volume, mute, playback speed, fullscreen, skip intro).',
+      'Control EVERY live video player feature: transport (play, pause, toggle, next_episode, prev_episode, seek, seek_relative, frame_forward, frame_backward, skip_intro, skip_outro), audio (set_volume, mute, unmute, toggle_mute, set_audio_track, set_audio_preset, set_audio_eq), speed (set_speed), subtitles (set_subtitle_track, load_external_subtitle, set_subtitle_delay), picture & transform (set_video_preset, set_video_filters, set_aspect_mode, set_zoom, toggle_flip, rotate, reset_picture), and tools (take_screenshot, set_frame_as_cover, toggle_pip, toggle_fullscreen, toggle_stats_hud, toggle_shortcuts, set_ab_loop, set_sleep_timer, open_panel).',
     risk: 'safe',
     parameters: {
       type: 'object',
       properties: {
         action: {
           type: 'string',
-          description: 'Playback control action to perform.',
+          description: 'Player action to perform.',
           enum: [
             'play',
             'pause',
@@ -237,181 +543,87 @@ export const ARGON_COMMANDS: ArgonCommandDefinition[] = [
             'prev_episode',
             'seek',
             'seek_relative',
+            'frame_forward',
+            'frame_backward',
+            'skip_intro',
+            'skip_outro',
             'set_volume',
             'mute',
             'unmute',
             'toggle_mute',
+            'set_audio_track',
+            'set_audio_preset',
+            'set_audio_eq',
             'set_speed',
+            'set_subtitle_track',
+            'load_external_subtitle',
+            'set_subtitle_delay',
+            'set_video_preset',
+            'set_video_filters',
+            'set_aspect_mode',
+            'set_zoom',
+            'toggle_flip',
+            'rotate',
+            'reset_picture',
+            'take_screenshot',
+            'set_frame_as_cover',
+            'toggle_pip',
             'toggle_fullscreen',
-            'skip_intro',
+            'toggle_stats_hud',
+            'toggle_shortcuts',
+            'set_ab_loop',
+            'set_sleep_timer',
+            'open_panel',
           ],
         },
-        seconds: {
-          type: 'number',
-          description: 'Target timestamp in seconds (for seek) or signed delta seconds (for seek_relative).',
-        },
-        volume: {
-          type: 'number',
-          description: 'Volume level: 0..200 (percent) or 0..2 (gain multiplier) for set_volume.',
-        },
-        speed: {
-          type: 'number',
-          description: 'Playback speed multiplier between 0.25 and 4.0 for set_speed.',
+        seconds: { type: 'number', description: 'Timestamp (seek) or delta seconds (seek_relative).' },
+        volume: { type: 'number', description: 'Volume 0..200 (%) or 0..2 (gain) for set_volume.' },
+        speed: { type: 'number', description: 'Playback speed 0.25..4.0 for set_speed.' },
+        trackIndex: { type: 'number', description: 'Audio or subtitle track index (-1 disables subtitles).' },
+        filePath: { type: 'string', description: 'External subtitle file path (.srt/.ass/.ssa/.vtt) for load_external_subtitle.' },
+        delayMs: { type: 'number', description: 'Subtitle delay offset in milliseconds for set_subtitle_delay.' },
+        preset: { type: 'string', description: 'Audio preset (flat/cinema/vocal/bass/night) or video preset (original/anime-vivid/cinema/oled/night/hdr).' },
+        eq: { type: 'array', description: '6-band audio EQ gains in dB (-12..12) for set_audio_eq.', items: { type: 'number' } },
+        filters: { type: 'object', description: 'Video filter overrides { brightness, contrast, saturate, hue, warmth, sharpen }.' },
+        aspectMode: { type: 'string', description: 'Aspect ratio mode.', enum: ['fit', 'fill', 'stretch', '16:9', '21:9'] },
+        zoom: { type: 'number', description: 'Video zoom level (0.5..3.0) for set_zoom.' },
+        degrees: { type: 'number', description: 'Rotation degrees (0, 90, 180, 270) for rotate; omit to rotate +90.' },
+        loopA: { type: 'number', description: 'A-B loop start timestamp in seconds.' },
+        loopB: { type: 'number', description: 'A-B loop end timestamp in seconds.' },
+        clear: { type: 'boolean', description: 'Clear A-B loop or sleep timer.' },
+        minutes: { type: 'number', description: 'Sleep timer duration in minutes for set_sleep_timer.' },
+        onEpisodeEnd: { type: 'boolean', description: 'Pause when current episode ends for set_sleep_timer.' },
+        panel: {
+          type: 'string',
+          description: 'Floating player panel to open or close.',
+          enum: ['none', 'watermark', 'intro', 'episodes', 'audio', 'subtitles', 'picture', 'bookmarks', 'tools', 'speed'],
         },
       },
       required: ['action'],
     },
   },
   {
-    name: 'add_bookmark',
+    name: 'get_player_tracks',
     description:
-      'Add a scene bookmark to the currently playing episode at the current timestamp (or a specified time).',
+      'Get the currently playing video technical info (codec, resolution, fps, bitrate), available audio tracks, embedded subtitle tracks, and discovered sidecar subtitles.',
     risk: 'safe',
-    parameters: {
-      type: 'object',
-      properties: {
-        label: {
-          type: 'string',
-          description: 'Short label describing the bookmarked scene.',
-        },
-        time: {
-          type: 'number',
-          description: 'Optional timestamp in seconds; defaults to the current playback position.',
-        },
-      },
-      required: [],
-    },
+    parameters: { type: 'object', properties: {}, required: [] },
   },
   {
-    name: 'import_folder',
+    name: 'probe_media',
     description:
-      'Scan a local folder for video files and create a new series in the Ember Player library (or add new episodes to an existing series).',
+      'Probe any local video file on disk to inspect its duration, resolution, codec, audio tracks, subtitle tracks, and matching sidecar subtitle files.',
     risk: 'safe',
     parameters: {
       type: 'object',
       properties: {
-        folderPath: {
-          type: 'string',
-          description: 'Absolute path to the folder containing video files.',
-        },
-        title: {
-          type: 'string',
-          description: 'Optional custom series title (auto-guessed from folder name if omitted).',
-        },
-        type: {
-          type: 'string',
-          description: 'Media category for the imported series.',
-          enum: ['anime', 'series'],
-        },
-        seriesId: {
-          type: 'string',
-          description: 'Optional existing series ID to append discovered videos to instead of creating a new series.',
-        },
+        filePath: { type: 'string', description: 'Absolute path to the video file.' },
       },
-      required: ['folderPath'],
+      required: ['filePath'],
     },
   },
-  {
-    name: 'rescan_series_folder',
-    description: 'Rescan a series root folder on disk to import any newly added video files.',
-    risk: 'safe',
-    parameters: {
-      type: 'object',
-      properties: {
-        seriesId: {
-          type: 'string',
-          description: 'ID of the series to rescan.',
-        },
-        seriesTitle: {
-          type: 'string',
-          description: 'Title (exact or partial match) of the series to rescan.',
-        },
-      },
-      required: [],
-    },
-  },
-  {
-    name: 'update_series',
-    description:
-      'Update metadata for a series in the library (title, type, favorite status, 1-5 rating, tags, or notes).',
-    risk: 'safe',
-    parameters: {
-      type: 'object',
-      properties: {
-        seriesId: {
-          type: 'string',
-          description: 'ID of the series to update.',
-        },
-        seriesTitle: {
-          type: 'string',
-          description: 'Title (exact or partial match) of the series to update.',
-        },
-        title: {
-          type: 'string',
-          description: 'New title for the series.',
-        },
-        type: {
-          type: 'string',
-          description: 'Media type.',
-          enum: ['anime', 'series'],
-        },
-        favorite: {
-          type: 'boolean',
-          description: 'Mark or unmark the series as favorite.',
-        },
-        rating: {
-          type: 'number',
-          description: 'Rating from 1 to 5 (or 0 to clear).',
-        },
-        tags: {
-          type: 'array',
-          description: 'List of string tags to set on the series.',
-          items: { type: 'string' },
-        },
-        notes: {
-          type: 'string',
-          description: 'Personal notes for the series.',
-        },
-      },
-      required: [],
-    },
-  },
-  {
-    name: 'set_episode_watched',
-    description:
-      'Mark a specific episode (or all episodes of a series/season) as watched or unwatched.',
-    risk: 'safe',
-    parameters: {
-      type: 'object',
-      properties: {
-        seriesId: {
-          type: 'string',
-          description: 'ID of the series.',
-        },
-        seriesTitle: {
-          type: 'string',
-          description: 'Title (exact or partial match) of the series.',
-        },
-        episodeId: {
-          type: 'string',
-          description: 'Specific episode ID (omit to apply to the whole series or season).',
-        },
-        episodeNumber: {
-          type: 'number',
-          description: 'Specific 1-based episode number (omit to apply to the whole series or season).',
-        },
-        season: {
-          type: 'string',
-          description: 'Optional season name when marking multiple episodes.',
-        },
-        watched: {
-          type: 'boolean',
-          description: 'True to mark watched, false to mark unwatched.',
-        },
-      },
-      required: ['watched'],
-    },
-  },
+
+  // ── Intro / Outro & Watermark Studio ─────────────────────────────────────────
   {
     name: 'scan_series_intros',
     description:
@@ -420,14 +632,85 @@ export const ARGON_COMMANDS: ArgonCommandDefinition[] = [
     parameters: {
       type: 'object',
       properties: {
-        seriesId: {
-          type: 'string',
-          description: 'ID of the series to scan.',
+        seriesId: { type: 'string', description: 'ID of the series to scan.' },
+        seriesTitle: { type: 'string', description: 'Title (exact or partial match) of the series to scan.' },
+      },
+      required: [],
+    },
+  },
+  {
+    name: 'set_episode_intro',
+    description: 'Manually set or clear the intro skip segment (start and end seconds) for an episode.',
+    risk: 'safe',
+    parameters: {
+      type: 'object',
+      properties: {
+        seriesId: { type: 'string', description: 'ID of the series.' },
+        seriesTitle: { type: 'string', description: 'Title (exact or partial match) of the series.' },
+        episodeId: { type: 'string', description: 'Specific episode ID.' },
+        episodeNumber: { type: 'number', description: 'Specific 1-based episode number.' },
+        start: { type: 'number', description: 'Intro start timestamp in seconds.' },
+        end: { type: 'number', description: 'Intro end timestamp in seconds.' },
+        clear: { type: 'boolean', description: 'If true, clear the intro segment for this episode.' },
+      },
+      required: [],
+    },
+  },
+  {
+    name: 'set_episode_outro',
+    description: 'Manually set or clear the outro skip segment (start and end seconds) for an episode.',
+    risk: 'safe',
+    parameters: {
+      type: 'object',
+      properties: {
+        seriesId: { type: 'string', description: 'ID of the series.' },
+        seriesTitle: { type: 'string', description: 'Title (exact or partial match) of the series.' },
+        episodeId: { type: 'string', description: 'Specific episode ID.' },
+        episodeNumber: { type: 'number', description: 'Specific 1-based episode number.' },
+        start: { type: 'number', description: 'Outro start timestamp in seconds.' },
+        end: { type: 'number', description: 'Outro end timestamp in seconds.' },
+        clear: { type: 'boolean', description: 'If true, clear the outro segment for this episode.' },
+      },
+      required: [],
+    },
+  },
+  {
+    name: 'update_watermarks',
+    description:
+      'Configure live watermark removal settings and regions (normalized 0..1 boxes) for a series or a specific episode.',
+    risk: 'safe',
+    parameters: {
+      type: 'object',
+      properties: {
+        seriesId: { type: 'string', description: 'ID of the series.' },
+        seriesTitle: { type: 'string', description: 'Title (exact or partial match) of the series.' },
+        episodeId: { type: 'string', description: 'Optional episode ID to set per-episode override.' },
+        episodeNumber: { type: 'number', description: 'Optional episode number to set per-episode override.' },
+        enabled: { type: 'boolean', description: 'Enable or disable live watermark removal for the series.' },
+        mode: { type: 'string', description: 'Live watermark removal mode.', enum: ['inpaint', 'blur', 'patch'] },
+        regions: {
+          type: 'array',
+          description: 'Array of normalized watermark region objects { x, y, width, height, enabled?, startTime?, endTime? }.',
+          items: { type: 'object' },
         },
-        seriesTitle: {
-          type: 'string',
-          description: 'Title (exact or partial match) of the series to scan.',
-        },
+        clearOverride: { type: 'boolean', description: 'If true with episodeId/episodeNumber, clear episode override back to series default.' },
+      },
+      required: [],
+    },
+  },
+  {
+    name: 'cinema_clean_episode',
+    description:
+      'Start GPU-accelerated Cinema Clean watermark removal on a single episode. Modifies/replaces the video file when replaceOriginal is true; runs asynchronously and can be cancelled with cancel_task.',
+    risk: 'confirm',
+    parameters: {
+      type: 'object',
+      properties: {
+        seriesId: { type: 'string', description: 'ID of the series.' },
+        seriesTitle: { type: 'string', description: 'Title (exact or partial match) of the series.' },
+        episodeId: { type: 'string', description: 'Specific episode ID.' },
+        episodeNumber: { type: 'number', description: 'Specific 1-based episode number.' },
+        replaceOriginal: { type: 'boolean', description: 'Replace original file in place (default true).' },
       },
       required: [],
     },
@@ -440,94 +723,108 @@ export const ARGON_COMMANDS: ArgonCommandDefinition[] = [
     parameters: {
       type: 'object',
       properties: {
-        seriesId: {
-          type: 'string',
-          description: 'ID of the series to clean.',
-        },
-        seriesTitle: {
-          type: 'string',
-          description: 'Title (exact or partial match) of the series to clean.',
-        },
-        replaceOriginal: {
-          type: 'boolean',
-          description: 'Whether to replace original files in place (defaults to true).',
-        },
-        forceReclean: {
-          type: 'boolean',
-          description: 'If true, re-clean episodes already marked clean (defaults to false).',
-        },
+        seriesId: { type: 'string', description: 'ID of the series to clean.' },
+        seriesTitle: { type: 'string', description: 'Title (exact or partial match) of the series to clean.' },
+        replaceOriginal: { type: 'boolean', description: 'Whether to replace original files in place (defaults to true).' },
+        forceReclean: { type: 'boolean', description: 'If true, re-clean episodes already marked clean (defaults to false).' },
       },
       required: [],
     },
   },
   {
-    name: 'delete_series',
+    name: 'export_clean_video',
     description:
-      'Remove a series entry from the Ember Player library (does not delete video files from disk).',
-    risk: 'confirm',
-    parameters: {
-      type: 'object',
-      properties: {
-        seriesId: {
-          type: 'string',
-          description: 'ID of the series to remove.',
-        },
-        seriesTitle: {
-          type: 'string',
-          description: 'Title (exact or partial match) of the series to remove.',
-        },
-      },
-      required: [],
-    },
-  },
-  {
-    name: 'update_settings',
-    description:
-      'Update Ember Player settings such as theme, intro/outro skip mode, auto-play next, ambilight, seek interval, or audio/video presets.',
+      'Export a watermark-free copy of an episode or video file to a new outputPath without modifying the original file.',
     risk: 'safe',
     parameters: {
       type: 'object',
       properties: {
-        theme: {
-          type: 'string',
-          description: 'UI accent theme preset.',
-          enum: ['ember', 'gold', 'crimson', 'cyan', 'oled'],
+        seriesId: { type: 'string', description: 'Series ID (optional if filePath is provided).' },
+        seriesTitle: { type: 'string', description: 'Series title (optional if filePath is provided).' },
+        episodeId: { type: 'string', description: 'Episode ID.' },
+        episodeNumber: { type: 'number', description: '1-based episode number.' },
+        filePath: { type: 'string', description: 'Direct input video path (alternative to series/episode).' },
+        outputPath: { type: 'string', description: 'Absolute destination path for the exported clean video (.mp4 or .mkv).' },
+        regions: {
+          type: 'array',
+          description: 'Optional watermark region objects (defaults to the episode/series saved regions).',
+          items: { type: 'object' },
         },
-        introSkipMode: {
-          type: 'string',
-          description: 'How detected intros are handled.',
-          enum: ['auto', 'button', 'off'],
-        },
-        outroSkipMode: {
-          type: 'string',
-          description: 'How detected outros are handled.',
-          enum: ['auto', 'button', 'off'],
-        },
-        autoPlayNext: {
-          type: 'boolean',
-          description: 'Automatically play next episode when current finishes.',
-        },
-        ambilightEnabled: {
-          type: 'boolean',
-          description: 'Enable or disable Ambilight glow behind video.',
-        },
-        seekSeconds: {
-          type: 'number',
-          description: 'Default seek step in seconds (1..120).',
-        },
-        audioPreset: {
-          type: 'string',
-          description: 'Audio EQ preset.',
-          enum: ['flat', 'cinema', 'vocal', 'bass', 'night'],
-        },
-        videoPreset: {
-          type: 'string',
-          description: 'Video picture preset.',
-          enum: ['original', 'anime-vivid', 'cinema', 'oled', 'night', 'hdr'],
-        },
+      },
+      required: ['outputPath'],
+    },
+  },
+
+  // ── Settings, Backups & App Updates ──────────────────────────────────────────
+  {
+    name: 'get_settings',
+    description: 'Get all current Ember Player settings, backup file paths, and detected GPU hardware encoder info.',
+    risk: 'safe',
+    parameters: { type: 'object', properties: {}, required: [] },
+  },
+  {
+    name: 'update_settings',
+    description:
+      'Update any Ember Player setting: theme, seekSeconds, introSkipMode, outroSkipMode, autoPlayNext, upNextCountdownSeconds, defaultVolume, watermarkDefaultMode, introScanMaxMinutes, ambilightEnabled, showHoverThumbnails, subtitleStyle, audioPreset, audioEq, videoPreset, videoFilters.',
+    risk: 'safe',
+    parameters: {
+      type: 'object',
+      properties: {
+        theme: { type: 'string', description: 'UI accent theme preset.', enum: ['ember', 'gold', 'crimson', 'cyan', 'oled'] },
+        seekSeconds: { type: 'number', description: 'Default seek step in seconds (1..120).' },
+        introSkipMode: { type: 'string', description: 'How detected intros are handled.', enum: ['auto', 'button', 'off'] },
+        outroSkipMode: { type: 'string', description: 'How detected outros are handled.', enum: ['auto', 'button', 'off'] },
+        autoPlayNext: { type: 'boolean', description: 'Automatically play next episode when current finishes.' },
+        upNextCountdownSeconds: { type: 'number', description: 'Up Next overlay countdown in seconds (3..30).' },
+        defaultVolume: { type: 'number', description: 'Default player volume (0..2.0 or 0..200%).' },
+        watermarkDefaultMode: { type: 'string', description: 'Default live watermark mode.', enum: ['inpaint', 'blur', 'patch'] },
+        introScanMaxMinutes: { type: 'number', description: 'Max minutes from episode start to scan for intros (2..15).' },
+        ambilightEnabled: { type: 'boolean', description: 'Enable or disable Ambilight glow behind video.' },
+        showHoverThumbnails: { type: 'boolean', description: 'Show timeline hover preview thumbnails.' },
+        subtitleStyle: { type: 'object', description: 'Partial subtitle style { fontSize, color, bgOpacity, fontFamily, bottomOffset }.' },
+        audioPreset: { type: 'string', description: 'Audio EQ preset.', enum: ['flat', 'cinema', 'vocal', 'bass', 'night'] },
+        audioEq: { type: 'array', description: '6-band audio EQ gains (-12..12 dB).', items: { type: 'number' } },
+        videoPreset: { type: 'string', description: 'Video picture preset.', enum: ['original', 'anime-vivid', 'cinema', 'oled', 'night', 'hdr'] },
+        videoFilters: { type: 'object', description: 'Partial video filters { brightness, contrast, saturate, hue, warmth, sharpen }.' },
       },
       required: [],
     },
+  },
+  {
+    name: 'export_library_backup',
+    description: 'Export a complete JSON backup of the Ember Player library, watch history, and settings to a file.',
+    risk: 'safe',
+    parameters: {
+      type: 'object',
+      properties: {
+        destPath: { type: 'string', description: 'Optional destination JSON file path (defaults to Documents/ember-player-library-backup-YYYY-MM-DD.json).' },
+      },
+      required: [],
+    },
+  },
+  {
+    name: 'import_library_backup',
+    description: 'Restore and merge a previously exported Ember Player library backup JSON file.',
+    risk: 'confirm',
+    parameters: {
+      type: 'object',
+      properties: {
+        srcPath: { type: 'string', description: 'Absolute path to the backup JSON file to import.' },
+      },
+      required: ['srcPath'],
+    },
+  },
+  {
+    name: 'check_for_updates',
+    description: 'Check GitHub Releases for a newer version of Ember Player.',
+    risk: 'safe',
+    parameters: { type: 'object', properties: {}, required: [] },
+  },
+  {
+    name: 'install_update',
+    description: 'Download and launch the latest Ember Player installer from GitHub Releases if an update is available.',
+    risk: 'confirm',
+    parameters: { type: 'object', properties: {}, required: [] },
   },
 ];
 
