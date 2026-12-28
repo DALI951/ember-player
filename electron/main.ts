@@ -131,6 +131,102 @@ function flushPendingCliInvocation(): void {
     .catch((err) => console.error('[ArgonBridge] CLI command execution failed:', err));
 }
 
+async function runCinemaCleanEpisode(
+  seriesId: string,
+  episodeId: string,
+  replaceOriginal = true,
+  regions?: WatermarkRegion[]
+) {
+  if (activeCleanToken) {
+    return { busy: true as const };
+  }
+  const series = store.getSeries(seriesId);
+  const ep = series?.episodes.find((e) => e.id === episodeId);
+  if (!series || !ep || !fs.existsSync(ep.filePath)) return null;
+
+  const taskId = crypto.randomUUID();
+  const token = createCancelToken();
+  activeCleanToken = token;
+  activeCleanTaskId = taskId;
+
+  const sourceRegions =
+    regions !== undefined
+      ? regions
+      : ep.watermarkOverride !== undefined
+      ? ep.watermarkOverride
+      : series.watermarks;
+  const manualRegions = sourceRegions.filter((w) => w.enabled);
+
+  try {
+    const res = await cinemaCleanEpisodeFile({
+      inputPath: ep.filePath,
+      manualRegions,
+      replaceOriginal,
+      cancelToken: token,
+      onProgress: (progress, message) => {
+        sendProgress({
+          taskId,
+          type: 'batch-clean',
+          status: progress >= 100 ? 'done' : 'running',
+          progress,
+          message: `Ep ${ep.episodeNumber}: ${message}`,
+        });
+      },
+    });
+
+    const updated = store.markEpisodeCleaned(
+      series.id,
+      ep.id,
+      res.outputPath,
+      ep.filePath
+    );
+    sendDesktopNotification(
+      'Ember Player — Cinema Clean Complete',
+      `${series.title} Ep ${ep.episodeNumber} is now watermark-free.`
+    );
+    notifyLibraryChanged();
+    return {
+      series: updated || series,
+      detectedCount: res.detectedCount,
+      skippedClean: res.skippedClean,
+      cancelled: false,
+    };
+  } catch (err: any) {
+    if (err instanceof CancelledError || token.cancelled) {
+      sendProgress({
+        taskId,
+        type: 'batch-clean',
+        status: 'done',
+        progress: 100,
+        message: 'Cinema Clean stopped by user',
+      });
+      return {
+        series: store.getSeries(series.id) || series,
+        detectedCount: 0,
+        skippedClean: false,
+        cancelled: true,
+      };
+    }
+    sendProgress({
+      taskId,
+      type: 'batch-clean',
+      status: 'error',
+      progress: 100,
+      message: err?.message || 'Cinema clean failed',
+    });
+    sendDesktopNotification(
+      'Ember Player — Cinema Clean Failed',
+      err?.message || 'An error occurred while cleaning the episode.'
+    );
+    throw err;
+  } finally {
+    if (activeCleanTaskId === taskId) {
+      activeCleanToken = null;
+      activeCleanTaskId = null;
+    }
+  }
+}
+
 async function runCinemaCleanSeries(
   seriesId: string,
   replaceOriginal = true,
@@ -417,11 +513,45 @@ if (!gotSingleInstanceLock) {
           {
             store,
             userDataDir,
-            focusWindow: focusMainWindow,
+            documentsDir: app.getPath('documents'),
+            windowActions: {
+              focus: focusMainWindow,
+              minimize: () => mainWindow?.minimize(),
+              maximize: () => mainWindow?.maximize(),
+              unmaximize: () => mainWindow?.unmaximize(),
+              toggleMaximize: () => {
+                if (!mainWindow) return false;
+                if (mainWindow.isMaximized()) {
+                  mainWindow.unmaximize();
+                  return false;
+                }
+                mainWindow.maximize();
+                return true;
+              },
+              setFullscreen: (flag: boolean) => {
+                if (!mainWindow) return false;
+                mainWindow.setFullScreen(flag);
+                return mainWindow.isFullScreen();
+              },
+              toggleFullscreen: () => {
+                if (!mainWindow) return false;
+                const next = !mainWindow.isFullScreen();
+                mainWindow.setFullScreen(next);
+                return next;
+              },
+              isFullscreen: () => (mainWindow ? mainWindow.isFullScreen() : false),
+              setAlwaysOnTop: (flag: boolean) => {
+                if (!mainWindow) return false;
+                mainWindow.setAlwaysOnTop(flag, 'floating');
+                return mainWindow.isAlwaysOnTop();
+              },
+              isAlwaysOnTop: () => (mainWindow ? mainWindow.isAlwaysOnTop() : false),
+            },
             getRendererState: () => latestRendererState,
             getActiveTask: () => latestTaskProgress,
             sendUiCommand,
             notifyLibraryChanged,
+            sendProgress,
             cancelActiveTasks: () => {
               const cancelledJobs: string[] = [];
               if (activeCleanToken) {
@@ -436,9 +566,18 @@ if (!gotSingleInstanceLock) {
             },
             isCleanBusy: () => Boolean(activeCleanToken),
             isIntroBusy: () => Boolean(activeIntroToken),
+            isUpdateBusy: () => updateDownloadInProgress,
+            setUpdateBusy: (busy: boolean) => {
+              updateDownloadInProgress = busy;
+            },
             startCinemaCleanSeries: (seriesId, replaceOriginal, forceReclean) => {
               runCinemaCleanSeries(seriesId, replaceOriginal, forceReclean).catch((err) =>
                 console.error('[ArgonBridge] Background Cinema Clean error:', err)
+              );
+            },
+            startCinemaCleanEpisode: (seriesId, episodeId, replaceOriginal) => {
+              runCinemaCleanEpisode(seriesId, episodeId, replaceOriginal).catch((err) =>
+                console.error('[ArgonBridge] Background Cinema Clean episode error:', err)
               );
             },
             startIntroScanSeries: (seriesId) => {

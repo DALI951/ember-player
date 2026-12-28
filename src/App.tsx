@@ -117,6 +117,23 @@ export const App: React.FC = () => {
     playbackRate: number;
     isFullscreen: boolean;
     hasIntro: boolean;
+    hasOutro?: boolean;
+    aspectMode?: string;
+    videoZoom?: number;
+    flipH?: boolean;
+    rotateDeg?: number;
+    loopA?: number | null;
+    loopB?: number | null;
+    sleepTimerEndsAt?: number | null;
+    sleepOnEpEnd?: boolean;
+    selectedAudioTrack?: number;
+    selectedSubTrack?: number | 'external' | -1;
+    externalSubPath?: string | null;
+    subDelayMs?: number;
+    audioPreset?: string;
+    videoPreset?: string;
+    activePanel?: string | null;
+    showStatsHud?: boolean;
   } | null>(null);
 
   const showToast = useCallback((msg: string) => {
@@ -796,7 +813,112 @@ export const App: React.FC = () => {
           return;
         }
 
-        if (action === 'playback_control' || action === 'add_bookmark') {
+        if (action === 'window_control') {
+          const sub = String(payload.action || '');
+          if (sub === 'toggle_sidebar') {
+            setSidebarCollapsed((c) => !c);
+            window.emberAPI.argonRespondUiCommand(requestId, {
+              ok: true,
+              message: 'Toggled sidebar.',
+              data: { action: sub },
+            });
+            return;
+          }
+          if (sub === 'open_settings') {
+            setShowSettings(true);
+            window.emberAPI.argonRespondUiCommand(requestId, {
+              ok: true,
+              message: 'Opened settings.',
+              data: { action: sub },
+            });
+            return;
+          }
+          if (sub === 'close_settings') {
+            setShowSettings(false);
+            window.emberAPI.argonRespondUiCommand(requestId, {
+              ok: true,
+              message: 'Closed settings.',
+              data: { action: sub },
+            });
+            return;
+          }
+          if (sub === 'open_command_palette') {
+            setShowCommandPalette(true);
+            window.emberAPI.argonRespondUiCommand(requestId, {
+              ok: true,
+              message: 'Opened command palette.',
+              data: { action: sub },
+            });
+            return;
+          }
+          if (sub === 'close_command_palette') {
+            setShowCommandPalette(false);
+            window.emberAPI.argonRespondUiCommand(requestId, {
+              ok: true,
+              message: 'Closed command palette.',
+              data: { action: sub },
+            });
+            return;
+          }
+          if (sub === 'open_add_series_modal') {
+            setDropPrefill(null);
+            setShowAddModal(true);
+            window.emberAPI.argonRespondUiCommand(requestId, {
+              ok: true,
+              message: 'Opened Add Series modal.',
+              data: { action: sub },
+            });
+            return;
+          }
+          if (sub === 'open_series_settings') {
+            setSettingsSeriesId(String(payload.seriesId || ''));
+            window.emberAPI.argonRespondUiCommand(requestId, {
+              ok: true,
+              message: `Opened settings for ${String(payload.seriesTitle || 'series')}.`,
+              data: { seriesId: payload.seriesId },
+            });
+            return;
+          }
+          if (sub === 'close_modals') {
+            setShowSettings(false);
+            setShowCommandPalette(false);
+            setShowAddModal(false);
+            setSettingsSeriesId(null);
+            window.emberAPI.argonRespondUiCommand(requestId, {
+              ok: true,
+              message: 'Closed all open modals.',
+              data: { action: sub },
+            });
+            return;
+          }
+          if (sub === 'go_back') {
+            setWmEditMode(false);
+            setView((cur) => {
+              if (cur.kind === 'player') {
+                return { kind: 'series', seriesId: cur.seriesId };
+              }
+              return { kind: 'nav', section: 'home' };
+            });
+            window.emberAPI.argonRespondUiCommand(requestId, {
+              ok: true,
+              message: 'Navigated back.',
+              data: { action: sub },
+            });
+            return;
+          }
+          window.emberAPI.argonRespondUiCommand(requestId, {
+            ok: false,
+            statusCode: 400,
+            error: `Unsupported window_control action "${sub}".`,
+          });
+          return;
+        }
+
+        if (
+          action === 'playback_control' ||
+          action === 'add_bookmark' ||
+          action === 'get_player_tracks'
+        ) {
           if (!argonPlayerHandlerRef.current) {
             window.emberAPI.argonRespondUiCommand(requestId, {
               ok: false,

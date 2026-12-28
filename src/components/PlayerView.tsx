@@ -145,6 +145,23 @@ interface PlayerViewProps {
     playbackRate: number;
     isFullscreen: boolean;
     hasIntro: boolean;
+    hasOutro?: boolean;
+    aspectMode?: string;
+    videoZoom?: number;
+    flipH?: boolean;
+    rotateDeg?: number;
+    loopA?: number | null;
+    loopB?: number | null;
+    sleepTimerEndsAt?: number | null;
+    sleepOnEpEnd?: boolean;
+    selectedAudioTrack?: number;
+    selectedSubTrack?: number | 'external' | -1;
+    externalSubPath?: string | null;
+    subDelayMs?: number;
+    audioPreset?: string;
+    videoPreset?: string;
+    activePanel?: string | null;
+    showStatsHud?: boolean;
   }) => void;
 }
 
@@ -808,6 +825,23 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
       playbackRate,
       isFullscreen,
       hasIntro: Boolean(episode.intro),
+      hasOutro: Boolean(episode.outro),
+      aspectMode,
+      videoZoom,
+      flipH,
+      rotateDeg,
+      loopA,
+      loopB,
+      sleepTimerEndsAt,
+      sleepOnEpEnd,
+      selectedAudioTrack,
+      selectedSubTrack,
+      externalSubPath,
+      subDelayMs,
+      audioPreset,
+      videoPreset,
+      activePanel,
+      showStatsHud,
     });
   }, [
     onPlaybackStateChange,
@@ -819,9 +853,26 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
     playbackRate,
     isFullscreen,
     episode.intro,
+    episode.outro,
+    aspectMode,
+    videoZoom,
+    flipH,
+    rotateDeg,
+    loopA,
+    loopB,
+    sleepTimerEndsAt,
+    sleepOnEpEnd,
+    selectedAudioTrack,
+    selectedSubTrack,
+    externalSubPath,
+    subDelayMs,
+    audioPreset,
+    videoPreset,
+    activePanel,
+    showStatsHud,
   ]);
 
-  // Register live Argon playback & bookmark command handler
+  // Register live Argon playback, tracks, screenshot, cover, & bookmark command handler
   useEffect(() => {
     if (!onRegisterArgonHandler) return;
     const handler = async (
@@ -834,6 +885,23 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
       error?: string;
       statusCode?: number;
     }> => {
+      if (action === 'get_player_tracks') {
+        return {
+          ok: true,
+          message: mediaInfo
+            ? `${mediaInfo.audioTracks.length} audio tracks, ${mediaInfo.subtitleTracks.length} embedded subs, ${sidecarSubs.length} sidecar subs.`
+            : 'Media info is still loading.',
+          data: {
+            mediaInfo,
+            sidecarSubtitles: sidecarSubs,
+            selectedAudioTrack,
+            selectedSubTrack,
+            externalSubPath,
+            subDelayMs,
+          },
+        };
+      }
+
       if (action === 'add_bookmark') {
         if (isStandalone) {
           return {
@@ -945,6 +1013,38 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
             data: { currentTime: target, delta },
           };
         }
+        case 'frame_forward': {
+          frameStep(1);
+          return { ok: true, message: 'Stepped forward 1 frame.', data: { frameDelta: 1 } };
+        }
+        case 'frame_backward': {
+          frameStep(-1);
+          return { ok: true, message: 'Stepped backward 1 frame.', data: { frameDelta: -1 } };
+        }
+        case 'skip_intro': {
+          if (!episode.intro) {
+            return { ok: false, statusCode: 400, error: 'No intro segment detected for this episode.' };
+          }
+          seekTo(episode.intro.end);
+          showSeekFlash('Skipped Intro');
+          return {
+            ok: true,
+            message: `Skipped intro to ${formatTime(episode.intro.end)}.`,
+            data: { currentTime: episode.intro.end },
+          };
+        }
+        case 'skip_outro': {
+          if (!episode.outro) {
+            return { ok: false, statusCode: 400, error: 'No outro segment detected for this episode.' };
+          }
+          seekTo(episode.outro.end);
+          showSeekFlash('Skipped Outro');
+          return {
+            ok: true,
+            message: `Skipped outro to ${formatTime(episode.outro.end)}.`,
+            data: { currentTime: episode.outro.end },
+          };
+        }
         case 'set_volume': {
           if (typeof payload.volume !== 'number' || !Number.isFinite(payload.volume)) {
             return { ok: false, statusCode: 400, error: 'Provide numeric "volume" (0..200 or 0..2).' };
@@ -977,6 +1077,44 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
             data: { muted: nextMuted },
           };
         }
+        case 'set_audio_track': {
+          const idx = Number(payload.trackIndex);
+          if (!Number.isInteger(idx) || idx < 0) {
+            return { ok: false, statusCode: 400, error: 'Provide a non-negative integer "trackIndex".' };
+          }
+          setSelectedAudioTrack(idx);
+          if (idx > 0 && !useStream) {
+            setStreamOffset(currentTimeRef.current);
+            setUseStream(true);
+          }
+          showSeekFlash(`Audio Track #${idx + 1}`);
+          return { ok: true, message: `Switched to audio track ${idx + 1}.`, data: { trackIndex: idx } };
+        }
+        case 'set_audio_preset': {
+          const preset = String(payload.preset || '') as AudioPreset;
+          if (!AUDIO_PRESET_GAINS[preset]) {
+            return {
+              ok: false,
+              statusCode: 400,
+              error: `Invalid audio preset "${preset}". Use: flat, cinema, vocal, bass, night.`,
+            };
+          }
+          const gains = [...AUDIO_PRESET_GAINS[preset].gains];
+          setAudioPreset(preset);
+          setAudioEq(gains);
+          onUpdateSettings({ audioPreset: preset, audioEq: gains }).catch(() => {});
+          showSeekFlash(`Audio: ${preset}`);
+          return { ok: true, message: `Audio preset set to ${preset}.`, data: { audioPreset: preset, audioEq: gains } };
+        }
+        case 'set_audio_eq': {
+          if (!Array.isArray(payload.eq) || payload.eq.length !== 6) {
+            return { ok: false, statusCode: 400, error: 'Provide "eq" as an array of 6 numbers (-12..12).' };
+          }
+          const gains = payload.eq.map((g) => Math.max(-12, Math.min(12, Number(g) || 0)));
+          setAudioEq(gains);
+          onUpdateSettings({ audioEq: gains }).catch(() => {});
+          return { ok: true, message: 'Updated 6-band audio equalizer.', data: { audioEq: gains } };
+        }
         case 'set_speed': {
           if (typeof payload.speed !== 'number' || !Number.isFinite(payload.speed)) {
             return { ok: false, statusCode: 400, error: 'Provide numeric "speed" (0.25..4.0).' };
@@ -985,6 +1123,165 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
           setPlaybackRate(clamped);
           showSeekFlash(`${clamped}x`);
           return { ok: true, message: `Playback speed set to ${clamped}x.`, data: { playbackRate: clamped } };
+        }
+        case 'set_subtitle_track': {
+          const idx = Number(payload.trackIndex);
+          if (!Number.isInteger(idx) || idx < -1) {
+            return { ok: false, statusCode: 400, error: 'Provide integer "trackIndex" (-1 for off, 0+ for track).' };
+          }
+          setSelectedSubTrack(idx);
+          showSeekFlash(idx === -1 ? 'Subtitles Off' : `Subtitles #${idx + 1}`);
+          return {
+            ok: true,
+            message: idx === -1 ? 'Subtitles disabled.' : `Selected subtitle track ${idx + 1}.`,
+            data: { trackIndex: idx },
+          };
+        }
+        case 'load_external_subtitle': {
+          const subPath = String(payload.filePath || '').trim();
+          if (!subPath) {
+            return { ok: false, statusCode: 400, error: 'Provide "filePath" for external subtitle.' };
+          }
+          setExternalSubPath(subPath);
+          setSelectedSubTrack('external');
+          showSeekFlash('External Subtitles Loaded');
+          return {
+            ok: true,
+            message: `Loaded external subtitle "${subPath.split(/[\\/]/).pop()}".`,
+            data: { externalSubPath: subPath },
+          };
+        }
+        case 'set_subtitle_delay': {
+          const ms = Number(payload.delayMs);
+          if (!Number.isFinite(ms)) {
+            return { ok: false, statusCode: 400, error: 'Provide numeric "delayMs".' };
+          }
+          setSubDelayMs(Math.round(ms));
+          showSeekFlash(`Sub Delay ${ms >= 0 ? '+' : ''}${Math.round(ms)}ms`);
+          return { ok: true, message: `Subtitle delay set to ${Math.round(ms)}ms.`, data: { delayMs: Math.round(ms) } };
+        }
+        case 'set_video_preset': {
+          const preset = String(payload.preset || '') as VideoPreset;
+          if (!VIDEO_PRESET_FILTERS[preset]) {
+            return {
+              ok: false,
+              statusCode: 400,
+              error: `Invalid video preset "${preset}". Use: original, anime-vivid, cinema, oled, night, hdr.`,
+            };
+          }
+          const filters = { ...VIDEO_PRESET_FILTERS[preset].filters };
+          setVideoPreset(preset);
+          setVideoFilters(filters);
+          onUpdateSettings({ videoPreset: preset, videoFilters: filters }).catch(() => {});
+          showSeekFlash(`Picture: ${preset}`);
+          return { ok: true, message: `Video picture preset set to ${preset}.`, data: { videoPreset: preset, videoFilters: filters } };
+        }
+        case 'set_video_filters': {
+          if (!payload.filters || typeof payload.filters !== 'object' || Array.isArray(payload.filters)) {
+            return { ok: false, statusCode: 400, error: 'Provide "filters" object.' };
+          }
+          const pf = payload.filters as Partial<VideoFilters>;
+          const next: VideoFilters = {
+            brightness: typeof pf.brightness === 'number' ? pf.brightness : videoFilters.brightness,
+            contrast: typeof pf.contrast === 'number' ? pf.contrast : videoFilters.contrast,
+            saturate: typeof pf.saturate === 'number' ? pf.saturate : videoFilters.saturate,
+            hue: typeof pf.hue === 'number' ? pf.hue : videoFilters.hue,
+            warmth: typeof pf.warmth === 'number' ? pf.warmth : videoFilters.warmth,
+            sharpen: typeof pf.sharpen === 'number' ? pf.sharpen : videoFilters.sharpen,
+          };
+          setVideoFilters(next);
+          onUpdateSettings({ videoFilters: next }).catch(() => {});
+          return { ok: true, message: 'Updated video picture filters.', data: { videoFilters: next } };
+        }
+        case 'set_aspect_mode': {
+          const mode = String(payload.aspectMode || '') as AspectMode;
+          if (!['fit', 'fill', 'stretch', '16:9', '21:9'].includes(mode)) {
+            return { ok: false, statusCode: 400, error: 'Invalid "aspectMode". Use: fit, fill, stretch, 16:9, 21:9.' };
+          }
+          setAspectMode(mode);
+          showSeekFlash(`Aspect: ${mode}`);
+          return { ok: true, message: `Aspect ratio mode set to ${mode}.`, data: { aspectMode: mode } };
+        }
+        case 'set_zoom': {
+          const z = Number(payload.zoom);
+          if (!Number.isFinite(z)) {
+            return { ok: false, statusCode: 400, error: 'Provide numeric "zoom" (0.5..3.0).' };
+          }
+          const clamped = Math.max(0.5, Math.min(3, Math.round(z * 100) / 100));
+          setVideoZoom(clamped);
+          showSeekFlash(`Zoom ${Math.round(clamped * 100)}%`);
+          return { ok: true, message: `Video zoom set to ${Math.round(clamped * 100)}%.`, data: { videoZoom: clamped } };
+        }
+        case 'toggle_flip': {
+          const nextFlip = !flipH;
+          setFlipH(nextFlip);
+          showSeekFlash(nextFlip ? 'Flipped Horizontal' : 'Normal Orientation');
+          return { ok: true, message: nextFlip ? 'Flipped video horizontally.' : 'Restored normal orientation.', data: { flipH: nextFlip } };
+        }
+        case 'rotate': {
+          const nextDeg =
+            typeof payload.degrees === 'number' && Number.isFinite(payload.degrees)
+              ? ((Math.round(payload.degrees / 90) * 90) % 360 + 360) % 360
+              : (rotateDeg + 90) % 360;
+          setRotateDeg(nextDeg);
+          showSeekFlash(`Rotate ${nextDeg}°`);
+          return { ok: true, message: `Rotated video to ${nextDeg} degrees.`, data: { rotateDeg: nextDeg } };
+        }
+        case 'reset_picture': {
+          const orig = { ...VIDEO_PRESET_FILTERS.original.filters };
+          setVideoPreset('original');
+          setVideoFilters(orig);
+          setAspectMode('fit');
+          setVideoZoom(1);
+          setFlipH(false);
+          setRotateDeg(0);
+          onUpdateSettings({ videoPreset: 'original', videoFilters: orig }).catch(() => {});
+          showSeekFlash('Picture Reset');
+          return { ok: true, message: 'Reset video picture, zoom, aspect, and rotation to defaults.', data: { reset: true } };
+        }
+        case 'take_screenshot': {
+          const dataUrl = captureFrameDataUrl(0);
+          if (!dataUrl) {
+            return { ok: false, statusCode: 400, error: 'Video frame is not ready for screenshot.' };
+          }
+          const res = await window.emberAPI.saveScreenshot({
+            dataUrl,
+            seriesTitle: series.title,
+            episodeNumber: episode.episodeNumber,
+            timeSeconds: currentTimeRef.current,
+          });
+          showSeekFlash('Screenshot Saved');
+          onNotify?.(`Screenshot saved (${res.filePath.split(/[\\/]/).pop()})`);
+          return {
+            ok: true,
+            message: `Saved screenshot to "${res.filePath}".`,
+            data: { filePath: res.filePath },
+          };
+        }
+        case 'set_frame_as_cover': {
+          if (isStandalone) {
+            return { ok: false, statusCode: 400, error: 'Cannot set series cover in standalone quick-play mode.' };
+          }
+          const dataUrl = captureFrameDataUrl(960);
+          if (!dataUrl) {
+            return { ok: false, statusCode: 400, error: 'Video frame is not ready to capture cover.' };
+          }
+          const updated = await window.emberAPI.saveSeriesCoverFromDataUrl(series.id, dataUrl);
+          if (!updated) {
+            return { ok: false, statusCode: 500, error: 'Failed to save cover artwork.' };
+          }
+          onSeriesUpdated(updated);
+          showSeekFlash('Cover Updated!');
+          onNotify?.(`Updated cover artwork for "${series.title}"`);
+          return {
+            ok: true,
+            message: `Set current video frame as cover photo for "${series.title}".`,
+            data: { seriesId: series.id, customCoverPath: updated.customCoverPath || null },
+          };
+        }
+        case 'toggle_pip': {
+          await togglePiP();
+          return { ok: true, message: 'Toggled Picture-in-Picture mode.', data: { action: 'toggle_pip' } };
         }
         case 'toggle_fullscreen': {
           const nextFs = await window.emberAPI.toggleFullscreen();
@@ -995,16 +1292,81 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
             data: { isFullscreen: nextFs },
           };
         }
-        case 'skip_intro': {
-          if (!episode.intro) {
-            return { ok: false, statusCode: 400, error: 'No intro segment detected for this episode.' };
+        case 'toggle_stats_hud': {
+          const nextHud = !showStatsHud;
+          setShowStatsHud(nextHud);
+          return { ok: true, message: nextHud ? 'Opened Stats HUD.' : 'Closed Stats HUD.', data: { showStatsHud: nextHud } };
+        }
+        case 'toggle_shortcuts': {
+          const nextSh = !showShortcuts;
+          setShowShortcuts(nextSh);
+          return { ok: true, message: nextSh ? 'Opened shortcuts overlay.' : 'Closed shortcuts overlay.', data: { showShortcuts: nextSh } };
+        }
+        case 'set_ab_loop': {
+          if (Boolean(payload.clear)) {
+            setLoopA(null);
+            setLoopB(null);
+            showSeekFlash('A–B Loop Cleared');
+            return { ok: true, message: 'Cleared A–B loop.', data: { loopA: null, loopB: null } };
           }
-          seekTo(episode.intro.end);
-          showSeekFlash('Skipped Intro');
+          const a = typeof payload.loopA === 'number' ? payload.loopA : loopA ?? currentTimeRef.current;
+          const b = typeof payload.loopB === 'number' ? payload.loopB : loopB;
+          setLoopA(a);
+          if (typeof b === 'number' && b > a + 0.3) {
+            setLoopB(b);
+            showSeekFlash(`Loop ${formatTime(a)}–${formatTime(b)}`);
+            return { ok: true, message: `Set A–B loop from ${formatTime(a)} to ${formatTime(b)}.`, data: { loopA: a, loopB: b } };
+          }
+          setLoopB(null);
+          showSeekFlash(`Loop A: ${formatTime(a)}`);
+          return { ok: true, message: `Set loop start point A at ${formatTime(a)}.`, data: { loopA: a, loopB: null } };
+        }
+        case 'set_sleep_timer': {
+          if (Boolean(payload.clear)) {
+            setSleepTimerEndsAt(null);
+            setSleepOnEpEnd(false);
+            showSeekFlash('Sleep Timer Cleared');
+            return { ok: true, message: 'Cleared sleep timer.', data: { active: false } };
+          }
+          if (Boolean(payload.onEpisodeEnd)) {
+            setSleepTimerEndsAt(null);
+            setSleepOnEpEnd(true);
+            showSeekFlash('Sleep: End of Episode');
+            return { ok: true, message: 'Sleep timer set to pause at the end of this episode.', data: { sleepOnEpEnd: true } };
+          }
+          const mins = Number(payload.minutes);
+          if (!Number.isFinite(mins) || mins <= 0) {
+            return { ok: false, statusCode: 400, error: 'Provide positive "minutes", "onEpisodeEnd": true, or "clear": true.' };
+          }
+          const endsAt = Date.now() + mins * 60 * 1000;
+          setSleepOnEpEnd(false);
+          setSleepTimerEndsAt(endsAt);
+          showSeekFlash(`Sleep Timer: ${mins}m`);
+          return { ok: true, message: `Sleep timer set for ${mins} minutes.`, data: { sleepTimerEndsAt: endsAt, minutes: mins } };
+        }
+        case 'open_panel': {
+          const panel = String(payload.panel || 'none');
+          const nextPanel: ActivePanel =
+            panel === 'none' || panel === ''
+              ? null
+              : ([
+                  'watermark',
+                  'intro',
+                  'episodes',
+                  'audio',
+                  'subtitles',
+                  'picture',
+                  'bookmarks',
+                  'tools',
+                  'speed',
+                ].includes(panel)
+                  ? (panel as ActivePanel)
+                  : null);
+          setActivePanel(nextPanel);
           return {
             ok: true,
-            message: `Skipped intro to ${formatTime(episode.intro.end)}.`,
-            data: { currentTime: episode.intro.end },
+            message: nextPanel ? `Opened ${nextPanel} panel.` : 'Closed player panel.',
+            data: { activePanel: nextPanel },
           };
         }
         default:
@@ -1016,19 +1378,40 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
     return () => onRegisterArgonHandler(null);
   }, [
     onRegisterArgonHandler,
+    mediaInfo,
+    sidecarSubs,
+    selectedAudioTrack,
+    selectedSubTrack,
+    externalSubPath,
+    subDelayMs,
     isStandalone,
     captureFrameDataUrl,
     series.id,
+    series.title,
     episode.id,
+    episode.episodeNumber,
     episode.intro,
+    episode.outro,
     onSeriesUpdated,
+    onUpdateSettings,
+    onNotify,
     nextEp,
     prevEp,
     onSelectEpisode,
     seekTo,
+    frameStep,
+    togglePiP,
     settings.seekSeconds,
     duration,
     muted,
+    useStream,
+    videoFilters,
+    flipH,
+    rotateDeg,
+    showStatsHud,
+    showShortcuts,
+    loopA,
+    loopB,
   ]);
 
   const handleCycleABLoop = useCallback(() => {

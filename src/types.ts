@@ -398,6 +398,23 @@ export interface EmberAPI {
       playbackRate: number;
       isFullscreen: boolean;
       hasIntro: boolean;
+      hasOutro?: boolean;
+      aspectMode?: string;
+      videoZoom?: number;
+      flipH?: boolean;
+      rotateDeg?: number;
+      loopA?: number | null;
+      loopB?: number | null;
+      sleepTimerEndsAt?: number | null;
+      sleepOnEpEnd?: boolean;
+      selectedAudioTrack?: number;
+      selectedSubTrack?: number | 'external' | -1;
+      externalSubPath?: string | null;
+      subDelayMs?: number;
+      audioPreset?: string;
+      videoPreset?: string;
+      activePanel?: string | null;
+      showStatsHud?: boolean;
     };
   }) => void;
   onArgonUiCommand: (
