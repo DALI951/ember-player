@@ -575,45 +575,69 @@ function evaluateFineDiagonal(
   const finalizeRun = () => {
     if (runStart === -1 || lastHit === -1) return;
 
-    // Step A: Trim weak trailing/leading islands separated by gaps (e.g. stray 0.3s spike 4s after OP ends)
+    // Estimate the core similarity of this matched run (middle 60%) so edges snap sharply
+    // when transitioning between a high-similarity OP (~0.90) and dialogue/title card (~0.40).
+    const rawLen = lastHit - runStart + 1;
+    let edgeThresh = frameThresh;
+    if (rawLen >= 40) {
+      const midStart = runStart + Math.floor(rawLen * 0.2);
+      const midEnd = lastHit - Math.floor(rawLen * 0.2);
+      const coreSims: number[] = [];
+      for (let k = midStart; k <= midEnd; k++) {
+        if (actives[k]) coreSims.push(sims[k]);
+      }
+      if (coreSims.length >= 10) {
+        coreSims.sort((a, b) => a - b);
+        const coreMedian = coreSims[Math.floor(coreSims.length * 0.5)];
+        edgeThresh = Math.max(frameThresh, bg.mean + (coreMedian - bg.mean) * 0.58);
+      }
+    }
+
+    const isEdgeHit = (k: number): number => (actives[k] && sims[k] >= edgeThresh ? 1 : 0);
+
+    // Step A: Trim weak trailing/leading islands or post-OP dialogue tails using adaptive edgeThresh
     let trimmedStart = runStart;
     let trimmedEnd = lastHit;
     const edgeWindow = 20; // 2.0s window
 
     while (trimmedEnd - trimmedStart + 1 >= edgeWindow) {
       let edgeHits = 0;
-      for (let k = trimmedStart; k < trimmedStart + edgeWindow; k++) edgeHits += hits[k];
-      if (edgeHits >= 9) break; // >= 45% sustained hit density in first 2.0s
+      for (let k = trimmedStart; k < trimmedStart + edgeWindow; k++) edgeHits += isEdgeHit(k);
+      if (edgeHits >= 11) break; // >= 55% sustained strong-match density in first 2.0s
       trimmedStart++;
     }
     while (trimmedEnd - trimmedStart + 1 >= edgeWindow) {
       let edgeHits = 0;
-      for (let k = trimmedEnd - edgeWindow + 1; k <= trimmedEnd; k++) edgeHits += hits[k];
-      if (edgeHits >= 9) break; // >= 45% sustained hit density in last 2.0s
+      for (let k = trimmedEnd - edgeWindow + 1; k <= trimmedEnd; k++) edgeHits += isEdgeHit(k);
+      if (edgeHits >= 11) break; // >= 55% sustained strong-match density in last 2.0s
       trimmedEnd--;
     }
 
     // Step B: Fine-trim isolated 1-2 frame edge spikes so start/end snap to 0.1s precision
     while (trimmedStart + 4 <= trimmedEnd) {
       const wHits =
-        hits[trimmedStart] +
-        hits[trimmedStart + 1] +
-        hits[trimmedStart + 2] +
-        hits[trimmedStart + 3] +
-        hits[trimmedStart + 4];
+        isEdgeHit(trimmedStart) +
+        isEdgeHit(trimmedStart + 1) +
+        isEdgeHit(trimmedStart + 2) +
+        isEdgeHit(trimmedStart + 3) +
+        isEdgeHit(trimmedStart + 4);
       if (wHits >= 3) break;
       trimmedStart++;
     }
     while (trimmedEnd - 4 >= trimmedStart) {
       const wHits =
-        hits[trimmedEnd] +
-        hits[trimmedEnd - 1] +
-        hits[trimmedEnd - 2] +
-        hits[trimmedEnd - 3] +
-        hits[trimmedEnd - 4];
+        isEdgeHit(trimmedEnd) +
+        isEdgeHit(trimmedEnd - 1) +
+        isEdgeHit(trimmedEnd - 2) +
+        isEdgeHit(trimmedEnd - 3) +
+        isEdgeHit(trimmedEnd - 4);
       if (wHits >= 3) break;
       trimmedEnd--;
     }
+
+    // Step C: Advance to exact first/last frame exceeding edgeThresh inside the trimmed window
+    while (trimmedStart < trimmedEnd && !isEdgeHit(trimmedStart)) trimmedStart++;
+    while (trimmedEnd > trimmedStart && !isEdgeHit(trimmedEnd)) trimmedEnd--;
 
     const runLen = trimmedEnd - trimmedStart + 1;
     if (runLen >= minFrames && runLen <= maxFrames) {
@@ -679,12 +703,16 @@ function evaluateFineDiagonal(
         const effectiveSeconds = hitCount / FINE_FPS;
         const score = effectiveSeconds * avgSim * snrMargin * durationBonus;
 
+        // Frame k's Hann window covers [k/FINE_FPS .. k/FINE_FPS + FFT_SIZE/SAMPLE_RATE],
+        // so its acoustic center is at +halfWindowSec (+0.128s).
+        const halfWinSec = FFT_SIZE / (2 * SAMPLE_RATE);
+
         if (!best || score > best.score) {
           best = {
-            startA: (iStart + trimmedStart) / FINE_FPS,
-            endA: (iStart + trimmedEnd + 1) / FINE_FPS,
-            startB: (iStart + trimmedStart + deltaF) / FINE_FPS,
-            endB: (iStart + trimmedEnd + 1 + deltaF) / FINE_FPS,
+            startA: (iStart + trimmedStart) / FINE_FPS + halfWinSec,
+            endA: (iStart + trimmedEnd) / FINE_FPS + halfWinSec,
+            startB: (iStart + trimmedStart + deltaF) / FINE_FPS + halfWinSec,
+            endB: (iStart + trimmedEnd + deltaF) / FINE_FPS + halfWinSec,
             avgSim,
             snrMargin,
             hitRatio,
