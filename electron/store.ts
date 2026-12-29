@@ -628,12 +628,15 @@ export class LibraryStore {
 
   public updateSeriesIntros(
     seriesId: string,
-    introsByEpisodeId: Record<string, Episode['intro']>
+    introsByEpisodeId: Record<string, Episode['intro']>,
+    preserveManual = true
   ): Series | undefined {
     const series = this.getSeries(seriesId);
     if (!series) return undefined;
     for (const ep of series.episodes) {
       if (Object.prototype.hasOwnProperty.call(introsByEpisodeId, ep.id)) {
+        // Never wipe a user's manually set intro marker during an automatic scan
+        if (preserveManual && ep.intro?.source === 'manual') continue;
         ep.intro = introsByEpisodeId[ep.id];
       }
     }

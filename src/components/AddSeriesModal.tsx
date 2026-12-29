@@ -285,7 +285,7 @@ export const AddSeriesModal: React.FC<AddSeriesModalProps> = ({
                     Auto-scan repeated intros after import
                   </div>
                   <div className="text-[11px] text-zinc-400">
-                    Fingerprints episode audio to detect and auto-skip the opening intro
+                    Scans each season independently and automatically detects OP changes between episodes
                   </div>
                 </div>
               </div>

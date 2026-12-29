@@ -555,7 +555,7 @@ export const App: React.FC = () => {
     }
   };
 
-  const handleScanIntros = async (seriesId: string) => {
+  const handleScanIntros = async (seriesId: string, season?: string) => {
     if (introLockRef.current) {
       showToast('Intro scan is already running.');
       return;
@@ -563,7 +563,7 @@ export const App: React.FC = () => {
     introLockRef.current = true;
     setIsScanningIntros(true);
     try {
-      const updated = await window.emberAPI.scanSeriesIntros(seriesId);
+      const updated = await window.emberAPI.scanSeriesIntros(seriesId, season);
       if (updated) replaceSeriesInState(updated);
     } finally {
       introLockRef.current = false;

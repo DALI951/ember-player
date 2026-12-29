@@ -17,6 +17,7 @@ export interface IntroSegment {
   end: number;
   confidence: number;
   source: 'auto' | 'manual';
+  label?: string;
 }
 
 export interface SceneBookmark {
@@ -354,7 +355,7 @@ export interface EmberAPI {
   } | null>;
   cancelCinemaClean: () => Promise<boolean>;
   getGpuInfo: () => Promise<{ label: string; encoder: string; isGpu: boolean }>;
-  scanSeriesIntros: (seriesId: string) => Promise<Series | null>;
+  scanSeriesIntros: (seriesId: string, season?: string) => Promise<Series | null>;
   cancelIntroScan: () => Promise<boolean>;
   updateEpisodeIntro: (
     seriesId: string,

@@ -20,6 +20,8 @@ export interface IntroSegment {
   end: number;
   confidence: number;
   source: 'auto' | 'manual';
+  /** Optional detected intro group label (e.g. "OP 1", "OP 2", "Chapter") */
+  label?: string;
 }
 
 export interface SceneBookmark {

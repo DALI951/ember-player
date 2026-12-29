@@ -13,7 +13,7 @@ import {
   exportCleanVideo,
 } from './watermarkDetector';
 import { detectBestGpuProfile } from './gpuAccel';
-import { scanSeriesIntros } from './introScanner';
+import { scanSeriesIntrosDetailed } from './introScanner';
 import { guessSeriesTitle } from './titleGuesser';
 import { checkAllLibraryHealth, matchEpisodesToFolder, scanVideoFolder } from './folderScanner';
 import { checkForUpdates, downloadAndInstallUpdate } from './updater';
@@ -347,7 +347,7 @@ async function runCinemaCleanSeries(
   };
 }
 
-async function runIntroScanSeries(seriesId: string) {
+async function runIntroScanSeries(seriesId: string, season?: string) {
   if (activeIntroToken) return null;
   const series = store.getSeries(seriesId);
   if (!series) return null;
@@ -355,9 +355,12 @@ async function runIntroScanSeries(seriesId: string) {
   const taskId = crypto.randomUUID();
   const token = createCancelToken();
   activeIntroToken = token;
+  const targetSeason = season && season !== '__all__' ? season : undefined;
   try {
-    const existingEps = series.episodes.filter((e) => fs.existsSync(e.filePath));
-    const intros = await scanSeriesIntros(
+    const existingEps = series.episodes.filter(
+      (e) => fs.existsSync(e.filePath) && (!targetSeason || e.season === targetSeason)
+    );
+    const summary = await scanSeriesIntrosDetailed(
       existingEps,
       settings.introScanMaxMinutes,
       (progress, message) => {
@@ -371,13 +374,16 @@ async function runIntroScanSeries(seriesId: string) {
       },
       token
     );
-    const updated = store.updateSeriesIntros(seriesId, intros) || null;
-    const found = Object.values(intros).filter(Boolean).length;
+    const updated = store.updateSeriesIntros(seriesId, summary.intros, true) || null;
+    const scopeLabel = targetSeason ? `${series.title} (${targetSeason})` : series.title;
+    const found = summary.episodesDetected;
     sendDesktopNotification(
       `Ember Player — Intro Scan Complete`,
       found > 0
-        ? `Detected intros across ${found} episodes of ${series.title}.`
-        : `No repeated intro found in ${series.title}.`
+        ? `Detected intros across ${found}/${summary.totalEpisodes} episodes of ${scopeLabel}${
+            summary.distinctIntrosFound > 1 ? ` (${summary.distinctIntrosFound} unique OPs)` : ''
+          }.`
+        : `No repeated intro found in ${scopeLabel}.`
     );
     notifyLibraryChanged();
     return updated;
@@ -580,8 +586,8 @@ if (!gotSingleInstanceLock) {
                 console.error('[ArgonBridge] Background Cinema Clean episode error:', err)
               );
             },
-            startIntroScanSeries: (seriesId) => {
-              runIntroScanSeries(seriesId).catch((err) =>
+            startIntroScanSeries: (seriesId, season) => {
+              runIntroScanSeries(seriesId, season).catch((err) =>
                 console.error('[ArgonBridge] Background Intro Scan error:', err)
               );
             },
@@ -1274,8 +1280,14 @@ function registerIpcHandlers(): void {
     return true;
   });
 
-  ipcMain.handle('intro:scan-series', async (_, seriesId: string) =>
-    runIntroScanSeries(seriesId)
+  ipcMain.handle(
+    'intro:scan-series',
+    async (_, payload: string | { seriesId: string; season?: string }) => {
+      if (typeof payload === 'string') {
+        return runIntroScanSeries(payload);
+      }
+      return runIntroScanSeries(payload.seriesId, payload.season);
+    }
   );
 
   ipcMain.handle(

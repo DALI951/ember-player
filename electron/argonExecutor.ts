@@ -72,7 +72,7 @@ export interface ArgonExecutorContext {
     episodeId: string,
     replaceOriginal: boolean
   ) => void;
-  startIntroScanSeries: (seriesId: string) => void;
+  startIntroScanSeries: (seriesId: string, season?: string) => void;
 }
 
 function resolveSeries(
@@ -1290,19 +1290,33 @@ export async function executeArgonCommand(
       }
       const { series, error } = resolveSeries(ctx.store, args);
       if (!series) return { ok: false, statusCode: 404, error };
-      if (series.episodes.length < 2) {
+      const season = typeof args.season === 'string' && args.season.trim() ? args.season.trim() : undefined;
+      const targetEps = season
+        ? series.episodes.filter((e) => e.season === season)
+        : series.episodes;
+      if (targetEps.length === 0) {
         return {
           ok: false,
-          statusCode: 400,
-          error: `Intro scanning requires at least 2 episodes ("${series.title}" has ${series.episodes.length}).`,
+          statusCode: 404,
+          error: season
+            ? `No episodes found in season "${season}" for "${series.title}".`
+            : `"${series.title}" has no episodes to scan.`,
         };
       }
 
-      ctx.startIntroScanSeries(series.id);
+      ctx.startIntroScanSeries(series.id, season);
       return {
         ok: true,
-        message: `Started background intro scan for "${series.title}".`,
-        data: { seriesId: series.id, seriesTitle: series.title, started: true },
+        message: season
+          ? `Started smart intro scan for "${series.title}" (${season}).`
+          : `Started smart per-season intro scan for "${series.title}".`,
+        data: {
+          seriesId: series.id,
+          seriesTitle: series.title,
+          season: season || null,
+          episodeCount: targetEps.length,
+          started: true,
+        },
       };
     }
 

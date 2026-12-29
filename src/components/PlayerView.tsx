@@ -2300,7 +2300,7 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
             className="cinema-btn-primary animate-slide-right-in absolute bottom-28 right-7 z-30 inline-flex items-center gap-2 px-5 py-2.5 rounded-xl text-white font-semibold text-sm"
           >
             <Sparkles className="w-4 h-4" />
-            Skip Intro
+            Skip {episode.intro.label || 'Intro'}
           </button>
         )}
 
@@ -2436,7 +2436,7 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
                 <Sparkles className="w-3.5 h-3.5" />
                 <span className="hidden md:inline">
                   {episode.intro
-                    ? `OP ${formatTime(episode.intro.start)}`
+                    ? `${episode.intro.label || 'OP'} ${formatTime(episode.intro.start)}`
                     : 'OP / ED'}
                 </span>
               </button>
@@ -2738,14 +2738,21 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
               Opening / Intro (OP)
             </div>
             {episode.intro ? (
-              <div className="p-2.5 rounded-xl bg-amber-500/12 border border-amber-500/25 text-xs text-amber-200 flex items-center justify-between font-mono tabular-nums">
-                <span>
-                  {formatTime(episode.intro.start)} → {formatTime(episode.intro.end)}
+              <div className="p-2.5 rounded-xl bg-amber-500/12 border border-amber-500/25 text-xs text-amber-200 flex items-center justify-between font-mono tabular-nums gap-2">
+                <span className="flex items-center gap-1.5 min-w-0">
+                  {(episode.intro.label || episode.intro.source === 'manual') && (
+                    <span className="px-1.5 py-0.5 rounded bg-amber-500/25 text-amber-100 text-[10px] font-sans font-semibold shrink-0">
+                      {episode.intro.source === 'manual' ? 'Manual' : episode.intro.label}
+                    </span>
+                  )}
+                  <span>
+                    {formatTime(episode.intro.start)} → {formatTime(episode.intro.end)}
+                  </span>
                 </span>
                 <button
                   type="button"
                   onClick={clearManualIntro}
-                  className="text-red-400 hover:text-red-300 text-[11px] font-sans"
+                  className="text-red-400 hover:text-red-300 text-[11px] font-sans shrink-0"
                 >
                   Clear
                 </button>
@@ -3333,7 +3340,7 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
                       <div className="text-[10px] text-zinc-500 mt-0.5 font-mono tabular-nums">
                         {ep.duration > 0 ? formatTime(ep.duration) : '--:--'}
                         {ep.watermarkCleaned ? ' • Clean' : ''}
-                        {ep.intro ? ' • OP' : ''}
+                        {ep.intro ? ` • ${ep.intro.label || 'OP'}` : ''}
                       </div>
                       {pct > 0 && !ep.watched && (
                         <div className="mt-1.5 h-0.5 w-full rounded-full bg-white/10 overflow-hidden">

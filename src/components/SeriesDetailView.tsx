@@ -61,7 +61,7 @@ interface SeriesDetailViewProps {
   ) => Promise<void>;
   onSetEpisodeWatched: (seriesId: string, episodeId: string, watched: boolean) => Promise<void>;
   onSetSeriesWatched: (seriesId: string, watched: boolean, season?: string) => Promise<void>;
-  onScanIntros: (seriesId: string) => Promise<void>;
+  onScanIntros: (seriesId: string, season?: string) => Promise<void>;
   isScanningIntros: boolean;
   onCancelIntroScan: () => Promise<void>;
   onCinemaCleanAll: (seriesId: string) => Promise<void>;
@@ -518,11 +518,16 @@ export const SeriesDetailView: React.FC<SeriesDetailViewProps> = ({
                 <button
                   type="button"
                   onClick={() => onScanIntros(series.id)}
-                  disabled={series.episodes.length < 2}
-                  className="tactile inline-flex items-center gap-2 px-3.5 py-2.5 rounded-xl bg-surface-850 hover:bg-surface-800 border border-white/10 hover:border-ember-500/40 text-zinc-200 text-xs font-medium disabled:opacity-40"
+                  disabled={series.episodes.length === 0 || isScanningIntros}
+                  title={
+                    seasons.length > 1
+                      ? 'Scans each season independently and automatically detects mid-season OP changes'
+                      : 'Smart intro scan — detects repeated intros and mid-season OP changes'
+                  }
+                  className="tactile inline-flex items-center gap-2 px-3.5 py-2.5 rounded-xl bg-surface-850 hover:bg-surface-800 border border-white/10 hover:border-ember-500/40 text-zinc-200 text-xs font-medium disabled:opacity-40 disabled:pointer-events-none"
                 >
                   <Sparkles className="w-3.5 h-3.5 text-ember-400" />
-                  Scan Intros
+                  {seasons.length > 1 ? 'Scan All Seasons' : 'Scan Intros'}
                 </button>
               )}
 
@@ -594,6 +599,32 @@ export const SeriesDetailView: React.FC<SeriesDetailViewProps> = ({
           >
             All ({series.episodes.length})
           </button>
+
+          {selectedSeason !== '__all__' && (
+            <div className="ml-auto">
+              {isScanningIntros ? (
+                <button
+                  type="button"
+                  onClick={onCancelIntroScan}
+                  className="tactile inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-red-500/20 hover:bg-red-500/35 border border-red-500/50 text-red-200 text-xs font-semibold"
+                >
+                  <Square className="w-3 h-3 fill-red-400 text-red-400" />
+                  Stop Scan
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => onScanIntros(series.id, selectedSeason)}
+                  disabled={isScanningIntros}
+                  title={`Scan only "${selectedSeason}" independently (also detects mid-season OP changes)`}
+                  className="tactile inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-amber-500/12 hover:bg-amber-500/22 border border-amber-500/30 text-amber-200 text-xs font-medium disabled:opacity-40 disabled:pointer-events-none"
+                >
+                  <Sparkles className="w-3.5 h-3.5 text-amber-400" />
+                  Scan {selectedSeason} Intros
+                </button>
+              )}
+            </div>
+          )}
         </div>
       )}
 
@@ -861,7 +892,7 @@ export const SeriesDetailView: React.FC<SeriesDetailViewProps> = ({
                           {ep.intro && (
                             <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-500/15 text-amber-300 text-[10.5px] border border-amber-500/25 font-mono tabular-nums">
                               <Sparkles className="w-2.5 h-2.5" />
-                              OP {formatTime(ep.intro.start)}–{formatTime(ep.intro.end)}
+                              {ep.intro.label || 'OP'} {formatTime(ep.intro.start)}–{formatTime(ep.intro.end)}
                             </span>
                           )}
                           {ep.outro && (

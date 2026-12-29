@@ -627,13 +627,17 @@ export const ARGON_COMMANDS: ArgonCommandDefinition[] = [
   {
     name: 'scan_series_intros',
     description:
-      'Start background intro detection across episodes of a series. Runs asynchronously; monitor progress with get_status or stop with cancel_task.',
+      'Start smart background intro detection for a series (scans each season independently and automatically detects mid-season OP changes between episodes). Optionally pass "season" to scan only one season. Monitor progress with get_status or stop with cancel_task.',
     risk: 'safe',
     parameters: {
       type: 'object',
       properties: {
         seriesId: { type: 'string', description: 'ID of the series to scan.' },
         seriesTitle: { type: 'string', description: 'Title (exact or partial match) of the series to scan.' },
+        season: {
+          type: 'string',
+          description: 'Optional season name to scan only that specific season (omit to scan every season independently).',
+        },
       },
       required: [],
     },
