@@ -406,7 +406,7 @@
       font: 500 12.5px var(--font-sans);
       padding: 8px 12px 8px 32px;
       border-radius: 11px;
-      width: 220px;
+      width: 256px;
       transition: border-color 160ms ease;
     }
     .search-box input:focus { outline: none; border-color: var(--accent-500); }
@@ -479,7 +479,7 @@
       grid-template-columns: repeat(2, minmax(0, 1fr));
       gap: 28px;
     }
-    @media (max-width: 1100px) {
+    @media (max-width: 960px) {
       .showcase-grid { grid-template-columns: 1fr; }
     }
     .showcase-grid.mode-split {
@@ -504,17 +504,17 @@
       box-shadow: 0 26px 56px -20px rgba(var(--accent-rgb), 0.25), inset 0 1px 0 rgba(var(--accent-rgb), 0.35);
     }
 
-    /* Compositor-only scroll entry (Progressive Enhancement per Modern Web Guidance) */
+    /* Compositor-only subtle scroll entry (Progressive Enhancement per Modern Web Guidance) */
     @media (prefers-reduced-motion: no-preference) {
       @supports ((animation-timeline: view()) and (animation-range: entry)) {
         @keyframes card-reveal {
-          from { opacity: 0.35; transform: translateY(20px) scale(0.985); }
-          to { opacity: 1; transform: translateY(0) scale(1); }
+          from { opacity: 0.82; transform: translateY(12px); }
+          to { opacity: 1; transform: translateY(0); }
         }
         .feature-card {
           animation: card-reveal linear both;
           animation-timeline: view();
-          animation-range: entry 0% entry 28%;
+          animation-range: entry 0% entry 22%;
         }
       }
     }
@@ -694,6 +694,12 @@
     }
     @media (max-width: 760px) {
       .compare-stage[data-mode="split"] { grid-template-columns: 1fr; }
+    }
+    .compare-stage[data-mode="split"] .layer-before {
+      order: 1;
+    }
+    .compare-stage[data-mode="split"] .layer-after {
+      order: 2;
     }
     .compare-stage[data-mode="split"] .layer-before,
     .compare-stage[data-mode="split"] .layer-after {
@@ -1260,7 +1266,7 @@
       <button type="button" class="chip-btn" id="filterPicked" aria-pressed="false">&#10003; My Picks Only</button>
       <div class="search-box">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
-        <input type="search" id="searchInput" placeholder="Filter ideas (e.g. Anime4K, filler)..." aria-label="Filter feature concepts" />
+        <input type="search" id="searchInput" placeholder="Search ideas (Anime4K, filler)..." aria-label="Filter feature concepts" />
       </div>
     </div>
   </div>
@@ -1269,7 +1275,7 @@
   <div class="quick-strip">
     <div class="quick-strip-inner">
       <div>
-        <strong>Tip:</strong> Drag any orange handle left/right — or switch to <strong>Split</strong> mode at the top. Many <em>After</em> views are interactive (click words, toggle filler skip, send reactions, test phone remote!).
+        <strong>Tip:</strong> Drag any orange handle left/right — or switch to <strong>Split</strong> mode at the top. Many <strong>After</strong> previews are live — click words, toggle filler skip, send reactions, or tap the phone remote!
       </div>
       <div class="quick-presets">
         <button type="button" class="preset-pill" data-preset="anime-god">Pick Anime God-Tier (5)</button>
@@ -1717,18 +1723,18 @@
             <div class="ep-stage">
               ${animeSceneSvg({})}
               <!-- Interactive Dictionary Popover -->
-              <div class="ep-glass" data-dict-card style="position:absolute; bottom:94px; left:50%; transform:translateX(-50%); width:256px; padding:10px 12px; z-index:10; border-color:rgba(var(--accent-rgb),0.45);">
+              <div class="ep-glass" data-dict-card style="position:absolute; top:42px; right:12px; width:244px; padding:10px 12px; z-index:10; border-color:rgba(var(--accent-rgb),0.45);">
                 <div style="display:flex; justify-content:space-between; align-items:center; gap:8px;">
                   <div>
-                    <span data-dict-term style="font-size:14px; font-weight:800; color:#fff;">領域展開</span>
-                    <span data-dict-read class="mono" style="font-size:10px; color:var(--accent-300); margin-left:6px;">りょういきてんかい</span>
+                    <span data-dict-term style="font-size:13.5px; font-weight:800; color:#fff;">領域展開</span>
+                    <span data-dict-read class="mono" style="font-size:9.5px; color:var(--accent-300); margin-left:5px;">りょういきてんかい</span>
                   </div>
                   <button type="button" class="demo-btn on" data-demo="anki">+ Anki</button>
                 </div>
-                <div data-dict-def style="font-size:10.5px; color:#d4d0db; margin-top:4px;">Domain Expansion — manifesting an innate cursed domain (noun)</div>
+                <div data-dict-def style="font-size:10px; color:#d4d0db; margin-top:4px;">Domain Expansion — manifesting an innate domain (noun)</div>
               </div>
               <!-- Clickable Subtitle Line -->
-              <div style="position:absolute; bottom:52px; left:50%; transform:translateX(-50%); background:rgba(9,8,10,0.88); padding:5px 12px; border-radius:8px; font-size:12.5px; font-weight:700; white-space:nowrap; z-index:10;">
+              <div style="position:absolute; bottom:52px; right:12px; background:rgba(9,8,10,0.88); padding:5px 11px; border-radius:8px; font-size:12px; font-weight:700; white-space:nowrap; z-index:10;">
                 <span class="dict-word active" data-demo="word" data-term="領域展開" data-read="りょういきてんかい" data-def="Domain Expansion — manifesting an innate domain (noun)">領域展開</span>
                 &nbsp;&bull;&nbsp;
                 <span class="dict-word" data-demo="word" data-term="運命" data-read="うんめい" data-def="Fate, destiny, doom (JLPT N3 noun)">運命</span>
@@ -1930,27 +1936,27 @@
         beforeText: 'Long shows (Naruto, One Piece, Bleach) look like an undifferentiated wall of 200+ episodes — forcing you to check filler lists on your phone.',
         afterText: 'Episodes group into Story Arcs with crisp CANON / MIXED / FILLER pills, and toggling "Skip Fillers" (try clicking it!) jumps straight past fillers.',
         beforeHtml: () => `
-          <div class="ep-frame" style="padding:14px; background:#0d0b10;">
-            <div style="font-size:11px; font-weight:700; margin-bottom:8px; color:#d4d0db;">Episodes (Season 1)</div>
-            <div style="display:flex; flex-direction:column; gap:6px; font-size:10.5px;">
-              <div style="padding:8px 10px; border-radius:9px; background:#18151b; border:1px solid rgba(255,255,255,0.06); display:flex; justify-content:space-between;"><span><b>098</b> &nbsp;Episode 98</span><span class="mono" style="color:#71717a">23:40</span></div>
-              <div style="padding:8px 10px; border-radius:9px; background:#18151b; border:1px solid rgba(255,255,255,0.06); display:flex; justify-content:space-between;"><span><b>099</b> &nbsp;Episode 99</span><span class="mono" style="color:#71717a">23:40</span></div>
-              <div style="padding:8px 10px; border-radius:9px; background:#18151b; border:1px solid rgba(255,255,255,0.06); display:flex; justify-content:space-between;"><span><b>100</b> &nbsp;Episode 100</span><span class="mono" style="color:#71717a">23:40</span></div>
-              <div style="padding:8px 10px; border-radius:9px; background:#18151b; border:1px solid rgba(255,255,255,0.06); display:flex; justify-content:space-between;"><span><b>101</b> &nbsp;Episode 101</span><span class="mono" style="color:#71717a">23:40</span></div>
+          <div class="ep-frame" style="padding:40px 14px 12px; background:#0d0b10;">
+            <div style="font-size:11px; font-weight:700; margin-bottom:7px; color:#d4d0db;">Episodes (Season 1)</div>
+            <div style="display:flex; flex-direction:column; gap:5px; font-size:10px;">
+              <div style="padding:6px 10px; border-radius:8px; background:#18151b; border:1px solid rgba(255,255,255,0.06); display:flex; justify-content:space-between;"><span><b>098</b> &nbsp;Episode 98</span><span class="mono" style="color:#71717a">23:40</span></div>
+              <div style="padding:6px 10px; border-radius:8px; background:#18151b; border:1px solid rgba(255,255,255,0.06); display:flex; justify-content:space-between;"><span><b>099</b> &nbsp;Episode 99</span><span class="mono" style="color:#71717a">23:40</span></div>
+              <div style="padding:6px 10px; border-radius:8px; background:#18151b; border:1px solid rgba(255,255,255,0.06); display:flex; justify-content:space-between;"><span><b>100</b> &nbsp;Episode 100</span><span class="mono" style="color:#71717a">23:40</span></div>
+              <div style="padding:6px 10px; border-radius:8px; background:#18151b; border:1px solid rgba(255,255,255,0.06); display:flex; justify-content:space-between;"><span><b>101</b> &nbsp;Episode 101</span><span class="mono" style="color:#71717a">23:40</span></div>
             </div>
           </div>
         `,
         afterHtml: () => `
-          <div class="ep-frame" style="padding:14px; background:#0d0b10;">
-            <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px;">
-              <div style="font-size:10.5px; font-weight:800; color:var(--accent-300); letter-spacing:0.06em; text-transform:uppercase;">Arc: Search for Tsunade</div>
+          <div class="ep-frame" style="padding:40px 14px 12px; background:#0d0b10;">
+            <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:7px; gap:8px;">
+              <div style="font-size:10px; font-weight:800; color:var(--accent-300); letter-spacing:0.06em; text-transform:uppercase;">Arc: Search for Tsunade</div>
               <button type="button" class="demo-btn on" data-demo="filler">Skip Fillers: ON</button>
             </div>
-            <div style="display:flex; flex-direction:column; gap:5.5px; font-size:10px;">
-              <div style="padding:7px 9px; border-radius:9px; background:#18151b; border:1px solid rgba(52,211,153,0.25); display:flex; justify-content:space-between; align-items:center;"><span><b>098</b> &nbsp;Tsunade's Warning</span><span class="ep-pill green">CANON</span></div>
-              <div data-filler-row style="padding:7px 9px; border-radius:9px; background:#141117; border:1px solid rgba(251,113,133,0.2); display:flex; justify-content:space-between; align-items:center; opacity:0.42; transition:opacity 180ms ease;"><span><b>099</b> &nbsp;The Will of Fire Still Burns</span><span class="ep-pill rose">FILLER &bull; Skipped</span></div>
-              <div style="padding:7px 9px; border-radius:9px; background:#18151b; border:1px solid rgba(251,191,36,0.25); display:flex; justify-content:space-between; align-items:center;"><span><b>100</b> &nbsp;Sensei and Student</span><span class="ep-pill amber">MIXED</span></div>
-              <div data-filler-row style="padding:7px 9px; border-radius:9px; background:#141117; border:1px solid rgba(251,113,133,0.2); display:flex; justify-content:space-between; align-items:center; opacity:0.42; transition:opacity 180ms ease;"><span><b>101</b> &nbsp;Gotta See Kakashi's Face!</span><span class="ep-pill rose">FILLER &bull; Skipped</span></div>
+            <div style="display:flex; flex-direction:column; gap:5px; font-size:10px;">
+              <div style="padding:6px 9px; border-radius:8px; background:#18151b; border:1px solid rgba(52,211,153,0.25); display:flex; justify-content:space-between; align-items:center;"><span><b>098</b> &nbsp;Tsunade's Warning</span><span class="ep-pill green">CANON</span></div>
+              <div data-filler-row style="padding:6px 9px; border-radius:8px; background:#141117; border:1px solid rgba(251,113,133,0.2); display:flex; justify-content:space-between; align-items:center; opacity:0.42; transition:opacity 180ms ease;"><span><b>099</b> &nbsp;The Will of Fire Still Burns</span><span class="ep-pill rose">FILLER &bull; Skipped</span></div>
+              <div style="padding:6px 9px; border-radius:8px; background:#18151b; border:1px solid rgba(251,191,36,0.25); display:flex; justify-content:space-between; align-items:center;"><span><b>100</b> &nbsp;Sensei and Student</span><span class="ep-pill amber">MIXED</span></div>
+              <div data-filler-row style="padding:6px 9px; border-radius:8px; background:#141117; border:1px solid rgba(251,113,133,0.2); display:flex; justify-content:space-between; align-items:center; opacity:0.42; transition:opacity 180ms ease;"><span><b>101</b> &nbsp;Gotta See Kakashi's Face!</span><span class="ep-pill rose">FILLER &bull; Skipped</span></div>
             </div>
           </div>
         `,
@@ -1970,7 +1976,7 @@
         beforeText: 'Your library is a flat list of Series plus one Favorites tab — movies, OVAs, and sequels scatter alphabetically and you can only auto-play within one series.',
         afterText: 'Create custom Franchise Collections (e.g. "Fate Watch Order", "Ghibli Nights"), auto-filtered Smart Shelves, and a drag-to-reorder Up-Next Queue across shows.',
         beforeHtml: () => `
-          <div class="ep-frame" style="padding:14px; background:#0d0b10;">
+          <div class="ep-frame" style="padding:40px 14px 14px; background:#0d0b10;">
             <div style="font-size:11px; font-weight:700; margin-bottom:8px;">All Library (Flat Grid)</div>
             <div style="display:grid; grid-template-columns:repeat(3,1fr); gap:8px; flex:1;">
               <div style="border-radius:10px; background:#18151b; border:1px solid rgba(255,255,255,0.07); padding:8px; display:flex; flex-direction:column; justify-content:flex-end;">
@@ -1986,7 +1992,7 @@
           </div>
         `,
         afterHtml: () => `
-          <div class="ep-frame" style="padding:14px; background:#0d0b10; gap:9px;">
+          <div class="ep-frame" style="padding:40px 14px 14px; background:#0d0b10; gap:8px;">
             <div style="display:flex; justify-content:space-between; align-items:center;">
               <span style="font-size:11px; font-weight:800;">Collections &amp; Marathon Queue</span>
               <span class="ep-pill ember">3 Smart Shelves</span>
@@ -2024,7 +2030,7 @@
         beforeText: 'Episode cards only display the parsed file name (`S02E17 - 1080p.mkv`) with zero episode description, air date, or sequel relation links.',
         afterText: 'Fetches official Episode Titles, ratings, and synopses — automatically blurring summaries and thumbnails of unwatched episodes so twists are never spoiled!',
         beforeHtml: () => `
-          <div class="ep-frame" style="padding:14px; background:#0d0b10;">
+          <div class="ep-frame" style="padding:40px 14px 14px; background:#0d0b10;">
             <div style="font-size:10.5px; color:#a8a2b0; margin-bottom:8px;">Series Detail &bull; Episode Row</div>
             <div style="display:flex; gap:10px; padding:10px; border-radius:12px; background:#18151b; border:1px solid rgba(255,255,255,0.07); align-items:center;">
               <div style="width:92px; height:54px; border-radius:8px; overflow:hidden; flex-shrink:0;">${animeSceneSvg({})}</div>
@@ -2036,7 +2042,7 @@
           </div>
         `,
         afterHtml: () => `
-          <div class="ep-frame" style="padding:14px; background:#0d0b10;">
+          <div class="ep-frame" style="padding:40px 14px 14px; background:#0d0b10;">
             <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px;">
               <span style="font-size:10.5px; color:var(--accent-300); font-weight:700;">Anti-Spoiler Shield Active</span>
               <button type="button" class="demo-btn" data-demo="spoiler">Peek Synopsis</button>
@@ -2142,7 +2148,7 @@
           </div>
         `,
         afterHtml: () => `
-          <div class="ep-frame" style="background:#0b090e; padding:12px; display:grid; grid-template-columns:1.2fr 0.8fr; gap:10px; align-items:center;">
+          <div class="ep-frame" style="background:#0b090e; padding:40px 12px 12px; display:grid; grid-template-columns:1.2fr 0.8fr; gap:10px; align-items:center;">
             <!-- Paired PC Monitor -->
             <div style="height:100%; border-radius:11px; overflow:hidden; border:1px solid rgba(255,255,255,0.12); position:relative;">
               ${animeSceneSvg({})}
@@ -2236,23 +2242,23 @@
         beforeText: 'Watch Stats only displays the last 14 days of bars, and plugging in a controller on a living-room TV gives zero navigation support.',
         afterText: 'Adds a 365-day glowing Ember Watch Heatmap, Yearly Wrapped card, and automatic 10-Foot Controller Mode (D-pad browse, bumpers skip OP/ED) on gamepad input!',
         beforeHtml: () => `
-          <div class="ep-frame" style="padding:14px; background:#0d0b10;">
-            <div style="font-size:11px; font-weight:700; margin-bottom:10px; color:#d4d0db;">Last 14 Days Activity</div>
-            <div style="display:flex; align-items:flex-end; gap:5px; height:90px; padding:8px; background:#151219; border-radius:10px;">
+          <div class="ep-frame" style="padding:40px 14px 14px; background:#0d0b10;">
+            <div style="font-size:11px; font-weight:700; margin-bottom:8px; color:#d4d0db;">Last 14 Days Activity</div>
+            <div style="display:flex; align-items:flex-end; gap:5px; height:84px; padding:8px; background:#151219; border-radius:10px;">
               ${[18,35,12,62,48,20,75,40,15,52,85,30,60,44].map(h => `<div style="flex:1; height:${h}%; background:rgba(249,93,22,0.55); border-radius:3px 3px 0 0;"></div>`).join('')}
             </div>
             <div style="font-size:9.5px; color:#71717a; margin-top:8px;">14-day window only &bull; Mouse/Keyboard navigation only</div>
           </div>
         `,
         afterHtml: () => `
-          <div class="ep-frame" style="padding:13px; background:#0d0b10; justify-content:space-between;">
+          <div class="ep-frame" style="padding:40px 14px 12px; background:#0d0b10; justify-content:space-between;">
             <div>
               <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:6px;">
                 <span style="font-size:10.5px; font-weight:800;">365-Day Cinema Heatmap</span>
                 <span class="ep-pill ember">418 hrs &bull; 21d Streak</span>
               </div>
               <div class="hm-grid">
-                ${Array.from({length: 110}, (_, i) => {
+                ${Array.from({length: 88}, (_, i) => {
                   const v = (i * 37 + (i % 7) * 13) % 11;
                   const cls = v > 8 ? 'hm-4' : v > 6 ? 'hm-3' : v > 4 ? 'hm-2' : v > 2 ? 'hm-1' : '';
                   return `<div class="hm-cell ${cls}"></div>`;
@@ -2284,7 +2290,7 @@
     let onlyPicked = false;
     let searchQuery = '';
     const cardModes = {}; // per-card override
-    const cardSplits = {}; // per-card wipe %
+    const cardSplits = { 'dict-study': 32, 'filler-arcs': 34 }; // default wipe % overrides for rich After demos
 
     const gridEl = document.getElementById('showcaseGrid');
     const planCountEl = document.getElementById('planCount');
