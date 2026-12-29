@@ -1,6 +1,8 @@
 import http from 'http';
 import fs from 'fs';
+import os from 'os';
 import path from 'path';
+import crypto from 'crypto';
 import { spawn, ChildProcess } from 'child_process';
 import { getFfmpegPath } from './binaries';
 
@@ -101,6 +103,26 @@ export class MediaServer {
 
     if (pathname === '/external-sub') {
       this.serveExternalSubtitle(req, res, urlObj);
+      return;
+    }
+
+    if (pathname === '/ass-sub') {
+      this.serveRawAssSubtitle(res, urlObj);
+      return;
+    }
+
+    if (pathname === '/mkv-fonts') {
+      this.serveMkvFontList(res, urlObj);
+      return;
+    }
+
+    if (pathname === '/mkv-font') {
+      this.serveMkvFontFile(res, urlObj);
+      return;
+    }
+
+    if (pathname === '/matte') {
+      this.serveMattePng(res, urlObj);
       return;
     }
 
@@ -461,5 +483,177 @@ export class MediaServer {
       'Cache-Control': 'public, max-age=86400',
     });
     fs.createReadStream(filePath).pipe(res);
+  }
+
+  private serveMattePng(res: http.ServerResponse, urlObj: URL): void {
+    const filePath = urlObj.searchParams.get('path');
+    if (!filePath || !fs.existsSync(filePath)) {
+      res.writeHead(404);
+      res.end();
+      return;
+    }
+    res.writeHead(200, {
+      'Content-Type': 'image/png',
+      'Cache-Control': 'public, max-age=86400',
+    });
+    fs.createReadStream(filePath).pipe(res);
+  }
+
+  /**
+   * Serves raw .ASS / .SSA subtitle stream for native libass (JASSUB) typesetting rendering!
+   */
+  private serveRawAssSubtitle(res: http.ServerResponse, urlObj: URL): void {
+    const extPath = urlObj.searchParams.get('externalPath');
+    if (extPath && fs.existsSync(extPath)) {
+      res.writeHead(200, {
+        'Content-Type': 'text/plain; charset=utf-8',
+        'Cache-Control': 'no-cache',
+      });
+      fs.createReadStream(extPath).pipe(res);
+      return;
+    }
+
+    const filePath = urlObj.searchParams.get('path');
+    const track = parseInt(urlObj.searchParams.get('track') || '0', 10) || 0;
+    if (!filePath || !fs.existsSync(filePath)) {
+      res.writeHead(404);
+      res.end();
+      return;
+    }
+
+    const ffmpeg = getFfmpegPath();
+    const proc = spawn(
+      ffmpeg,
+      [
+        '-hide_banner',
+        '-loglevel',
+        'error',
+        '-nostdin',
+        '-i',
+        filePath,
+        '-map',
+        `0:s:${track}`,
+        '-f',
+        'ass',
+        'pipe:1',
+      ],
+      { windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] }
+    );
+    const chunks: Buffer[] = [];
+    proc.stdout?.on('data', (c: Buffer) => chunks.push(c));
+    proc.on('close', () => {
+      const out = Buffer.concat(chunks);
+      res.writeHead(200, {
+        'Content-Type': 'text/plain; charset=utf-8',
+        'Cache-Control': 'no-cache',
+      });
+      res.end(out);
+    });
+    proc.on('error', () => {
+      if (!res.writableEnded) {
+        res.writeHead(500);
+        res.end();
+      }
+    });
+  }
+
+  /**
+   * Extracts embedded MKV font attachments (.ttf / .otf / .woff / .ttc) to a temp cache dir
+   * and returns local HTTP URLs for JASSUB to load exact fansub typography!
+   */
+  private serveMkvFontList(res: http.ServerResponse, urlObj: URL): void {
+    const filePath = urlObj.searchParams.get('path');
+    if (!filePath || !fs.existsSync(filePath)) {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ fonts: [] }));
+      return;
+    }
+
+    const key = crypto.createHash('md5').update(filePath).digest('hex').slice(0, 14);
+    const fontDir = path.join(os.tmpdir(), 'ember-mkv-fonts', key);
+    const listFonts = () => {
+      try {
+        if (!fs.existsSync(fontDir)) return [];
+        return fs
+          .readdirSync(fontDir)
+          .filter((f) => /\.(ttf|otf|woff2?|ttc)$/i.test(f))
+          .map(
+            (f) =>
+              `http://127.0.0.1:${this.port}/mkv-font?key=${encodeURIComponent(key)}&file=${encodeURIComponent(f)}`
+          );
+      } catch {
+        return [];
+      }
+    };
+
+    const existing = listFonts();
+    if (existing.length > 0 || fs.existsSync(path.join(fontDir, '.extracted'))) {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ fonts: existing }));
+      return;
+    }
+
+    try {
+      fs.mkdirSync(fontDir, { recursive: true });
+    } catch {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ fonts: [] }));
+      return;
+    }
+
+    const ffmpeg = getFfmpegPath();
+    const proc = spawn(
+      ffmpeg,
+      ['-hide_banner', '-loglevel', 'error', '-nostdin', '-dump_attachment:t', '', '-i', filePath],
+      { cwd: fontDir, windowsHide: true, stdio: ['ignore', 'ignore', 'ignore'] }
+    );
+    const timer = setTimeout(() => {
+      try {
+        proc.kill('SIGKILL');
+      } catch {
+        // ignore
+      }
+    }, 6000);
+
+    proc.on('close', () => {
+      clearTimeout(timer);
+      try {
+        fs.writeFileSync(path.join(fontDir, '.extracted'), '1');
+      } catch {
+        // ignore
+      }
+      if (!res.writableEnded) {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ fonts: listFonts() }));
+      }
+    });
+    proc.on('error', () => {
+      clearTimeout(timer);
+      if (!res.writableEnded) {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ fonts: [] }));
+      }
+    });
+  }
+
+  private serveMkvFontFile(res: http.ServerResponse, urlObj: URL): void {
+    const key = (urlObj.searchParams.get('key') || '').replace(/[^a-zA-Z0-9_-]/g, '');
+    const file = path.basename(urlObj.searchParams.get('file') || '');
+    if (!key || !file) {
+      res.writeHead(404);
+      res.end();
+      return;
+    }
+    const target = path.join(os.tmpdir(), 'ember-mkv-fonts', key, file);
+    if (!fs.existsSync(target)) {
+      res.writeHead(404);
+      res.end();
+      return;
+    }
+    res.writeHead(200, {
+      'Content-Type': 'application/octet-stream',
+      'Cache-Control': 'public, max-age=86400',
+    });
+    fs.createReadStream(target).pipe(res);
   }
 }

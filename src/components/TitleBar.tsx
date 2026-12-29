@@ -11,6 +11,7 @@ import {
   Square as StopIcon,
   Search,
   Pin,
+  Smartphone,
 } from 'lucide-react';
 import { TaskProgress, UpdateInfo } from '../types';
 
@@ -29,6 +30,8 @@ interface TitleBarProps {
   onInstallUpdate?: () => void;
   alwaysOnTop?: boolean;
   onToggleAlwaysOnTop?: () => void;
+  remoteEnabled?: boolean;
+  onOpenPhoneRemote?: () => void;
   hidden?: boolean;
 }
 
@@ -47,6 +50,8 @@ export const TitleBar: React.FC<TitleBarProps> = ({
   onInstallUpdate,
   alwaysOnTop = false,
   onToggleAlwaysOnTop,
+  remoteEnabled = false,
+  onOpenPhoneRemote,
   hidden,
 }) => {
   if (hidden) return null;
@@ -55,6 +60,7 @@ export const TitleBar: React.FC<TitleBarProps> = ({
     activeTask &&
     activeTask.status === 'running' &&
     (activeTask.type === 'batch-clean' ||
+      activeTask.type === 'watermark-detect' ||
       activeTask.type === 'intro-scan' ||
       activeTask.type === 'outro-scan' ||
       activeTask.type === 'update-download');
@@ -183,6 +189,25 @@ export const TitleBar: React.FC<TitleBarProps> = ({
               : updateInfo.updateMode === 'hot-delta'
               ? `Patch v${updateInfo.latestVersion}`
               : `v${updateInfo.latestVersion}`}
+          </button>
+        )}
+
+        {onOpenPhoneRemote && (
+          <button
+            type="button"
+            onClick={onOpenPhoneRemote}
+            className={`titlebar-no-drag tactile p-1.5 rounded-lg transition-colors ${
+              remoteEnabled
+                ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/35'
+                : 'text-zinc-400 hover:text-zinc-200 hover:bg-white/[0.06]'
+            }`}
+            title={
+              remoteEnabled
+                ? 'Phone Couch Remote Active (Click for QR Code)'
+                : 'Phone Couch Remote & Wi-Fi Stream'
+            }
+          >
+            <Smartphone className="w-3.5 h-3.5" />
           </button>
         )}
 

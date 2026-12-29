@@ -12,6 +12,7 @@ import {
   createCancelToken,
   exportCleanVideo,
 } from './watermarkDetector';
+import { autoDetectAndCalibrateWatermarks } from './watermarkMatte';
 import { detectBestGpuProfile } from './gpuAccel';
 import {
   scanNewEpisodesAgainstBlueprint,
@@ -19,6 +20,11 @@ import {
   scanSeriesOutrosDetailed,
 } from './introScanner';
 import { downloadImageToLocal, searchSeriesMetadata } from './metadataFetcher';
+import { downloadOnlineSubtitle, searchOnlineSubtitles } from './subtitleFetcher';
+import { searchDialogueAcrossSeries, searchDialogueInEpisode } from './subtitleSearch';
+import { scrobbleToTrackers, verifyAniListToken, verifyMalToken } from './trackerSync';
+import { fetchSeriesEpisodeGuide } from './episodeGuide';
+import { PhoneRemoteServer } from './remoteServer';
 import { guessSeriesTitle } from './titleGuesser';
 import { checkAllLibraryHealth, matchEpisodesToFolder, scanVideoFolder } from './folderScanner';
 import {
@@ -42,6 +48,7 @@ import { executeArgonCommand } from './argonExecutor';
 let mainWindow: BrowserWindow | null = null;
 let store: LibraryStore;
 let mediaServer: MediaServer;
+let remoteServer: PhoneRemoteServer | null = null;
 let argonBridge: ArgonBridge | null = null;
 let activeCleanToken: CancelToken | null = null;
 let activeCleanTaskId: string | null = null;
@@ -672,6 +679,22 @@ if (!gotSingleInstanceLock) {
       console.error('[ArgonBridge] Failed to start local control server:', err);
     });
 
+    // Phone Couch Remote & Wi-Fi Companion Server (only binds LAN when enabled by user)
+    remoteServer = new PhoneRemoteServer({
+      store,
+      getMediaPort: () => mediaServer.getPort(),
+      getLiveState: () => latestRendererState,
+      executePlayerAction: async (action, payload) => {
+        const res = await sendUiCommand(action, payload);
+        return { ok: res.ok, message: res.message, error: res.error };
+      },
+    });
+    if (store.getAll().settings.remoteEnabled) {
+      remoteServer.start().catch((err) => {
+        console.warn('[PhoneRemote] Failed to auto-start:', err);
+      });
+    }
+
     registerIpcHandlers();
     await createWindow();
 
@@ -685,15 +708,18 @@ if (!gotSingleInstanceLock) {
 
 app.on('before-quit', () => {
   argonBridge?.stop();
+  remoteServer?.stop();
 });
 
 process.on('SIGINT', () => {
   argonBridge?.stop();
+  remoteServer?.stop();
   app.quit();
 });
 
 process.on('SIGTERM', () => {
   argonBridge?.stop();
+  remoteServer?.stop();
   app.quit();
 });
 
@@ -703,6 +729,7 @@ app.on('window-all-closed', () => {
   activeIntroToken?.cancel();
   activeIntroToken = null;
   argonBridge?.stop();
+  remoteServer?.stop();
   mediaServer?.stop();
   if (process.platform !== 'darwin') {
     app.quit();
@@ -1523,6 +1550,314 @@ function registerIpcHandlers(): void {
         Boolean(payload.forceReclean)
       )
   );
+
+  // =========================================================================
+  // v2.6.0: GHOST ERASE — <=5s Whole-Anime Invisible Inverse-Alpha Matte!
+  // =========================================================================
+  ipcMain.handle(
+    'watermark:ghost-erase-series',
+    async (
+      _,
+      payload: {
+        seriesId: string;
+        regions?: WatermarkRegion[];
+      }
+    ) => {
+      if (activeCleanToken) {
+        return { busy: true as const };
+      }
+      const series = store.getSeries(payload.seriesId);
+      if (!series) return null;
+
+      const taskId = crypto.randomUUID();
+      const token = createCancelToken();
+      activeCleanToken = token;
+      activeCleanTaskId = taskId;
+
+      try {
+        const res = await autoDetectAndCalibrateWatermarks({
+          seriesId: series.id,
+          episodes: series.episodes,
+          existingRegions: payload.regions ?? series.watermarks,
+          userDataDir: app.getPath('userData'),
+          cancelToken: token,
+          onProgress: (progress, message) => {
+            sendProgress({
+              taskId,
+              type: 'watermark-detect',
+              status: progress >= 100 ? 'done' : 'running',
+              progress,
+              message,
+            });
+          },
+        });
+
+        if (res.regions.length > 0) {
+          const updated = store.updateSeriesWatermarks(
+            series.id,
+            res.regions,
+            true,
+            'ghost'
+          );
+          notifyLibraryChanged();
+          return {
+            series: updated || series,
+            count: res.regions.length,
+            autoDetected: res.autoDetected,
+            elapsedMs: res.elapsedMs,
+            cancelled: false,
+          };
+        }
+        return {
+          series,
+          count: 0,
+          autoDetected: res.autoDetected,
+          elapsedMs: res.elapsedMs,
+          cancelled: false,
+        };
+      } catch (err: any) {
+        if (err instanceof CancelledError || token.cancelled) {
+          sendProgress({
+            taskId,
+            type: 'watermark-detect',
+            status: 'done',
+            progress: 100,
+            message: 'Ghost Erase calibration cancelled',
+          });
+          return { series, count: 0, autoDetected: false, elapsedMs: 0, cancelled: true };
+        }
+        sendProgress({
+          taskId,
+          type: 'watermark-detect',
+          status: 'error',
+          progress: 100,
+          message: err?.message || 'Ghost Erase calibration failed',
+        });
+        throw err;
+      } finally {
+        if (activeCleanTaskId === taskId) {
+          activeCleanToken = null;
+          activeCleanTaskId = null;
+        }
+      }
+    }
+  );
+
+  // =========================================================================
+  // v2.6.0: Online Subtitles (#07) + Dialogue Scene Search (#08)
+  // =========================================================================
+  ipcMain.handle(
+    'subs:search-online',
+    async (
+      _,
+      payload: {
+        filePath?: string;
+        seriesTitle: string;
+        episodeNumber?: number;
+        season?: string;
+        language?: string;
+      }
+    ) => {
+      const apiKey = store.getAll().settings.tracker?.openSubtitlesApiKey;
+      return searchOnlineSubtitles({ ...payload, openSubtitlesApiKey: apiKey });
+    }
+  );
+
+  ipcMain.handle(
+    'subs:download-online',
+    async (_, payload: { result: any; videoFilePath: string }) => {
+      const apiKey = store.getAll().settings.tracker?.openSubtitlesApiKey;
+      const savedPath = await downloadOnlineSubtitle({
+        result: payload.result,
+        videoFilePath: payload.videoFilePath,
+        openSubtitlesApiKey: apiKey,
+      });
+      return { filePath: savedPath };
+    }
+  );
+
+  ipcMain.handle(
+    'subs:search-episode',
+    async (
+      _,
+      payload: {
+        videoFilePath: string;
+        query: string;
+        trackIndex?: number;
+        externalSubPath?: string | null;
+      }
+    ) => searchDialogueInEpisode(payload)
+  );
+
+  ipcMain.handle(
+    'subs:search-series',
+    async (_, payload: { seriesId: string; query: string }) => {
+      const series = store.getSeries(payload.seriesId);
+      if (!series) return [];
+      return searchDialogueAcrossSeries(series.episodes, payload.query);
+    }
+  );
+
+  // =========================================================================
+  // v2.6.0: 2-Way AniList & MAL Auto-Scrobbling (#09)
+  // =========================================================================
+  ipcMain.handle('tracker:verify-anilist', async (_, token: string) => {
+    const viewer = await verifyAniListToken(token);
+    const updatedSettings = store.updateSettings({
+      tracker: {
+        ...(store.getAll().settings.tracker || {}),
+        anilistToken: token.trim().replace(/^Bearer\s+/i, ''),
+        anilistUsername: viewer.name,
+        anilistUserId: viewer.id,
+        autoScrobble: true,
+      },
+    });
+    return { viewer, settings: updatedSettings };
+  });
+
+  ipcMain.handle('tracker:verify-mal', async (_, token: string) => {
+    const user = await verifyMalToken(token);
+    const updatedSettings = store.updateSettings({
+      tracker: {
+        ...(store.getAll().settings.tracker || {}),
+        malAccessToken: token.trim().replace(/^Bearer\s+/i, ''),
+        malUsername: user.name,
+        autoScrobble: true,
+      },
+    });
+    return { user, settings: updatedSettings };
+  });
+
+  ipcMain.handle('tracker:disconnect', (_, provider: 'anilist' | 'mal') => {
+    const cur = { ...(store.getAll().settings.tracker || {}) };
+    if (provider === 'anilist') {
+      delete cur.anilistToken;
+      delete cur.anilistUsername;
+      delete cur.anilistUserId;
+    } else {
+      delete cur.malAccessToken;
+      delete cur.malUsername;
+    }
+    return store.updateSettings({ tracker: cur });
+  });
+
+  ipcMain.handle(
+    'tracker:scrobble-episode',
+    async (
+      _,
+      payload: {
+        seriesId: string;
+        episodeId: string;
+        overrideEpisodeNumber?: number;
+      }
+    ) => {
+      const lib = store.getAll();
+      const tracker = lib.settings.tracker;
+      if (!tracker || (!tracker.anilistToken && !tracker.malAccessToken)) {
+        return { syncedAnilist: false, syncedMal: false, message: 'No tracker connected' };
+      }
+      const series = store.getSeries(payload.seriesId);
+      const ep = series?.episodes.find((e) => e.id === payload.episodeId);
+      if (!series || !ep) {
+        return { syncedAnilist: false, syncedMal: false, message: 'Episode not found' };
+      }
+      const epNum =
+        typeof payload.overrideEpisodeNumber === 'number'
+          ? payload.overrideEpisodeNumber
+          : ep.episodeNumber;
+      const res = await scrobbleToTrackers({
+        tracker,
+        seriesTitle: series.title,
+        anilistId: series.anilistId,
+        malId: series.malId,
+        episodeNumber: epNum,
+        totalEpisodes: series.episodes.length,
+        ratingFiveStar: series.rating,
+      });
+      const updated = store.markEpisodeScrobbled(series.id, ep.id, {
+        anilist: res.syncedAnilist ? true : undefined,
+        mal: res.syncedMal ? true : undefined,
+        anilistId: res.resolvedAnilistId,
+        malId: res.resolvedMalId,
+      });
+      return { ...res, series: updated || series };
+    }
+  );
+
+  ipcMain.handle('shell:open-external', (_, url: string) => {
+    if (/^https?:\/\//i.test(url)) {
+      return shell.openExternal(url);
+    }
+    return Promise.resolve();
+  });
+
+  // =========================================================================
+  // v2.6.0: Episode Guide, Story Arcs, Filler-Skip & Franchise Timeline (#10, #12)
+  // =========================================================================
+  ipcMain.handle('guide:fetch-series', async (_, seriesId: string) => {
+    const all = store.getAll().series;
+    const series = store.getSeries(seriesId);
+    if (!series) return null;
+    const guide = await fetchSeriesEpisodeGuide(series, all);
+    const updated = store.applySeriesGuide(series.id, {
+      anilistId: guide.anilistId,
+      malId: guide.malId,
+      tvmazeId: guide.tvmazeId,
+      franchiseRelations: guide.franchiseRelations,
+      episodePatches: guide.episodePatches,
+    });
+    notifyLibraryChanged();
+    return {
+      series: updated || series,
+      enrichedCount: guide.enrichedCount,
+      fillerCount: guide.fillerCount,
+      relationsCount: guide.franchiseRelations.length,
+    };
+  });
+
+  ipcMain.handle(
+    'guide:set-episode-canon',
+    (
+      _,
+      payload: {
+        seriesId: string;
+        episodeId: string;
+        canonStatus: Episode['canonStatus'];
+      }
+    ) =>
+      store.updateEpisodeCanonStatus(
+        payload.seriesId,
+        payload.episodeId,
+        payload.canonStatus
+      ) || null
+  );
+
+  // =========================================================================
+  // v2.6.0: Phone Couch Remote & Wi-Fi Companion Stream (#14)
+  // =========================================================================
+  ipcMain.handle('remote:get-status', () => {
+    return (
+      remoteServer?.getStatus() || {
+        enabled: false,
+        port: 0,
+        pin: '',
+        urls: [],
+        connectedClients: 0,
+      }
+    );
+  });
+
+  ipcMain.handle('remote:set-enabled', async (_, enabled: boolean) => {
+    store.updateSettings({ remoteEnabled: enabled });
+    if (!remoteServer) {
+      return { enabled: false, port: 0, pin: '', urls: [], connectedClients: 0 };
+    }
+    if (enabled) {
+      return remoteServer.start();
+    }
+    remoteServer.stop();
+    return remoteServer.getStatus();
+  });
 
   ipcMain.handle('intro:cancel-scan', () => {
     if (!activeIntroToken) return false;

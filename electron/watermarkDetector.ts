@@ -176,6 +176,57 @@ export async function exportCleanVideo(
       const y = Math.max(2, Math.min(info.height - 10, Math.round(r.y * info.height)));
       const w = Math.max(6, Math.min(info.width - x - 2, Math.round(r.width * info.width)));
       const h = Math.max(6, Math.min(info.height - y - 2, Math.round(r.height * info.height)));
+
+      // Upgrade: if a pixel-accurate Ghost Erase PGM matte mask exists, place it onto a
+      // full-frame mask and use FFmpeg `removelogo` (only inpaints thin logo strokes, NOT the whole box!)
+      const pgmSrc = r.matte?.pgmMaskPath || r.maskPath;
+      if (pgmSrc && fs.existsSync(pgmSrc)) {
+        try {
+          const fullMaskPath = path.join(tempDir, `full_mask_${i}.pgm`);
+          const raw = fs.readFileSync(pgmSrc);
+          // Parse binary PGM P5 header
+          let off = 0;
+          const tokens: string[] = [];
+          while (tokens.length < 4 && off < raw.length) {
+            while (off < raw.length && raw[off] <= 32) off++;
+            if (raw[off] === 35) {
+              while (off < raw.length && raw[off] !== 10) off++;
+              continue;
+            }
+            const startTok = off;
+            while (off < raw.length && raw[off] > 32) off++;
+            tokens.push(raw.subarray(startTok, off).toString('ascii'));
+          }
+          if (tokens[0] === 'P5') {
+            off++; // single whitespace after maxval
+            const mw = parseInt(tokens[1], 10);
+            const mh = parseInt(tokens[2], 10);
+            const fullBuf = Buffer.alloc(info.width * info.height, 0);
+            let nonZero = 0;
+            for (let dy = 0; dy < h; dy++) {
+              const sy = Math.min(mh - 1, Math.floor((dy / Math.max(1, h)) * mh));
+              for (let dx = 0; dx < w; dx++) {
+                const sx = Math.min(mw - 1, Math.floor((dx / Math.max(1, w)) * mw));
+                const val = raw[off + sy * mw + sx] || 0;
+                if (val >= 28) {
+                  fullBuf[(y + dy) * info.width + (x + dx)] = val;
+                  nonZero++;
+                }
+              }
+            }
+            if (nonZero > 16) {
+              const hdr = Buffer.from(`P5\n${info.width} ${info.height}\n255\n`, 'ascii');
+              fs.writeFileSync(fullMaskPath, Buffer.concat([hdr, fullBuf]));
+              const escapedPath = fullMaskPath.replace(/\\/g, '/').replace(/:/g, '\\:');
+              filters.push(`removelogo=filename='${escapedPath}'${enableExpr}`);
+              continue;
+            }
+          }
+        } catch {
+          // fall back to delogo
+        }
+      }
+
       filters.push(`delogo=x=${x}:y=${y}:w=${w}:h=${h}${enableExpr}`);
     }
 

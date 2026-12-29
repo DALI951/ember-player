@@ -5,6 +5,7 @@ import crypto from 'crypto';
 import {
   AppSettings,
   Episode,
+  FranchiseRelation,
   LibraryData,
   SceneBookmark,
   Series,
@@ -20,7 +21,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   autoPlayNext: true,
   upNextCountdownSeconds: 10,
   defaultVolume: 0.9,
-  watermarkDefaultMode: 'inpaint',
+  watermarkDefaultMode: 'ghost',
   introScanMaxMinutes: 6,
   theme: 'ember',
   ambilightEnabled: true,
@@ -44,6 +45,12 @@ export const DEFAULT_SETTINGS: AppSettings = {
     warmth: 0,
     sharpen: 0,
   },
+  anime4kMode: 'off',
+  anime4kSplitCompare: false,
+  nativeAssEnabled: true,
+  tracker: { autoScrobble: true },
+  remoteEnabled: false,
+  gamepadModeEnabled: true,
 };
 
 function mergeSettings(raw?: Partial<AppSettings>): AppSettings {
@@ -57,6 +64,10 @@ function mergeSettings(raw?: Partial<AppSettings>): AppSettings {
     videoFilters: {
       ...DEFAULT_SETTINGS.videoFilters,
       ...(raw?.videoFilters || {}),
+    },
+    tracker: {
+      ...(DEFAULT_SETTINGS.tracker || {}),
+      ...(raw?.tracker || {}),
     },
     audioEq:
       Array.isArray(raw?.audioEq) && raw.audioEq.length === 6
@@ -325,6 +336,11 @@ export class LibraryStore {
       preferredAudioTitle?: string | null;
       preferredSubLang?: string | null;
       preferredSubTitle?: string | null;
+      anilistId?: number | null;
+      malId?: number | null;
+      tvmazeId?: number | null;
+      skipFillers?: boolean;
+      spoilerShield?: boolean;
     }
   ): Series | undefined {
     const series = this.getSeries(seriesId);
@@ -385,6 +401,98 @@ export class LibraryStore {
       series.preferredSubTitle = undefined;
     } else if (typeof patch.preferredSubTitle === 'string') {
       series.preferredSubTitle = patch.preferredSubTitle;
+    }
+    if (patch.anilistId === null) series.anilistId = undefined;
+    else if (typeof patch.anilistId === 'number') series.anilistId = patch.anilistId;
+    if (patch.malId === null) series.malId = undefined;
+    else if (typeof patch.malId === 'number') series.malId = patch.malId;
+    if (patch.tvmazeId === null) series.tvmazeId = undefined;
+    else if (typeof patch.tvmazeId === 'number') series.tvmazeId = patch.tvmazeId;
+    if (typeof patch.skipFillers === 'boolean') series.skipFillers = patch.skipFillers;
+    if (typeof patch.spoilerShield === 'boolean') series.spoilerShield = patch.spoilerShield;
+    series.updatedAt = Date.now();
+    this.save();
+    return series;
+  }
+
+  public applySeriesGuide(
+    seriesId: string,
+    payload: {
+      anilistId?: number;
+      malId?: number;
+      tvmazeId?: number;
+      franchiseRelations?: FranchiseRelation[];
+      episodePatches: Record<
+        string,
+        Partial<
+          Pick<
+            Episode,
+            'officialTitle' | 'synopsis' | 'airDate' | 'communityScore' | 'canonStatus' | 'arcName'
+          >
+        >
+      >;
+    }
+  ): Series | undefined {
+    const series = this.getSeries(seriesId);
+    if (!series) return undefined;
+    if (payload.anilistId) series.anilistId = payload.anilistId;
+    if (payload.malId) series.malId = payload.malId;
+    if (payload.tvmazeId) series.tvmazeId = payload.tvmazeId;
+    if (payload.franchiseRelations && payload.franchiseRelations.length > 0) {
+      series.franchiseRelations = payload.franchiseRelations;
+    }
+    for (const ep of series.episodes) {
+      const p = payload.episodePatches[ep.id];
+      if (!p) continue;
+      if (p.officialTitle) ep.officialTitle = p.officialTitle;
+      if (p.synopsis) ep.synopsis = p.synopsis;
+      if (p.airDate) ep.airDate = p.airDate;
+      if (typeof p.communityScore === 'number') ep.communityScore = p.communityScore;
+      if (p.canonStatus) ep.canonStatus = p.canonStatus;
+      if (p.arcName) ep.arcName = p.arcName;
+    }
+    if (series.spoilerShield === undefined) {
+      series.spoilerShield = true;
+    }
+    series.guideFetchedAt = Date.now();
+    series.updatedAt = Date.now();
+    this.save();
+    return series;
+  }
+
+  public updateEpisodeCanonStatus(
+    seriesId: string,
+    episodeId: string,
+    canonStatus: Episode['canonStatus']
+  ): Series | undefined {
+    const series = this.getSeries(seriesId);
+    if (!series) return undefined;
+    const ep = series.episodes.find((e) => e.id === episodeId);
+    if (!ep) return undefined;
+    ep.canonStatus = canonStatus;
+    series.updatedAt = Date.now();
+    this.save();
+    return series;
+  }
+
+  public markEpisodeScrobbled(
+    seriesId: string,
+    episodeId: string,
+    flags: {
+      anilist?: boolean;
+      mal?: boolean;
+      anilistId?: number;
+      malId?: number;
+    }
+  ): Series | undefined {
+    const series = this.getSeries(seriesId);
+    if (!series) return undefined;
+    if (flags.anilistId) series.anilistId = flags.anilistId;
+    if (flags.malId) series.malId = flags.malId;
+    const ep = series.episodes.find((e) => e.id === episodeId);
+    if (ep) {
+      if (typeof flags.anilist === 'boolean') ep.scrobbledAnilist = flags.anilist;
+      if (typeof flags.mal === 'boolean') ep.scrobbledMal = flags.mal;
     }
     series.updatedAt = Date.now();
     this.save();
@@ -495,9 +603,9 @@ export class LibraryStore {
     day.seconds += safeDelta;
     if (episodeCompleted) day.episodesCompleted += 1;
 
-    // Keep last 90 days
-    if (this.data.watchHistory.length > 90) {
-      this.data.watchHistory = this.data.watchHistory.slice(-90);
+    // Keep up to 400 days so the 365-Day Cinema Watch Heatmap stays complete
+    if (this.data.watchHistory.length > 400) {
+      this.data.watchHistory = this.data.watchHistory.slice(-400);
     }
     this.save();
     return this.data.watchHistory;
@@ -720,6 +828,9 @@ export class LibraryStore {
       videoFilters: partial.videoFilters
         ? { ...this.data.settings.videoFilters, ...partial.videoFilters }
         : this.data.settings.videoFilters,
+      tracker: partial.tracker
+        ? { ...(this.data.settings.tracker || {}), ...partial.tracker }
+        : this.data.settings.tracker,
     });
     this.save();
     return this.data.settings;

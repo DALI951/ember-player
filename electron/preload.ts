@@ -1,15 +1,19 @@
 import { contextBridge, ipcRenderer, webUtils } from 'electron';
 import {
   AppSettings,
+  Episode,
   FolderScanResult,
   IntroSegment,
   LibraryData,
   MediaInfo,
   MetadataSearchResult,
+  OnlineSubtitleResult,
   RelocateResult,
+  RemoteServerStatus,
   Series,
   SeriesFileHealth,
   SidecarSubtitle,
+  SubtitleCue,
   TaskProgress,
   UpdateInfo,
   WatchHistoryDay,
@@ -99,6 +103,11 @@ export interface EmberAPI {
       preferredAudioTitle?: string | null;
       preferredSubLang?: string | null;
       preferredSubTitle?: string | null;
+      anilistId?: number | null;
+      malId?: number | null;
+      tvmazeId?: number | null;
+      skipFillers?: boolean;
+      spoilerShield?: boolean;
     }
   ) => Promise<Series | null>;
   saveSeriesCoverFromDataUrl: (
@@ -189,6 +198,67 @@ export interface EmberAPI {
     busy?: boolean;
   } | null>;
   cancelCinemaClean: () => Promise<boolean>;
+  ghostEraseSeries: (
+    seriesId: string,
+    regions?: WatermarkRegion[]
+  ) => Promise<{
+    series?: Series;
+    count?: number;
+    autoDetected?: boolean;
+    elapsedMs?: number;
+    cancelled?: boolean;
+    busy?: boolean;
+  } | null>;
+  searchOnlineSubtitles: (payload: {
+    filePath?: string;
+    seriesTitle: string;
+    episodeNumber?: number;
+    season?: string;
+    language?: string;
+  }) => Promise<OnlineSubtitleResult[]>;
+  downloadOnlineSubtitle: (payload: {
+    result: OnlineSubtitleResult;
+    videoFilePath: string;
+  }) => Promise<{ filePath: string }>;
+  searchDialogueInEpisode: (payload: {
+    videoFilePath: string;
+    query: string;
+    trackIndex?: number;
+    externalSubPath?: string | null;
+  }) => Promise<SubtitleCue[]>;
+  searchDialogueInSeries: (seriesId: string, query: string) => Promise<SubtitleCue[]>;
+  verifyAniListToken: (
+    token: string
+  ) => Promise<{ viewer: { id: number; name: string }; settings: AppSettings }>;
+  verifyMalToken: (
+    token: string
+  ) => Promise<{ user: { name: string }; settings: AppSettings }>;
+  disconnectTracker: (provider: 'anilist' | 'mal') => Promise<AppSettings>;
+  scrobbleEpisode: (payload: {
+    seriesId: string;
+    episodeId: string;
+    overrideEpisodeNumber?: number;
+  }) => Promise<{
+    syncedAnilist: boolean;
+    syncedMal: boolean;
+    previousAnilistProgress?: number;
+    message: string;
+    series?: Series;
+  }>;
+  openExternalUrl: (url: string) => Promise<void>;
+  fetchSeriesEpisodeGuide: (seriesId: string) => Promise<{
+    series: Series;
+    enrichedCount: number;
+    fillerCount: number;
+    relationsCount: number;
+  } | null>;
+  setEpisodeCanonStatus: (
+    seriesId: string,
+    episodeId: string,
+    canonStatus: Episode['canonStatus']
+  ) => Promise<Series | null>;
+  getPhoneRemoteStatus: () => Promise<RemoteServerStatus>;
+  setPhoneRemoteEnabled: (enabled: boolean) => Promise<RemoteServerStatus>;
   getGpuInfo: () => Promise<{ label: string; encoder: string; isGpu: boolean }>;
   scanSeriesIntros: (seriesId: string, season?: string) => Promise<Series | null>;
   scanSeriesOutros: (seriesId: string, season?: string) => Promise<Series | null>;
@@ -375,6 +445,23 @@ const api: EmberAPI = {
       forceReclean,
     }),
   cancelCinemaClean: () => ipcRenderer.invoke('watermark:cancel-clean'),
+  ghostEraseSeries: (seriesId, regions) =>
+    ipcRenderer.invoke('watermark:ghost-erase-series', { seriesId, regions }),
+  searchOnlineSubtitles: (payload) => ipcRenderer.invoke('subs:search-online', payload),
+  downloadOnlineSubtitle: (payload) => ipcRenderer.invoke('subs:download-online', payload),
+  searchDialogueInEpisode: (payload) => ipcRenderer.invoke('subs:search-episode', payload),
+  searchDialogueInSeries: (seriesId, query) =>
+    ipcRenderer.invoke('subs:search-series', { seriesId, query }),
+  verifyAniListToken: (token) => ipcRenderer.invoke('tracker:verify-anilist', token),
+  verifyMalToken: (token) => ipcRenderer.invoke('tracker:verify-mal', token),
+  disconnectTracker: (provider) => ipcRenderer.invoke('tracker:disconnect', provider),
+  scrobbleEpisode: (payload) => ipcRenderer.invoke('tracker:scrobble-episode', payload),
+  openExternalUrl: (url) => ipcRenderer.invoke('shell:open-external', url),
+  fetchSeriesEpisodeGuide: (seriesId) => ipcRenderer.invoke('guide:fetch-series', seriesId),
+  setEpisodeCanonStatus: (seriesId, episodeId, canonStatus) =>
+    ipcRenderer.invoke('guide:set-episode-canon', { seriesId, episodeId, canonStatus }),
+  getPhoneRemoteStatus: () => ipcRenderer.invoke('remote:get-status'),
+  setPhoneRemoteEnabled: (enabled) => ipcRenderer.invoke('remote:set-enabled', enabled),
   getGpuInfo: () => ipcRenderer.invoke('gpu:get-info'),
   scanSeriesIntros: (seriesId, season) =>
     ipcRenderer.invoke('intro:scan-series', { seriesId, season }),

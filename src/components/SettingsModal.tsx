@@ -16,6 +16,9 @@ import {
   Subtitles,
   Sliders,
   Check,
+  Link2,
+  ExternalLink,
+  Gamepad2,
 } from 'lucide-react';
 import { AppSettings, SubtitleStyle, ThemePreset, UpdateInfo, WatermarkMode } from '../types';
 import { THEME_PRESETS } from '../utils/format';
@@ -40,7 +43,7 @@ const SUB_COLORS = [
   { label: 'Anime Cyan', value: '#67e8f9' },
 ];
 
-type SettingsTab = 'general' | 'appearance' | 'subtitles' | 'system' | 'shortcuts';
+type SettingsTab = 'general' | 'appearance' | 'subtitles' | 'trackers' | 'system' | 'shortcuts';
 
 export const SettingsModal: React.FC<SettingsModalProps> = ({
   settings,
@@ -73,6 +76,26 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     settings.showHoverThumbnails ?? true
   );
   const [subStyle, setSubStyle] = useState<SubtitleStyle>(settings.subtitleStyle);
+  const [nativeAssEnabled, setNativeAssEnabled] = useState<boolean>(
+    settings.nativeAssEnabled ?? true
+  );
+  const [gamepadModeEnabled, setGamepadModeEnabled] = useState<boolean>(
+    settings.gamepadModeEnabled ?? true
+  );
+  const [autoScrobble, setAutoScrobble] = useState<boolean>(
+    settings.tracker?.autoScrobble ?? true
+  );
+  const [anilistTokenInput, setAnilistTokenInput] = useState('');
+  const [malTokenInput, setMalTokenInput] = useState('');
+  const [openSubApiKey, setOpenSubApiKey] = useState(
+    settings.tracker?.openSubtitlesApiKey || ''
+  );
+  const [trackerStatusMsg, setTrackerStatusMsg] = useState<string | null>(null);
+  const [trackerBusy, setTrackerBusy] = useState(false);
+  const [connectedAnilist, setConnectedAnilist] = useState(
+    settings.tracker?.anilistUsername || ''
+  );
+  const [connectedMal, setConnectedMal] = useState(settings.tracker?.malUsername || '');
 
   const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [updateMsg, setUpdateMsg] = useState<string | null>(null);
@@ -114,8 +137,57 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       ambilightEnabled,
       showHoverThumbnails,
       subtitleStyle: subStyle,
+      nativeAssEnabled,
+      gamepadModeEnabled,
+      tracker: {
+        ...(settings.tracker || {}),
+        autoScrobble,
+        openSubtitlesApiKey: openSubApiKey.trim() || undefined,
+      },
     });
     onClose();
+  };
+
+  const handleConnectAnilist = async () => {
+    if (!anilistTokenInput.trim() || trackerBusy) return;
+    setTrackerBusy(true);
+    setTrackerStatusMsg(null);
+    try {
+      const res = await window.emberAPI.verifyAniListToken(anilistTokenInput.trim());
+      setConnectedAnilist(res.viewer.name);
+      setAnilistTokenInput('');
+      setTrackerStatusMsg(`Connected to AniList as ${res.viewer.name}!`);
+      await onSave({ tracker: res.settings.tracker });
+    } catch (err: any) {
+      setTrackerStatusMsg(`AniList error: ${err?.message || err}`);
+    } finally {
+      setTrackerBusy(false);
+    }
+  };
+
+  const handleConnectMal = async () => {
+    if (!malTokenInput.trim() || trackerBusy) return;
+    setTrackerBusy(true);
+    setTrackerStatusMsg(null);
+    try {
+      const res = await window.emberAPI.verifyMalToken(malTokenInput.trim());
+      setConnectedMal(res.user.name);
+      setMalTokenInput('');
+      setTrackerStatusMsg(`Connected to MyAnimeList as ${res.user.name}!`);
+      await onSave({ tracker: res.settings.tracker });
+    } catch (err: any) {
+      setTrackerStatusMsg(`MAL error: ${err?.message || err}`);
+    } finally {
+      setTrackerBusy(false);
+    }
+  };
+
+  const handleDisconnectTracker = async (provider: 'anilist' | 'mal') => {
+    const nextSettings = await window.emberAPI.disconnectTracker(provider);
+    if (provider === 'anilist') setConnectedAnilist('');
+    else setConnectedMal('');
+    await onSave({ tracker: nextSettings.tracker });
+    setTrackerStatusMsg(`Disconnected ${provider === 'anilist' ? 'AniList' : 'MyAnimeList'}.`);
   };
 
   const handleCheck = async () => {
@@ -141,6 +213,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     { id: 'general', label: 'Playback', icon: Sliders },
     { id: 'appearance', label: 'Themes & Cinema', icon: Palette },
     { id: 'subtitles', label: 'Subtitle Studio', icon: Subtitles },
+    { id: 'trackers', label: 'AniList & MAL', icon: Link2 },
     { id: 'system', label: 'Backup & Updates', icon: Database },
     { id: 'shortcuts', label: 'Shortcuts', icon: Keyboard },
   ];
@@ -313,9 +386,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   <Eraser className="w-4 h-4 text-ember-400" />
                   Default Watermark Removal Shader
                 </div>
-                <div className="grid grid-cols-3 gap-2">
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
                   {(
                     [
+                      { id: 'ghost', label: 'Ghost Erase', desc: 'Exact inverse-alpha (invisible)' },
                       { id: 'inpaint', label: 'Cinema Inpaint', desc: '8-dir texture diffusion' },
                       { id: 'patch', label: 'Edge Patch', desc: 'Clone nearby background' },
                       { id: 'blur', label: 'Soft Blur', desc: 'Smooth Gaussian blend' },
@@ -451,11 +525,67 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   className="w-4 h-4 accent-ember-500 cursor-pointer"
                 />
               </label>
+
+              <label className="flex items-center justify-between p-4 rounded-2xl bg-surface-850/80 border border-white/[0.07] cursor-pointer">
+                <div className="flex items-center gap-3">
+                  <Gamepad2 className="w-4 h-4 text-ember-400 shrink-0" />
+                  <div>
+                    <div className="text-sm font-medium text-zinc-100">
+                      Automatic Gamepad / 10-Foot TV Mode
+                    </div>
+                    <div className="text-xs text-zinc-400 mt-0.5">
+                      Control Library &amp; Player with Xbox / PlayStation controllers automatically
+                    </div>
+                  </div>
+                </div>
+                <input
+                  type="checkbox"
+                  checked={gamepadModeEnabled}
+                  onChange={(e) => setGamepadModeEnabled(e.target.checked)}
+                  className="w-4 h-4 accent-ember-500 cursor-pointer"
+                />
+              </label>
             </>
           )}
 
           {tab === 'subtitles' && (
             <>
+              {/* Native libass .ASS/.SSA Typesetting Toggle */}
+              <label className="flex items-center justify-between p-3.5 rounded-2xl bg-surface-850/80 border border-ember-500/25 cursor-pointer">
+                <div>
+                  <div className="text-xs font-semibold text-white">
+                    Native .ASS / .SSA Typesetting Engine (libass WASM)
+                  </div>
+                  <div className="text-[11px] text-zinc-400 mt-0.5">
+                    Renders exact fansub fonts, translated street signs &amp; karaoke OP lyrics
+                  </div>
+                </div>
+                <input
+                  type="checkbox"
+                  checked={nativeAssEnabled}
+                  onChange={(e) => setNativeAssEnabled(e.target.checked)}
+                  className="w-4 h-4 accent-ember-500 cursor-pointer"
+                />
+              </label>
+
+              {/* Optional OpenSubtitles API Key */}
+              <div className="p-3.5 rounded-2xl bg-surface-850/80 border border-white/[0.07] space-y-2">
+                <div className="text-xs font-semibold text-zinc-200">
+                  OpenSubtitles.com API Key (Optional Boost)
+                </div>
+                <p className="text-[11px] text-zinc-400">
+                  Built-in keyless search works out of the box; adding a free OpenSubtitles API key
+                  unlocks higher daily limits &amp; v1 exact hash matching.
+                </p>
+                <input
+                  type="password"
+                  value={openSubApiKey}
+                  onChange={(e) => setOpenSubApiKey(e.target.value)}
+                  placeholder="Optional OpenSubtitles API key..."
+                  className="w-full px-3 py-2 rounded-xl bg-surface-950 border border-white/10 text-xs text-white placeholder-zinc-500 focus:outline-none focus:border-ember-500"
+                />
+              </div>
+
               {/* Live Subtitle Preview Canvas */}
               <div className="relative h-32 rounded-2xl bg-gradient-to-br from-surface-800 via-zinc-900 to-black border border-white/10 overflow-hidden flex items-end justify-center p-4">
                 <div className="absolute top-2.5 left-3 text-[10px] uppercase tracking-wider text-zinc-500">
@@ -569,6 +699,148 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 </div>
               </div>
             </>
+          )}
+
+          {tab === 'trackers' && (
+            <div className="space-y-4">
+              <label className="flex items-center justify-between p-4 rounded-2xl bg-surface-850/80 border border-white/[0.08] cursor-pointer">
+                <div>
+                  <div className="text-sm font-semibold text-white">
+                    Auto-Scrobble Completed Episodes (at 85%)
+                  </div>
+                  <div className="text-xs text-zinc-400 mt-0.5">
+                    Automatically updates your AniList &amp; MyAnimeList progress when you finish an episode
+                  </div>
+                </div>
+                <input
+                  type="checkbox"
+                  checked={autoScrobble}
+                  onChange={(e) => setAutoScrobble(e.target.checked)}
+                  className="w-4 h-4 accent-ember-500 cursor-pointer"
+                />
+              </label>
+
+              {/* AniList Card */}
+              <div className="p-4 rounded-2xl bg-surface-850/80 border border-white/[0.08] space-y-3">
+                <div className="flex items-center justify-between gap-2">
+                  <div>
+                    <div className="text-sm font-semibold text-white flex items-center gap-2">
+                      AniList
+                      {connectedAnilist && (
+                        <span className="px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 text-[10px] font-semibold">
+                          Connected: {connectedAnilist}
+                        </span>
+                      )}
+                    </div>
+                    <p className="text-[11px] text-zinc-400 mt-0.5">
+                      Sync episode count, status, and ratings automatically via AniList GraphQL.
+                    </p>
+                  </div>
+                  {connectedAnilist ? (
+                    <button
+                      type="button"
+                      onClick={() => handleDisconnectTracker('anilist')}
+                      className="tactile px-3 py-1.5 rounded-lg bg-red-500/15 hover:bg-red-500/30 border border-red-500/35 text-red-200 text-xs"
+                    >
+                      Disconnect
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        window.emberAPI.openExternalUrl('https://anilist.co/settings/developer')
+                      }
+                      className="tactile inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-white/[0.06] hover:bg-white/[0.12] text-zinc-200 text-[11px]"
+                    >
+                      <ExternalLink className="w-3 h-3" /> Get Token
+                    </button>
+                  )}
+                </div>
+                {!connectedAnilist && (
+                  <div className="flex gap-2">
+                    <input
+                      type="password"
+                      value={anilistTokenInput}
+                      onChange={(e) => setAnilistTokenInput(e.target.value)}
+                      placeholder="Paste AniList OAuth Access Token..."
+                      className="flex-1 px-3 py-2 rounded-xl bg-surface-950 border border-white/10 text-xs text-white placeholder-zinc-500 focus:outline-none focus:border-ember-500"
+                    />
+                    <button
+                      type="button"
+                      disabled={trackerBusy || !anilistTokenInput.trim()}
+                      onClick={handleConnectAnilist}
+                      className="cinema-btn-primary px-4 py-2 rounded-xl text-xs font-semibold text-white disabled:opacity-40"
+                    >
+                      Connect
+                    </button>
+                  </div>
+                )}
+              </div>
+
+              {/* MyAnimeList Card */}
+              <div className="p-4 rounded-2xl bg-surface-850/80 border border-white/[0.08] space-y-3">
+                <div className="flex items-center justify-between gap-2">
+                  <div>
+                    <div className="text-sm font-semibold text-white flex items-center gap-2">
+                      MyAnimeList (MAL)
+                      {connectedMal && (
+                        <span className="px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 text-[10px] font-semibold">
+                          Connected: {connectedMal}
+                        </span>
+                      )}
+                    </div>
+                    <p className="text-[11px] text-zinc-400 mt-0.5">
+                      2-way episode &amp; score sync via MyAnimeList API v2.
+                    </p>
+                  </div>
+                  {connectedMal ? (
+                    <button
+                      type="button"
+                      onClick={() => handleDisconnectTracker('mal')}
+                      className="tactile px-3 py-1.5 rounded-lg bg-red-500/15 hover:bg-red-500/30 border border-red-500/35 text-red-200 text-xs"
+                    >
+                      Disconnect
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        window.emberAPI.openExternalUrl('https://myanimelist.net/apiconfig')
+                      }
+                      className="tactile inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-white/[0.06] hover:bg-white/[0.12] text-zinc-200 text-[11px]"
+                    >
+                      <ExternalLink className="w-3 h-3" /> MAL API
+                    </button>
+                  )}
+                </div>
+                {!connectedMal && (
+                  <div className="flex gap-2">
+                    <input
+                      type="password"
+                      value={malTokenInput}
+                      onChange={(e) => setMalTokenInput(e.target.value)}
+                      placeholder="Paste MyAnimeList OAuth2 Access Token..."
+                      className="flex-1 px-3 py-2 rounded-xl bg-surface-950 border border-white/10 text-xs text-white placeholder-zinc-500 focus:outline-none focus:border-ember-500"
+                    />
+                    <button
+                      type="button"
+                      disabled={trackerBusy || !malTokenInput.trim()}
+                      onClick={handleConnectMal}
+                      className="cinema-btn-primary px-4 py-2 rounded-xl text-xs font-semibold text-white disabled:opacity-40"
+                    >
+                      Connect
+                    </button>
+                  </div>
+                )}
+              </div>
+
+              {trackerStatusMsg && (
+                <div className="text-xs text-ember-300 flex items-center gap-1.5">
+                  <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                  {trackerStatusMsg}
+                </div>
+              )}
+            </div>
           )}
 
           {tab === 'system' && (
@@ -688,6 +960,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 ['W', 'Toggle Watermark Shield'],
                 ['T / I', 'Always-on-Top / PiP'],
                 ['Tab', 'Toggle Technical Stats HUD'],
+                ['Ctrl + F', 'Search Spoken Dialogue ("Find That Line")'],
                 ['Ctrl + K', 'Open Command Palette'],
               ].map(([key, label]) => (
                 <div

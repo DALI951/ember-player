@@ -111,6 +111,29 @@ export function getExternalSubtitleUrl(port: number, filePath: string): string {
   return `http://127.0.0.1:${port}/external-sub?path=${encodeURIComponent(filePath)}`;
 }
 
+export function getMatteUrl(port: number, mattePath?: string): string | undefined {
+  if (!port || !mattePath) return undefined;
+  return `http://127.0.0.1:${port}/matte?path=${encodeURIComponent(mattePath)}`;
+}
+
+export function getAssSubtitleUrl(
+  port: number,
+  opts: { videoFilePath?: string; trackIndex?: number; externalSubPath?: string | null }
+): string {
+  const params = new URLSearchParams();
+  if (opts.externalSubPath) {
+    params.set('externalPath', opts.externalSubPath);
+  } else {
+    if (opts.videoFilePath) params.set('path', opts.videoFilePath);
+    params.set('track', String(opts.trackIndex ?? 0));
+  }
+  return `http://127.0.0.1:${port}/ass-sub?${params.toString()}`;
+}
+
+export function getMkvFontsUrl(port: number, videoFilePath: string): string {
+  return `http://127.0.0.1:${port}/mkv-fonts?path=${encodeURIComponent(videoFilePath)}`;
+}
+
 export const THEME_PRESETS: Array<{
   id: ThemePreset;
   name: string;

@@ -1,4 +1,4 @@
-import React, { useMemo } from 'react';
+import React, { useMemo, useState } from 'react';
 import {
   Clock,
   CheckCircle2,
@@ -7,6 +7,8 @@ import {
   HardDrive,
   Sparkles,
   Play,
+  Calendar,
+  Award,
 } from 'lucide-react';
 import { Series, WatchHistoryDay } from '../types';
 import {
@@ -37,12 +39,31 @@ function getLast14Days(): string[] {
   return days;
 }
 
+function getLast365Days(): string[] {
+  const days: string[] = [];
+  const now = new Date();
+  for (let i = 363; i >= 0; i--) {
+    const d = new Date(now);
+    d.setDate(now.getDate() - i);
+    const y = d.getFullYear();
+    const m = String(d.getMonth() + 1).padStart(2, '0');
+    const day = String(d.getDate()).padStart(2, '0');
+    days.push(`${y}-${m}-${day}`);
+  }
+  return days;
+}
+
 export const StatsView: React.FC<StatsViewProps> = ({
   seriesList,
   watchHistory,
   serverPort,
   onSelectSeries,
 }) => {
+  const [hoveredDay, setHoveredDay] = useState<{
+    date: string;
+    seconds: number;
+    episodes: number;
+  } | null>(null);
 
   const metrics = useMemo(() => {
     let totalEpisodes = 0;
@@ -147,6 +168,48 @@ export const StatsView: React.FC<StatsViewProps> = ({
     return { list, maxSec };
   }, [watchHistory]);
 
+  // 365-Day Cinema Watch Heatmap (52 weeks × 7 days)
+  const heatmapWeeks = useMemo(() => {
+    const byDate = new Map(watchHistory.map((d) => [d.date, d]));
+    const allDays = getLast365Days();
+    const cells = allDays.map((date) => {
+      const entry = byDate.get(date);
+      const seconds = entry?.seconds || 0;
+      const episodes = entry?.episodesCompleted || 0;
+      const level =
+        seconds >= 5400 ? 4 : seconds >= 2400 ? 3 : seconds >= 900 ? 2 : seconds >= 60 ? 1 : 0;
+      return { date, seconds, episodes, level };
+    });
+    const weeks: Array<typeof cells> = [];
+    for (let i = 0; i < cells.length; i += 7) {
+      weeks.push(cells.slice(i, i + 7));
+    }
+    const activeDays = cells.filter((c) => c.seconds >= 60).length;
+    const totalYearSec = cells.reduce((a, c) => a + c.seconds, 0);
+    return { weeks, activeDays, totalYearSec };
+  }, [watchHistory]);
+
+  const topGenresAndStudios = useMemo(() => {
+    const genreCounts = new Map<string, number>();
+    const studioCounts = new Map<string, number>();
+    for (const s of seriesList) {
+      for (const g of s.tags || []) {
+        genreCounts.set(g, (genreCounts.get(g) || 0) + 1);
+      }
+      if (s.studio) {
+        studioCounts.set(s.studio, (studioCounts.get(s.studio) || 0) + 1);
+      }
+    }
+    return {
+      genres: Array.from(genreCounts.entries())
+        .sort((a, b) => b[1] - a[1])
+        .slice(0, 6),
+      studios: Array.from(studioCounts.entries())
+        .sort((a, b) => b[1] - a[1])
+        .slice(0, 4),
+    };
+  }, [seriesList]);
+
   const topSeries = useMemo(() => {
     return [...seriesList]
       .map((s) => {
@@ -239,6 +302,103 @@ export const StatsView: React.FC<StatsViewProps> = ({
             {metrics.cleanedEpisodes} cleaned • {metrics.introEpisodes} intros mapped
           </div>
         </div>
+      </div>
+
+      {/* 365-Day Cinema Watch Heatmap (#16) */}
+      <div className="p-6 rounded-2xl bg-surface-900 border border-white/[0.07] shadow-[inset_0_1px_0_rgba(255,255,255,0.06)] space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <div className="flex items-center gap-2">
+              <Calendar className="w-4 h-4 text-ember-400" />
+              <h2 className="font-display text-base font-semibold text-white">
+                365-Day Cinema Watch Heatmap
+              </h2>
+            </div>
+            <p className="text-xs text-zinc-500 mt-0.5">
+              {heatmapWeeks.activeDays} active days •{' '}
+              {formatDurationHuman(heatmapWeeks.totalYearSec)} watched in the past year
+            </p>
+          </div>
+
+          <div className="flex items-center gap-3 text-[11px] font-mono tabular-nums">
+            {hoveredDay ? (
+              <span className="px-2.5 py-1 rounded-lg bg-ember-500/15 border border-ember-500/35 text-ember-200">
+                {hoveredDay.date}: {formatDurationHuman(hoveredDay.seconds)}
+                {hoveredDay.episodes > 0 ? ` • ${hoveredDay.episodes} ep` : ''}
+              </span>
+            ) : (
+              <div className="flex items-center gap-1.5 text-zinc-500">
+                <span>Less</span>
+                <span className="w-2.5 h-2.5 rounded-[3px] bg-white/[0.06]" />
+                <span className="w-2.5 h-2.5 rounded-[3px] bg-ember-500/30" />
+                <span className="w-2.5 h-2.5 rounded-[3px] bg-ember-500/55" />
+                <span className="w-2.5 h-2.5 rounded-[3px] bg-ember-500/80" />
+                <span className="w-2.5 h-2.5 rounded-[3px] bg-ember-400 shadow-[0_0_8px_rgb(var(--accent-400)/0.6)]" />
+                <span>More</span>
+              </div>
+            )}
+          </div>
+        </div>
+
+        <div className="overflow-x-auto pb-1">
+          <div className="flex gap-1 min-w-[680px]">
+            {heatmapWeeks.weeks.map((week, wIdx) => (
+              <div key={wIdx} className="flex flex-col gap-1 flex-1">
+                {week.map((cell) => {
+                  const bg =
+                    cell.level === 4
+                      ? 'bg-ember-400 shadow-[0_0_8px_rgb(var(--accent-400)/0.55)]'
+                      : cell.level === 3
+                      ? 'bg-ember-500/80'
+                      : cell.level === 2
+                      ? 'bg-ember-500/50'
+                      : cell.level === 1
+                      ? 'bg-ember-500/25'
+                      : 'bg-white/[0.05]';
+                  return (
+                    <div
+                      key={cell.date}
+                      onMouseEnter={() => setHoveredDay(cell)}
+                      onMouseLeave={() => setHoveredDay(null)}
+                      title={`${cell.date}: ${formatDurationHuman(cell.seconds)}`}
+                      className={`w-full aspect-square rounded-[3px] ${bg} transition-transform hover:scale-125`}
+                    />
+                  );
+                })}
+              </div>
+            ))}
+          </div>
+        </div>
+
+        {(topGenresAndStudios.genres.length > 0 || topGenresAndStudios.studios.length > 0) && (
+          <div className="pt-3 border-t border-white/[0.06] flex flex-wrap items-center justify-between gap-3 text-xs">
+            <div className="flex items-center gap-1.5 flex-wrap">
+              <Award className="w-3.5 h-3.5 text-amber-400 mr-1" />
+              <span className="text-zinc-400 text-[11px]">Top Genres:</span>
+              {topGenresAndStudios.genres.map(([g, cnt]) => (
+                <span
+                  key={g}
+                  className="px-2 py-0.5 rounded-md bg-white/[0.05] border border-white/[0.08] text-[10.5px] text-zinc-200"
+                >
+                  {g} <span className="text-zinc-500 font-mono">{cnt}</span>
+                </span>
+              ))}
+            </div>
+            {topGenresAndStudios.studios.length > 0 && (
+              <div className="flex items-center gap-1.5 flex-wrap">
+                <span className="text-zinc-400 text-[11px]">Studios:</span>
+                {topGenresAndStudios.studios.map(([st, cnt]) => (
+                  <span
+                    key={st}
+                    className="px-2 py-0.5 rounded-md bg-ember-500/10 border border-ember-500/25 text-[10.5px] text-ember-200"
+                  >
+                    {st} <span className="text-ember-400/70 font-mono">{cnt}</span>
+                  </span>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
       </div>
 
       {/* Main Grid: 14-day Watch Chart + Resolution & Storage */}
