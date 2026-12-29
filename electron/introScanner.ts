@@ -698,27 +698,75 @@ function evaluateFineDiagonal(
         zScore >= minZ &&
         avgFlux >= minFlux
       ) {
-        // Gentle preference for canonical anime/TV opening durations (45s–135s) over tiny accidental coincidences
-        const durationBonus = runSec >= 45 && runSec <= 135 ? 1.15 : 1.0;
-        const effectiveSeconds = hitCount / FINE_FPS;
-        const score = effectiveSeconds * avgSim * snrMargin * durationBonus;
+        // Diagonal ridge sharpness: a real intro matches ONLY at the aligned offset,
+        // whereas static ambience/rain/hum forms a flat high-similarity block across all shifts.
+        const fineStartA = iStart + trimmedStart;
+        const fineEndA = iStart + trimmedEnd;
+        const fineStartB = fineStartA + deltaF;
+        const fineEndB = fineEndA + deltaF;
+        const offShifts = [-45, -25, 25, 45]; // ±2.5s and ±4.5s inside matched window
+        let offSum = 0;
+        let offCount = 0;
+        const offStep = Math.max(2, Math.floor(runLen / 60));
+        for (let k = trimmedStart; k <= trimmedEnd; k += offStep) {
+          if (!actives[k]) continue;
+          const i = iStart + k;
+          const jBase = i + deltaF;
+          for (const sh of offShifts) {
+            const j2 = jBase + sh;
+            if (j2 < fineStartB || j2 > fineEndB || !fpB.fineActive[j2]) continue;
+            offSum += dotFlat(fpA.fineVectors, i, fpB.fineVectors, j2);
+            offCount++;
+          }
+        }
+        const offDiagSim = offCount > 0 ? offSum / offCount : bg.mean;
+        const ridgeContrast = avgSim - offDiagSim;
 
-        // Frame k's Hann window covers [k/FINE_FPS .. k/FINE_FPS + FFT_SIZE/SAMPLE_RATE],
-        // so its acoustic center is at +halfWindowSec (+0.128s).
-        const halfWinSec = FFT_SIZE / (2 * SAMPLE_RATE);
+        // Macro-temporal spectral diversity at 1.0s coarse scale:
+        // verifies the intro's melody/harmony actually evolves over 2–7s instead of static noise/drone.
+        const cStartA = Math.max(0, Math.floor(fineStartA / COARSE_STRIDE));
+        const cEndA = Math.min(fpA.coarseFrames - 1, Math.floor(fineEndA / COARSE_STRIDE));
+        let selfSimSum = 0;
+        let selfSimCount = 0;
+        const coarseShifts = [4, 8, 14]; // 2.0s, 4.0s, 7.0s apart
+        for (let c = cStartA; c <= cEndA; c += 2) {
+          if (!fpA.coarseActive[c]) continue;
+          for (const sh of coarseShifts) {
+            const c2 = c + sh;
+            if (c2 > cEndA || !fpA.coarseActive[c2]) continue;
+            selfSimSum += dotFlat(fpA.coarseVectors, c, fpA.coarseVectors, c2);
+            selfSimCount++;
+          }
+        }
+        const avgCoarseSelfSim = selfSimCount > 0 ? selfSimSum / selfSimCount : 0;
+        const coarseDiversity = 1 - avgCoarseSelfSim;
 
-        if (!best || score > best.score) {
-          best = {
-            startA: (iStart + trimmedStart) / FINE_FPS + halfWinSec,
-            endA: (iStart + trimmedEnd) / FINE_FPS + halfWinSec,
-            startB: (iStart + trimmedStart + deltaF) / FINE_FPS + halfWinSec,
-            endB: (iStart + trimmedEnd + deltaF) / FINE_FPS + halfWinSec,
-            avgSim,
-            snrMargin,
-            hitRatio,
-            avgFlux,
-            score,
-          };
+        const minRidge = relaxedTemplateMode ? 0.18 : 0.22;
+        const minDiversity = relaxedTemplateMode ? 0.18 : 0.2;
+
+        if (ridgeContrast >= minRidge && coarseDiversity >= minDiversity) {
+          // Gentle preference for canonical anime/TV opening durations (45s–135s) over tiny accidental coincidences
+          const durationBonus = runSec >= 45 && runSec <= 135 ? 1.15 : 1.0;
+          const effectiveSeconds = hitCount / FINE_FPS;
+          const score = effectiveSeconds * avgSim * snrMargin * durationBonus;
+
+          // Frame k's Hann window covers [k/FINE_FPS .. k/FINE_FPS + FFT_SIZE/SAMPLE_RATE],
+          // so its acoustic center is at +halfWindowSec (+0.128s).
+          const halfWinSec = FFT_SIZE / (2 * SAMPLE_RATE);
+
+          if (!best || score > best.score) {
+            best = {
+              startA: (iStart + trimmedStart) / FINE_FPS + halfWinSec,
+              endA: (iStart + trimmedEnd) / FINE_FPS + halfWinSec,
+              startB: (iStart + trimmedStart + deltaF) / FINE_FPS + halfWinSec,
+              endB: (iStart + trimmedEnd + deltaF) / FINE_FPS + halfWinSec,
+              avgSim,
+              snrMargin,
+              hitRatio,
+              avgFlux,
+              score,
+            };
+          }
         }
       }
     }
