@@ -1,3 +1,32 @@
+export interface WatermarkMatteSignaturePoint {
+  u: number;
+  v: number;
+  r: number;
+  g: number;
+  b: number;
+  a: number;
+}
+
+export interface WatermarkMatteInfo {
+  /** Absolute path to lossless RGBA PNG matte (RGB = alpha*W additive floor, A = exact per-pixel alpha 0..255) */
+  mattePath: string;
+  /** Optional tight pixel-accurate PGM mask for FFmpeg removelogo export */
+  pgmMaskPath?: string;
+  width: number;
+  height: number;
+  /** Normalized 0..1 fraction of pixels inside box belonging to the logo */
+  coverageRatio: number;
+  /** Fraction of logo pixels that are translucent (exact mathematical inverse-alpha restoration) */
+  translucentRatio: number;
+  /** Fraction of logo pixels that are solid opaque (thin-stroke GPU harmonic + temporal recovery) */
+  opaqueRatio: number;
+  calibratedAt: number;
+  sampleCount: number;
+  elapsedMs: number;
+  /** Reference points for real-time presence auto-gating (auto-off when logo fades out in OP/ED) */
+  sigPoints?: WatermarkMatteSignaturePoint[];
+}
+
 export interface WatermarkRegion {
   id: string;
   /** Normalized 0..1 coordinates relative to video dimensions */
@@ -13,6 +42,8 @@ export interface WatermarkRegion {
   endTime?: number;
   /** Optional path to exact pixel-level PGM mask for cinema removelogo cleaning */
   maskPath?: string;
+  /** Calibrated multi-frame exact inverse-alpha matte for invisible real-time Ghost Erase */
+  matte?: WatermarkMatteInfo;
 }
 
 export interface IntroSegment {
@@ -101,12 +132,73 @@ export interface Episode {
   watermarkCleaned?: boolean;
   originalFilePath?: string;
   addedAt?: number;
+  /** v2.6.0 Episode Guide & Arc / Filler / Spoiler Shield fields */
+  officialTitle?: string;
+  synopsis?: string;
+  airDate?: string;
+  communityScore?: number;
+  canonStatus?: 'canon' | 'mixed' | 'filler' | 'recap';
+  arcName?: string;
+  scrobbledAnilist?: boolean;
+  scrobbledMal?: boolean;
 }
 
-export type WatermarkMode = 'inpaint' | 'blur' | 'patch';
+export type WatermarkMode = 'ghost' | 'inpaint' | 'blur' | 'patch';
+export type Anime4KMode = 'off' | 'fast' | 'hq' | 'dehalo';
 export type ThemePreset = 'ember' | 'gold' | 'crimson' | 'cyan' | 'oled';
 export type AudioPreset = 'flat' | 'cinema' | 'vocal' | 'bass' | 'night';
 export type VideoPreset = 'original' | 'anime-vivid' | 'cinema' | 'oled' | 'night' | 'hdr';
+
+export interface FranchiseRelation {
+  id: string;
+  title: string;
+  relationType: string; // PREQUEL, SEQUEL, SIDE_STORY, MOVIE, OVA, PARENT
+  year?: number;
+  format?: string;
+  coverUrl?: string;
+  anilistId?: number;
+  matchedSeriesId?: string;
+}
+
+export interface SubtitleCue {
+  start: number;
+  end: number;
+  text: string;
+  episodeId?: string;
+  episodeNumber?: number;
+  episodeTitle?: string;
+}
+
+export interface OnlineSubtitleResult {
+  id: string;
+  provider: string;
+  fileName: string;
+  language: string;
+  format: string;
+  downloadUrl: string;
+  hearingImpaired?: boolean;
+  score?: number;
+  isZip?: boolean;
+}
+
+export interface TrackerConfig {
+  anilistToken?: string;
+  anilistUsername?: string;
+  anilistUserId?: number;
+  malAccessToken?: string;
+  malUsername?: string;
+  autoScrobble?: boolean;
+  openSubtitlesApiKey?: string;
+}
+
+export interface RemoteServerStatus {
+  enabled: boolean;
+  port: number;
+  pin: string;
+  urls: string[];
+  qrSvg?: string;
+  connectedClients: number;
+}
 
 export interface SubtitleStyle {
   fontSize: number; // 70..180 (%)
@@ -155,6 +247,14 @@ export interface Series {
   watermarkMode: WatermarkMode;
   introScannedAt?: number;
   outroScannedAt?: number;
+  /** v2.6.0 Tracker IDs, Filler Skip, Anti-Spoiler & Franchise Timeline */
+  anilistId?: number;
+  malId?: number;
+  tvmazeId?: number;
+  skipFillers?: boolean;
+  spoilerShield?: boolean;
+  franchiseRelations?: FranchiseRelation[];
+  guideFetchedAt?: number;
 }
 
 export interface MetadataSearchResult {
@@ -221,6 +321,13 @@ export interface AppSettings {
   dialogueBoost?: boolean;
   videoPreset: VideoPreset;
   videoFilters: VideoFilters;
+  /** v2.6.0 Visual, Subtitle, Tracker, Remote & TV Gamepad Settings */
+  anime4kMode?: Anime4KMode;
+  anime4kSplitCompare?: boolean;
+  nativeAssEnabled?: boolean;
+  tracker?: TrackerConfig;
+  remoteEnabled?: boolean;
+  gamepadModeEnabled?: boolean;
 }
 
 export interface LibraryData {

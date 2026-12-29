@@ -1,3 +1,26 @@
+export interface WatermarkMatteSignaturePoint {
+  u: number;
+  v: number;
+  r: number;
+  g: number;
+  b: number;
+  a: number;
+}
+
+export interface WatermarkMatteInfo {
+  mattePath: string;
+  pgmMaskPath?: string;
+  width: number;
+  height: number;
+  coverageRatio: number;
+  translucentRatio: number;
+  opaqueRatio: number;
+  calibratedAt: number;
+  sampleCount: number;
+  elapsedMs: number;
+  sigPoints?: WatermarkMatteSignaturePoint[];
+}
+
 export interface WatermarkRegion {
   id: string;
   x: number;
@@ -10,6 +33,7 @@ export interface WatermarkRegion {
   startTime?: number;
   endTime?: number;
   maskPath?: string;
+  matte?: WatermarkMatteInfo;
 }
 
 export interface IntroSegment {
@@ -97,12 +121,72 @@ export interface Episode {
   watermarkCleaned?: boolean;
   originalFilePath?: string;
   addedAt?: number;
+  officialTitle?: string;
+  synopsis?: string;
+  airDate?: string;
+  communityScore?: number;
+  canonStatus?: 'canon' | 'mixed' | 'filler' | 'recap';
+  arcName?: string;
+  scrobbledAnilist?: boolean;
+  scrobbledMal?: boolean;
 }
 
-export type WatermarkMode = 'inpaint' | 'blur' | 'patch';
+export type WatermarkMode = 'ghost' | 'inpaint' | 'blur' | 'patch';
+export type Anime4KMode = 'off' | 'fast' | 'hq' | 'dehalo';
 export type ThemePreset = 'ember' | 'gold' | 'crimson' | 'cyan' | 'oled';
 export type AudioPreset = 'flat' | 'cinema' | 'vocal' | 'bass' | 'night';
 export type VideoPreset = 'original' | 'anime-vivid' | 'cinema' | 'oled' | 'night' | 'hdr';
+
+export interface FranchiseRelation {
+  id: string;
+  title: string;
+  relationType: string;
+  year?: number;
+  format?: string;
+  coverUrl?: string;
+  anilistId?: number;
+  matchedSeriesId?: string;
+}
+
+export interface SubtitleCue {
+  start: number;
+  end: number;
+  text: string;
+  episodeId?: string;
+  episodeNumber?: number;
+  episodeTitle?: string;
+}
+
+export interface OnlineSubtitleResult {
+  id: string;
+  provider: string;
+  fileName: string;
+  language: string;
+  format: string;
+  downloadUrl: string;
+  hearingImpaired?: boolean;
+  score?: number;
+  isZip?: boolean;
+}
+
+export interface TrackerConfig {
+  anilistToken?: string;
+  anilistUsername?: string;
+  anilistUserId?: number;
+  malAccessToken?: string;
+  malUsername?: string;
+  autoScrobble?: boolean;
+  openSubtitlesApiKey?: string;
+}
+
+export interface RemoteServerStatus {
+  enabled: boolean;
+  port: number;
+  pin: string;
+  urls: string[];
+  qrSvg?: string;
+  connectedClients: number;
+}
 
 export interface SubtitleStyle {
   fontSize: number;
@@ -151,6 +235,13 @@ export interface Series {
   watermarkMode: WatermarkMode;
   introScannedAt?: number;
   outroScannedAt?: number;
+  anilistId?: number;
+  malId?: number;
+  tvmazeId?: number;
+  skipFillers?: boolean;
+  spoilerShield?: boolean;
+  franchiseRelations?: FranchiseRelation[];
+  guideFetchedAt?: number;
 }
 
 export interface MetadataSearchResult {
@@ -217,6 +308,12 @@ export interface AppSettings {
   dialogueBoost?: boolean;
   videoPreset: VideoPreset;
   videoFilters: VideoFilters;
+  anime4kMode?: Anime4KMode;
+  anime4kSplitCompare?: boolean;
+  nativeAssEnabled?: boolean;
+  tracker?: TrackerConfig;
+  remoteEnabled?: boolean;
+  gamepadModeEnabled?: boolean;
 }
 
 export interface LibraryData {
