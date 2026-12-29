@@ -26,8 +26,11 @@ import {
   List,
   Image as ImageIcon,
   CheckCheck,
+  RefreshCw,
+  FastForward,
 } from 'lucide-react';
 import { Episode, Series, SeriesFileHealth } from '../types';
+import { MetadataFetcherModal } from './MetadataFetcherModal';
 import {
   formatBytes,
   formatDurationHuman,
@@ -62,9 +65,12 @@ interface SeriesDetailViewProps {
   onSetEpisodeWatched: (seriesId: string, episodeId: string, watched: boolean) => Promise<void>;
   onSetSeriesWatched: (seriesId: string, watched: boolean, season?: string) => Promise<void>;
   onScanIntros: (seriesId: string, season?: string) => Promise<void>;
+  onScanOutros: (seriesId: string, season?: string) => Promise<void>;
   isScanningIntros: boolean;
   onCancelIntroScan: () => Promise<void>;
   onOpenTaskDetails?: () => void;
+  onRescanFolder?: (seriesId: string) => Promise<void>;
+  onSeriesUpdated?: (updated: Series) => void;
   onCinemaCleanAll: (seriesId: string) => Promise<void>;
   isCleaning: boolean;
   onCancelClean: () => Promise<void>;
@@ -89,14 +95,19 @@ export const SeriesDetailView: React.FC<SeriesDetailViewProps> = ({
   onSetEpisodeWatched,
   onSetSeriesWatched,
   onScanIntros,
+  onScanOutros,
   isScanningIntros,
   onCancelIntroScan,
   onOpenTaskDetails,
+  onRescanFolder,
+  onSeriesUpdated,
   onCinemaCleanAll,
   isCleaning,
   onCancelClean,
 }) => {
   const [relocating, setRelocating] = useState(false);
+  const [syncingFolder, setSyncingFolder] = useState(false);
+  const [showMetaFetcher, setShowMetaFetcher] = useState(false);
   const [epSearch, setEpSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState<'all' | 'unwatched' | 'watched'>('all');
   const [epLayout, setEpLayout] = useState<'list' | 'grid'>('list');
@@ -159,7 +170,12 @@ export const SeriesDetailView: React.FC<SeriesDetailViewProps> = ({
     serverPort,
     series.customCoverPath || series.coverPath || series.episodes[0]?.thumbnailPath
   );
+  const bannerUrl = getThumbUrl(
+    serverPort,
+    series.bannerPath || series.customCoverPath || series.coverPath || series.episodes[0]?.thumbnailPath
+  );
   const introDetectedCount = series.episodes.filter((e) => e.intro).length;
+  const outroDetectedCount = series.episodes.filter((e) => e.outro).length;
   const cleanedCount = series.episodes.filter((e) => e.watermarkCleaned).length;
   const watchedCount = series.episodes.filter((e) => e.watched).length;
   const activeWatermarks = series.watermarks.filter((w) => w.enabled).length;
@@ -285,10 +301,10 @@ export const SeriesDetailView: React.FC<SeriesDetailViewProps> = ({
 
       {/* Atmospheric Hero Banner */}
       <div className="relative px-8 py-7 border-b border-white/[0.06] overflow-hidden">
-        {coverUrl && (
+        {bannerUrl && (
           <div
-            className="absolute inset-0 bg-cover bg-center opacity-25 blur-2xl scale-110 pointer-events-none"
-            style={{ backgroundImage: `url(${coverUrl})` }}
+            className="absolute inset-0 bg-cover bg-center opacity-28 blur-xl scale-105 pointer-events-none"
+            style={{ backgroundImage: `url(${bannerUrl})` }}
           />
         )}
         <div className="absolute inset-0 bg-gradient-to-r from-surface-950 via-surface-950/88 to-surface-950/55 pointer-events-none" />
@@ -394,6 +410,19 @@ export const SeriesDetailView: React.FC<SeriesDetailViewProps> = ({
                   • {introDetectedCount} Intros
                 </span>
               )}
+              {outroDetectedCount > 0 && (
+                <span className="text-xs text-violet-400 tabular-nums">
+                  • {outroDetectedCount} Outros
+                </span>
+              )}
+              {series.year && (
+                <span className="text-xs text-zinc-400 font-mono tabular-nums">
+                  • {series.year}
+                </span>
+              )}
+              {series.studio && (
+                <span className="text-xs text-zinc-400">• {series.studio}</span>
+              )}
               {totalBookmarks > 0 && (
                 <span className="inline-flex items-center gap-1 text-xs text-ember-300 tabular-nums">
                   • <Bookmark className="w-3 h-3" /> {totalBookmarks}
@@ -428,8 +457,8 @@ export const SeriesDetailView: React.FC<SeriesDetailViewProps> = ({
               </div>
             </div>
 
-            {/* Tags & Notes */}
-            {(series.tags?.length || series.notes) && (
+            {/* Tags, Synopsis & Notes */}
+            {(series.tags?.length || series.synopsis || series.notes) && (
               <div className="mt-2.5 space-y-2">
                 {series.tags && series.tags.length > 0 && (
                   <div className="flex items-center gap-1.5 flex-wrap">
@@ -442,6 +471,11 @@ export const SeriesDetailView: React.FC<SeriesDetailViewProps> = ({
                       </span>
                     ))}
                   </div>
+                )}
+                {series.synopsis && (
+                  <p className="text-xs text-zinc-300/85 max-w-2xl leading-relaxed line-clamp-3">
+                    {series.synopsis}
+                  </p>
                 )}
                 {series.notes && (
                   <p className="text-xs text-zinc-400 max-w-2xl leading-relaxed">
@@ -546,7 +580,50 @@ export const SeriesDetailView: React.FC<SeriesDetailViewProps> = ({
                   className="tactile inline-flex items-center gap-2 px-3.5 py-2.5 rounded-xl bg-surface-850 hover:bg-surface-800 border border-white/10 hover:border-ember-500/40 text-zinc-200 text-xs font-medium disabled:opacity-40 disabled:pointer-events-none"
                 >
                   <Sparkles className="w-3.5 h-3.5 text-ember-400" />
-                  {seasons.length > 1 ? 'Scan All Seasons' : 'Scan Intros'}
+                  {seasons.length > 1 ? 'Scan All Intros' : 'Scan Intros'}
+                </button>
+              )}
+
+              {!isScanningIntros && (
+                <button
+                  type="button"
+                  onClick={() => onScanOutros(series.id)}
+                  disabled={series.episodes.length === 0 || isScanningIntros}
+                  title="Auto-detect repeating end credits / EDs across seasons (protects post-credit scenes)"
+                  className="tactile inline-flex items-center gap-1.5 px-3 py-2.5 rounded-xl bg-surface-850 hover:bg-surface-800 border border-white/10 hover:border-violet-500/40 text-zinc-200 text-xs font-medium disabled:opacity-40 disabled:pointer-events-none"
+                >
+                  <FastForward className="w-3.5 h-3.5 text-violet-400" />
+                  Scan Outros
+                </button>
+              )}
+
+              <button
+                type="button"
+                onClick={() => setShowMetaFetcher(true)}
+                title="Fetch official cover poster, banner, synopsis & genres from AniList / TVMaze"
+                className="tactile inline-flex items-center gap-1.5 px-3 py-2.5 rounded-xl bg-surface-850 hover:bg-surface-800 border border-white/10 hover:border-ember-500/40 text-zinc-200 text-xs font-medium"
+              >
+                <ImageIcon className="w-3.5 h-3.5 text-ember-400" />
+                Fetch Art &amp; Info
+              </button>
+
+              {series.rootFolder && onRescanFolder && (
+                <button
+                  type="button"
+                  disabled={syncingFolder}
+                  onClick={async () => {
+                    setSyncingFolder(true);
+                    try {
+                      await onRescanFolder(series.id);
+                    } finally {
+                      setSyncingFolder(false);
+                    }
+                  }}
+                  title="Check folder for newly added episodes and auto-detect their intros"
+                  className="tactile inline-flex items-center gap-1.5 px-3 py-2.5 rounded-xl bg-surface-850 hover:bg-surface-800 border border-white/10 text-zinc-300 hover:text-white text-xs font-medium disabled:opacity-50"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 text-emerald-400 ${syncingFolder ? 'animate-spin' : ''}`} />
+                  Sync Folder
                 </button>
               )}
 
@@ -620,7 +697,7 @@ export const SeriesDetailView: React.FC<SeriesDetailViewProps> = ({
           </button>
 
           {selectedSeason !== '__all__' && (
-            <div className="ml-auto">
+            <div className="ml-auto flex items-center gap-1.5">
               {isScanningIntros ? (
                 <button
                   type="button"
@@ -631,16 +708,28 @@ export const SeriesDetailView: React.FC<SeriesDetailViewProps> = ({
                   Stop Scan
                 </button>
               ) : (
-                <button
-                  type="button"
-                  onClick={() => onScanIntros(series.id, selectedSeason)}
-                  disabled={isScanningIntros}
-                  title={`Scan only "${selectedSeason}" independently (also detects mid-season OP changes)`}
-                  className="tactile inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-amber-500/12 hover:bg-amber-500/22 border border-amber-500/30 text-amber-200 text-xs font-medium disabled:opacity-40 disabled:pointer-events-none"
-                >
-                  <Sparkles className="w-3.5 h-3.5 text-amber-400" />
-                  Scan {selectedSeason} Intros
-                </button>
+                <>
+                  <button
+                    type="button"
+                    onClick={() => onScanIntros(series.id, selectedSeason)}
+                    disabled={isScanningIntros}
+                    title={`Scan only "${selectedSeason}" intros independently`}
+                    className="tactile inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-amber-500/12 hover:bg-amber-500/22 border border-amber-500/30 text-amber-200 text-xs font-medium disabled:opacity-40 disabled:pointer-events-none"
+                  >
+                    <Sparkles className="w-3.5 h-3.5 text-amber-400" />
+                    Scan {selectedSeason} Intros
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onScanOutros(series.id, selectedSeason)}
+                    disabled={isScanningIntros}
+                    title={`Scan only "${selectedSeason}" outros / end credits independently`}
+                    className="tactile inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-violet-500/12 hover:bg-violet-500/22 border border-violet-500/30 text-violet-200 text-xs font-medium disabled:opacity-40 disabled:pointer-events-none"
+                  >
+                    <FastForward className="w-3.5 h-3.5 text-violet-400" />
+                    Scan {selectedSeason} Outros
+                  </button>
+                </>
               )}
             </div>
           )}
@@ -878,6 +967,11 @@ export const SeriesDetailView: React.FC<SeriesDetailViewProps> = ({
                       <h3 className="text-sm font-semibold text-zinc-100 truncate group-hover:text-white">
                         {ep.title}
                       </h3>
+                      {ep.addedAt && !ep.watched && Date.now() - ep.addedAt < 7 * 86400_000 && (
+                        <span className="px-1.5 py-0.5 rounded bg-emerald-500/20 border border-emerald-500/40 text-emerald-300 text-[9.5px] font-bold uppercase tracking-wider shrink-0">
+                          New
+                        </span>
+                      )}
                     </div>
 
                     <div className="flex items-center gap-2.5 mt-1.5 text-xs text-zinc-400 flex-wrap">
@@ -916,7 +1010,8 @@ export const SeriesDetailView: React.FC<SeriesDetailViewProps> = ({
                           )}
                           {ep.outro && (
                             <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-violet-500/15 text-violet-300 text-[10.5px] border border-violet-500/25 font-mono tabular-nums">
-                              ED {formatTime(ep.outro.start)}
+                              {ep.outro.label || 'ED'} {formatTime(ep.outro.start)}
+                              {ep.outro.end > ep.outro.start ? `–${formatTime(ep.outro.end)}` : ''}
                             </span>
                           )}
                           {ep.bookmarks && ep.bookmarks.length > 0 && (
@@ -972,6 +1067,14 @@ export const SeriesDetailView: React.FC<SeriesDetailViewProps> = ({
           </div>
         )}
       </div>
+
+      {showMetaFetcher && (
+        <MetadataFetcherModal
+          series={series}
+          onClose={() => setShowMetaFetcher(false)}
+          onApplied={(updated) => onSeriesUpdated?.(updated)}
+        />
+      )}
     </div>
   );
 };

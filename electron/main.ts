@@ -13,13 +13,19 @@ import {
   exportCleanVideo,
 } from './watermarkDetector';
 import { detectBestGpuProfile } from './gpuAccel';
-import { scanSeriesIntrosDetailed } from './introScanner';
+import {
+  scanNewEpisodesAgainstBlueprint,
+  scanSeriesIntrosDetailed,
+  scanSeriesOutrosDetailed,
+} from './introScanner';
+import { downloadImageToLocal, searchSeriesMetadata } from './metadataFetcher';
 import { guessSeriesTitle } from './titleGuesser';
 import { checkAllLibraryHealth, matchEpisodesToFolder, scanVideoFolder } from './folderScanner';
 import {
   checkForUpdates,
   createUpdateDownloadController,
   downloadAndInstallUpdate,
+  getEffectiveAppVersion,
   UpdateCancelledError,
   UpdateDownloadController,
 } from './updater';
@@ -354,7 +360,11 @@ async function runCinemaCleanSeries(
   };
 }
 
-async function runIntroScanSeries(seriesId: string, season?: string) {
+async function runSegmentScanSeries(
+  seriesId: string,
+  scanKind: 'intro' | 'outro',
+  season?: string
+) {
   if (activeIntroToken) return null;
   const series = store.getSeries(seriesId);
   if (!series) return null;
@@ -363,21 +373,28 @@ async function runIntroScanSeries(seriesId: string, season?: string) {
   const token = createCancelToken();
   activeIntroToken = token;
   const targetSeason = season && season !== '__all__' ? season : undefined;
-  const partialIntros: Record<string, Episode['intro']> = {};
+  const partialSegments: Record<string, Episode['intro']> = {};
   let latestDetails: TaskProgress['introDetails'] | undefined;
+  const taskType = scanKind === 'outro' ? 'outro-scan' : 'intro-scan';
+  const titleLabel = scanKind === 'outro' ? 'Outro / ED Scan' : 'Intro Scan';
+  const pluralNoun = scanKind === 'outro' ? 'outros' : 'intros';
+  const singleNoun = scanKind === 'outro' ? 'outro' : 'intro';
 
   try {
     const existingEps = series.episodes.filter(
       (e) => fs.existsSync(e.filePath) && (!targetSeason || e.season === targetSeason)
     );
-    const summary = await scanSeriesIntrosDetailed(
+    const runner = scanKind === 'outro' ? scanSeriesOutrosDetailed : scanSeriesIntrosDetailed;
+    const windowMinutes = scanKind === 'outro' ? 4 : settings.introScanMaxMinutes;
+
+    const summary = await runner(
       existingEps,
-      settings.introScanMaxMinutes,
+      windowMinutes,
       (progress, message, details) => {
         latestDetails = details;
         sendProgress({
           taskId,
-          type: 'intro-scan',
+          type: taskType,
           status: progress >= 100 ? 'done' : 'running',
           progress,
           message,
@@ -388,62 +405,79 @@ async function runIntroScanSeries(seriesId: string, season?: string) {
       {
         seriesId: series.id,
         seriesTitle: series.title,
+        scanKind,
         scopeSeason: targetSeason,
-        partialIntros,
+        partialIntros: partialSegments,
       }
     );
-    const updated = store.updateSeriesIntros(seriesId, summary.intros, true) || null;
+    const updated =
+      (scanKind === 'outro'
+        ? store.updateSeriesOutros(seriesId, summary.intros, true)
+        : store.updateSeriesIntros(seriesId, summary.intros, true)) || null;
     const scopeLabel = targetSeason ? `${series.title} (${targetSeason})` : series.title;
     const found = summary.episodesDetected;
     sendDesktopNotification(
-      `Ember Player — Intro Scan Complete`,
+      `Ember Player — ${titleLabel} Complete`,
       found > 0
-        ? `Detected intros across ${found}/${summary.totalEpisodes} episodes of ${scopeLabel}${
+        ? `Detected ${pluralNoun} across ${found}/${summary.totalEpisodes} episodes of ${scopeLabel}${
             summary.distinctIntrosFound > 1 ? ` (${summary.distinctIntrosFound} blueprints)` : ''
           }.`
-        : `No repeated intro found in ${scopeLabel}.`
+        : `No repeated ${singleNoun} found in ${scopeLabel}.`
     );
     notifyLibraryChanged();
     return updated;
   } catch (err: any) {
     if (err instanceof CancelledError || token.cancelled) {
-      // Save any intros already detected before the user clicked Stop!
-      const savedKeys = Object.keys(partialIntros).filter((id) => Boolean(partialIntros[id]));
+      const savedKeys = Object.keys(partialSegments).filter((id) => Boolean(partialSegments[id]));
       let updatedSeries = store.getSeries(seriesId) || null;
       if (savedKeys.length > 0) {
         const onlyFound: Record<string, Episode['intro']> = {};
-        for (const id of savedKeys) onlyFound[id] = partialIntros[id];
-        updatedSeries = store.updateSeriesIntros(seriesId, onlyFound, true) || updatedSeries;
+        for (const id of savedKeys) onlyFound[id] = partialSegments[id];
+        updatedSeries =
+          (scanKind === 'outro'
+            ? store.updateSeriesOutros(seriesId, onlyFound, true)
+            : store.updateSeriesIntros(seriesId, onlyFound, true)) || updatedSeries;
         notifyLibraryChanged();
       }
       sendProgress({
         taskId,
-        type: 'intro-scan',
+        type: taskType,
         status: 'done',
         progress: 100,
         message:
           savedKeys.length > 0
-            ? `Intro scan stopped — kept ${savedKeys.length} detected intro${savedKeys.length > 1 ? 's' : ''}`
-            : 'Intro scan stopped by user',
+            ? `${titleLabel} stopped — kept ${savedKeys.length} detected ${savedKeys.length > 1 ? pluralNoun : singleNoun}`
+            : `${titleLabel} stopped by user`,
         introDetails: latestDetails ? { ...latestDetails, phase: 'cancelled' } : undefined,
       });
       return updatedSeries;
     }
     sendProgress({
       taskId,
-      type: 'intro-scan',
+      type: taskType,
       status: 'error',
       progress: 100,
-      message: err?.message || 'Intro scan failed',
+      message: err?.message || `${titleLabel} failed`,
       introDetails: latestDetails,
     });
-    sendDesktopNotification('Ember Player — Intro Scan Failed', err?.message || 'Intro scan failed');
+    sendDesktopNotification(
+      `Ember Player — ${titleLabel} Failed`,
+      err?.message || `${titleLabel} failed`
+    );
     throw err;
   } finally {
     if (activeIntroToken === token) {
       activeIntroToken = null;
     }
   }
+}
+
+async function runIntroScanSeries(seriesId: string, season?: string) {
+  return runSegmentScanSeries(seriesId, 'intro', season);
+}
+
+async function runOutroScanSeries(seriesId: string, season?: string) {
+  return runSegmentScanSeries(seriesId, 'outro', season);
 }
 
 function sendDesktopNotification(title: string, body: string, force = false): void {
@@ -543,7 +577,7 @@ if (!gotSingleInstanceLock) {
 
     argonBridge = new ArgonBridge({
       userDataDir,
-      appVersion: app.getVersion(),
+      appVersion: getEffectiveAppVersion(),
       executablePath: process.execPath,
       focusWindow: focusMainWindow,
       executeCommand: (command, args) =>
@@ -676,7 +710,7 @@ app.on('window-all-closed', () => {
 });
 
 function registerIpcHandlers(): void {
-  ipcMain.handle('app:get-version', () => app.getVersion());
+  ipcMain.handle('app:get-version', () => getEffectiveAppVersion());
   ipcMain.handle('media:get-port', () => mediaServer.getPort());
   ipcMain.handle('library:get', () => store.getAll());
   ipcMain.handle('library:check-health', () => checkAllLibraryHealth(store.getAll().series));
@@ -912,10 +946,11 @@ function registerIpcHandlers(): void {
     const newFiles = scan.files.filter((f) => !existingLower.has(f.filePath.toLowerCase()));
 
     if (newFiles.length === 0) {
-      return { series, addedCount: 0 };
+      return { series, addedCount: 0, introsDetected: 0 };
     }
 
     const userData = app.getPath('userData');
+    const now = Date.now();
     const newEpisodes: Episode[] = [];
     for (let i = 0; i < newFiles.length; i++) {
       const nf = newFiles[i];
@@ -923,12 +958,191 @@ function registerIpcHandlers(): void {
         season: nf.season,
         relativePath: nf.relativePath,
       });
+      ep.addedAt = now;
       newEpisodes.push(ep);
     }
 
-    const updated = store.addEpisodesToSeries(seriesId, newEpisodes, series.rootFolder);
-    return updated ? { series: updated, addedCount: newEpisodes.length } : null;
+    let updated = store.addEpisodesToSeries(seriesId, newEpisodes, series.rootFolder);
+    let introsDetected = 0;
+    if (updated && newEpisodes.length > 0) {
+      // Instant ~1s Blueprint check for newly discovered episodes against existing season intros
+      const bySeason = new Map<string, Episode[]>();
+      for (const ep of newEpisodes) {
+        const key = ep.season || '__root__';
+        const list = bySeason.get(key) || [];
+        list.push(ep);
+        bySeason.set(key, list);
+      }
+      const settings = store.getAll().settings;
+      const newIntros: Record<string, Episode['intro']> = {};
+      for (const [seasonKey, seasonNewEps] of bySeason.entries()) {
+        const seasonExisting = updated.episodes.filter(
+          (e) =>
+            (e.season || '__root__') === seasonKey &&
+            !seasonNewEps.some((ne) => ne.id === e.id) &&
+            fs.existsSync(e.filePath)
+        );
+        const matched = await scanNewEpisodesAgainstBlueprint(
+          seasonNewEps,
+          seasonExisting,
+          settings.introScanMaxMinutes
+        );
+        for (const [id, seg] of Object.entries(matched)) {
+          if (seg) {
+            newIntros[id] = seg;
+            introsDetected++;
+          }
+        }
+      }
+      if (introsDetected > 0) {
+        updated = store.updateSeriesIntros(seriesId, newIntros, true) || updated;
+      }
+    }
+    return updated ? { series: updated, addedCount: newEpisodes.length, introsDetected } : null;
   });
+
+  ipcMain.handle('library:auto-sync-folders', async () => {
+    const allSeries = store.getAll().series;
+    const userData = app.getPath('userData');
+    const settings = store.getAll().settings;
+    const synced: Array<{
+      seriesId: string;
+      seriesTitle: string;
+      addedCount: number;
+      introsDetected: number;
+    }> = [];
+
+    for (const series of allSeries) {
+      if (!series.rootFolder || !fs.existsSync(series.rootFolder)) continue;
+      let scan;
+      try {
+        scan = scanVideoFolder(series.rootFolder);
+      } catch {
+        continue;
+      }
+      const existingLower = new Set(series.episodes.map((e) => e.filePath.toLowerCase()));
+      const newFiles = scan.files.filter((f) => !existingLower.has(f.filePath.toLowerCase()));
+      if (newFiles.length === 0) continue;
+
+      const now = Date.now();
+      const newEpisodes: Episode[] = [];
+      for (let i = 0; i < newFiles.length; i++) {
+        const nf = newFiles[i];
+        try {
+          const ep = await buildEpisodeFromFile(nf.filePath, userData, i, {
+            season: nf.season,
+            relativePath: nf.relativePath,
+          });
+          ep.addedAt = now;
+          newEpisodes.push(ep);
+        } catch {
+          // ignore unreadable new file
+        }
+      }
+      if (newEpisodes.length === 0) continue;
+
+      let updated = store.addEpisodesToSeries(series.id, newEpisodes, series.rootFolder);
+      let introsDetected = 0;
+      if (updated) {
+        const bySeason = new Map<string, Episode[]>();
+        for (const ep of newEpisodes) {
+          const key = ep.season || '__root__';
+          const list = bySeason.get(key) || [];
+          list.push(ep);
+          bySeason.set(key, list);
+        }
+        const newIntros: Record<string, Episode['intro']> = {};
+        for (const [seasonKey, seasonNewEps] of bySeason.entries()) {
+          const seasonExisting = updated.episodes.filter(
+            (e) =>
+              (e.season || '__root__') === seasonKey &&
+              !seasonNewEps.some((ne) => ne.id === e.id) &&
+              fs.existsSync(e.filePath)
+          );
+          const matched = await scanNewEpisodesAgainstBlueprint(
+            seasonNewEps,
+            seasonExisting,
+            settings.introScanMaxMinutes
+          );
+          for (const [id, seg] of Object.entries(matched)) {
+            if (seg) {
+              newIntros[id] = seg;
+              introsDetected++;
+            }
+          }
+        }
+        if (introsDetected > 0) {
+          store.updateSeriesIntros(series.id, newIntros, true);
+        }
+        synced.push({
+          seriesId: series.id,
+          seriesTitle: series.title,
+          addedCount: newEpisodes.length,
+          introsDetected,
+        });
+      }
+    }
+
+    if (synced.length > 0) {
+      notifyLibraryChanged();
+    }
+    return {
+      synced,
+      totalAdded: synced.reduce((a, s) => a + s.addedCount, 0),
+      totalIntrosDetected: synced.reduce((a, s) => a + s.introsDetected, 0),
+    };
+  });
+
+  ipcMain.handle(
+    'metadata:search',
+    async (_, payload: { query: string; type: 'anime' | 'series' }) =>
+      searchSeriesMetadata(payload.query, payload.type)
+  );
+
+  ipcMain.handle(
+    'metadata:apply',
+    async (
+      _,
+      payload: {
+        seriesId: string;
+        item: {
+          title?: string;
+          synopsis?: string;
+          year?: number;
+          studio?: string;
+          genres?: string[];
+          coverUrl?: string;
+          bannerUrl?: string;
+          score?: number;
+        };
+        overwriteTitle?: boolean;
+      }
+    ) => {
+      const userData = app.getPath('userData');
+      const [localCover, localBanner] = await Promise.all([
+        payload.item.coverUrl
+          ? downloadImageToLocal(payload.item.coverUrl, userData, `cover-${payload.seriesId}`)
+          : Promise.resolve(undefined),
+        payload.item.bannerUrl
+          ? downloadImageToLocal(payload.item.bannerUrl, userData, `banner-${payload.seriesId}`)
+          : Promise.resolve(undefined),
+      ]);
+
+      return (
+        store.updateSeriesMetadata(payload.seriesId, {
+          ...(payload.overwriteTitle && payload.item.title ? { title: payload.item.title } : {}),
+          ...(localCover ? { customCoverPath: localCover } : {}),
+          ...(localBanner ? { bannerPath: localBanner } : {}),
+          ...(payload.item.synopsis ? { synopsis: payload.item.synopsis } : {}),
+          ...(typeof payload.item.year === 'number' ? { year: payload.item.year } : {}),
+          ...(payload.item.studio ? { studio: payload.item.studio } : {}),
+          ...(Array.isArray(payload.item.genres) && payload.item.genres.length > 0
+            ? { tags: payload.item.genres }
+            : {}),
+        }) || null
+      );
+    }
+  );
 
   ipcMain.handle('library:delete-series', (_, seriesId: string) =>
     store.deleteSeries(seriesId)
@@ -1327,6 +1541,16 @@ function registerIpcHandlers(): void {
   );
 
   ipcMain.handle(
+    'intro:scan-outros',
+    async (_, payload: string | { seriesId: string; season?: string }) => {
+      if (typeof payload === 'string') {
+        return runOutroScanSeries(payload);
+      }
+      return runOutroScanSeries(payload.seriesId, payload.season);
+    }
+  );
+
+  ipcMain.handle(
     'intro:update-episode',
     (_, payload: { seriesId: string; episodeId: string; intro?: any }) =>
       store.updateEpisodeIntro(payload.seriesId, payload.episodeId, payload.intro) || null
@@ -1357,6 +1581,9 @@ function registerIpcHandlers(): void {
         assetName?: string;
         latestVersion?: string;
         releaseNotes?: string;
+        updateMode?: 'hot-delta' | 'full-installer';
+        patchUrl?: string;
+        manifestUrl?: string;
       }
     ) => {
       if (updateDownloadInProgress) {
@@ -1385,6 +1612,9 @@ function registerIpcHandlers(): void {
           {
             latestVersion: payload.latestVersion,
             releaseNotes: payload.releaseNotes,
+            updateMode: payload.updateMode,
+            patchUrl: payload.patchUrl,
+            manifestUrl: payload.manifestUrl,
             controller,
           }
         );

@@ -70,6 +70,12 @@ export const App: React.FC = () => {
   const [fileHealth, setFileHealth] = useState<Record<string, SeriesFileHealth>>({});
   const [settings, setSettings] = useState<AppSettings>(FALLBACK_SETTINGS);
   const [view, setView] = useState<ViewState>({ kind: 'nav', section: 'home' });
+  const [activePlayback, setActivePlayback] = useState<
+    | { kind: 'player'; seriesId: string; episodeId: string; startAt?: number }
+    | { kind: 'standalone'; series: Series; episode: Episode }
+    | null
+  >(null);
+  const [isMiniPlayer, setIsMiniPlayer] = useState(false);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
 
   const [showAddModal, setShowAddModal] = useState(false);
@@ -258,11 +264,34 @@ export const App: React.FC = () => {
         .then((info) => {
           setUpdateInfo(info);
           if (info.hasUpdate) {
-            showToast(`Ember Player v${info.latestVersion} is available!`);
+            showToast(
+              info.updateMode === 'hot-delta'
+                ? `Instant patch v${info.latestVersion} is ready!`
+                : `Ember Player v${info.latestVersion} is available!`
+            );
           }
         })
         .catch(() => {});
     }, 3000);
+
+    // Auto-detect newly dropped episodes in linked series folders + instant blueprint intro check
+    const autoSyncTimer = window.setTimeout(() => {
+      window.emberAPI
+        .autoSyncAllFolders()
+        .then((res) => {
+          if (res && res.totalAdded > 0) {
+            reloadLibrary().catch(() => {});
+            const introNote =
+              res.totalIntrosDetected > 0
+                ? ` (${res.totalIntrosDetected} intro${res.totalIntrosDetected > 1 ? 's' : ''} auto-detected)`
+                : '';
+            showToast(
+              `Found ${res.totalAdded} new episode${res.totalAdded > 1 ? 's' : ''}${introNote}`
+            );
+          }
+        })
+        .catch(() => {});
+    }, 2200);
 
     return () => {
       window.removeEventListener('focus', handleWindowFocus);
@@ -271,6 +300,7 @@ export const App: React.FC = () => {
       unsubFs();
       unsubArgonLib();
       window.clearTimeout(updateTimer);
+      window.clearTimeout(autoSyncTimer);
     };
   }, [refreshFileHealth, reloadLibrary, showToast]);
 
@@ -314,23 +344,32 @@ export const App: React.FC = () => {
   };
 
   const handleInstallUpdate = async () => {
-    if (!updateInfo?.downloadUrl || updateLockRef.current) return;
+    if (!updateInfo || (!updateInfo.downloadUrl && !updateInfo.patchUrl) || updateLockRef.current) {
+      return;
+    }
     updateLockRef.current = true;
     setIsUpdating(true);
+    const mode = updateInfo.updateMode || 'full-installer';
     const initialTask: TaskProgress = {
       taskId: `update-${Date.now()}`,
       type: 'update-download',
       status: 'running',
       progress: 1,
-      message: `Connecting to GitHub Release v${updateInfo.latestVersion}...`,
+      message:
+        mode === 'hot-delta'
+          ? `Fetching instant patch v${updateInfo.latestVersion}...`
+          : `Connecting to GitHub Release v${updateInfo.latestVersion}...`,
       updateDetails: {
         currentVersion: appVersion,
         latestVersion: updateInfo.latestVersion,
         assetName: updateInfo.assetName || 'EmberPlayer-setup.exe',
+        updateMode: mode,
         bytesDone: 0,
-        totalBytes: 0,
+        totalBytes: updateInfo.patchSizeBytes || 0,
         speedBytesPerSec: 0,
         etaSeconds: null,
+        changedFilesCount: updateInfo.changedFilesCount,
+        changedBytes: updateInfo.changedBytes,
         stage: 'connecting',
         releaseNotes: updateInfo.releaseNotes,
         startedAt: Date.now(),
@@ -342,10 +381,13 @@ export const App: React.FC = () => {
     setShowTaskModal(true);
     try {
       await window.emberAPI.downloadAndInstallUpdate(
-        updateInfo.downloadUrl,
+        updateInfo.downloadUrl || '',
         updateInfo.assetName,
         updateInfo.latestVersion,
-        updateInfo.releaseNotes
+        updateInfo.releaseNotes,
+        mode,
+        updateInfo.patchUrl,
+        updateInfo.manifestUrl
       );
     } catch (err: any) {
       updateLockRef.current = false;
@@ -354,33 +396,48 @@ export const App: React.FC = () => {
     }
   };
 
-  const launchStandaloneVideo = useCallback(async (filePath: string) => {
-    const fileName = filePath.split(/[\\/]/).pop() || 'Video';
-    const cleanTitle = fileName.replace(/\.[^.]+$/, '').replace(/[._]+/g, ' ').trim();
-    const ep: Episode = {
-      id: `standalone-${Date.now()}`,
-      title: cleanTitle,
-      filePath,
-      episodeNumber: 1,
-      duration: 0,
-      width: 1280,
-      height: 720,
-      lastPosition: 0,
-      watched: false,
-    };
-    const fakeSeries: Series = {
-      id: 'standalone',
-      title: 'Quick Play',
-      type: 'series',
-      createdAt: Date.now(),
-      updatedAt: Date.now(),
-      episodes: [ep],
-      watermarks: [],
-      watermarkRemovalEnabled: true,
-      watermarkMode: settings.watermarkDefaultMode,
-    };
-    setView({ kind: 'standalone', series: fakeSeries, episode: ep });
-  }, [settings.watermarkDefaultMode]);
+  const openEpisodePlayer = useCallback(
+    (seriesId: string, episodeId: string, startAt?: number) => {
+      setWmEditMode(false);
+      setIsMiniPlayer(false);
+      setActivePlayback({ kind: 'player', seriesId, episodeId, startAt });
+      setView({ kind: 'series', seriesId });
+    },
+    []
+  );
+
+  const launchStandaloneVideo = useCallback(
+    async (filePath: string) => {
+      const fileName = filePath.split(/[\\/]/).pop() || 'Video';
+      const cleanTitle = fileName.replace(/\.[^.]+$/, '').replace(/[._]+/g, ' ').trim();
+      const ep: Episode = {
+        id: `standalone-${Date.now()}`,
+        title: cleanTitle,
+        filePath,
+        episodeNumber: 1,
+        duration: 0,
+        width: 1280,
+        height: 720,
+        lastPosition: 0,
+        watched: false,
+      };
+      const fakeSeries: Series = {
+        id: 'standalone',
+        title: 'Quick Play',
+        type: 'series',
+        createdAt: Date.now(),
+        updatedAt: Date.now(),
+        episodes: [ep],
+        watermarks: [],
+        watermarkRemovalEnabled: true,
+        watermarkMode: settings.watermarkDefaultMode,
+      };
+      setWmEditMode(false);
+      setIsMiniPlayer(false);
+      setActivePlayback({ kind: 'standalone', series: fakeSeries, episode: ep });
+    },
+    [settings.watermarkDefaultMode]
+  );
 
   const handleQuickPlayFile = useCallback(async () => {
     const picked = await window.emberAPI.pickVideoFiles();
@@ -468,8 +525,12 @@ export const App: React.FC = () => {
   const handleDeleteSeries = async (seriesId: string) => {
     await window.emberAPI.deleteSeries(seriesId);
     setSeriesList((prev) => prev.filter((s) => s.id !== seriesId));
-    if ((view.kind === 'series' || view.kind === 'player') && view.seriesId === seriesId) {
+    if (view.kind === 'series' && view.seriesId === seriesId) {
       setView({ kind: 'nav', section: 'home' });
+    }
+    if (activePlayback?.kind === 'player' && activePlayback.seriesId === seriesId) {
+      setActivePlayback(null);
+      setIsMiniPlayer(false);
     }
     await refreshFileHealth();
   };
@@ -544,9 +605,13 @@ export const App: React.FC = () => {
     }
     replaceSeriesInState(res.series);
     await refreshFileHealth();
+    const introNote =
+      res.introsDetected && res.introsDetected > 0
+        ? ` (${res.introsDetected} intro${res.introsDetected > 1 ? 's' : ''} auto-detected)`
+        : '';
     showToast(
       res.addedCount > 0
-        ? `Added ${res.addedCount} new episode${res.addedCount > 1 ? 's' : ''}`
+        ? `Added ${res.addedCount} new episode${res.addedCount > 1 ? 's' : ''}${introNote}`
         : 'Folder is up to date — no new videos found'
     );
   };
@@ -596,13 +661,29 @@ export const App: React.FC = () => {
 
   const handleScanIntros = async (seriesId: string, season?: string) => {
     if (introLockRef.current) {
-      showToast('Intro scan is already running.');
+      showToast('An intro/outro scan is already running.');
       return;
     }
     introLockRef.current = true;
     setIsScanningIntros(true);
     try {
       const updated = await window.emberAPI.scanSeriesIntros(seriesId, season);
+      if (updated) replaceSeriesInState(updated);
+    } finally {
+      introLockRef.current = false;
+      setIsScanningIntros(false);
+    }
+  };
+
+  const handleScanOutros = async (seriesId: string, season?: string) => {
+    if (introLockRef.current) {
+      showToast('An intro/outro scan is already running.');
+      return;
+    }
+    introLockRef.current = true;
+    setIsScanningIntros(true);
+    try {
+      const updated = await window.emberAPI.scanSeriesOutros(seriesId, season);
       if (updated) replaceSeriesInState(updated);
     } finally {
       introLockRef.current = false;
@@ -682,7 +763,7 @@ export const App: React.FC = () => {
 
   const handleCancelActiveTask = async () => {
     const cur = activeTask || lastTaskSnapshot;
-    if (cur?.type === 'intro-scan') {
+    if (cur?.type === 'intro-scan' || cur?.type === 'outro-scan') {
       await handleCancelIntroScan();
     } else if (cur?.type === 'update-download') {
       const cancelled = await window.emberAPI.cancelUpdateDownload();
@@ -708,27 +789,39 @@ export const App: React.FC = () => {
       series.episodes.find((e) => !missingSet.has(e.id)) ||
       series.episodes[0];
     if (targetEp) {
-      setView({ kind: 'player', seriesId: series.id, episodeId: targetEp.id });
+      openEpisodePlayer(series.id, targetEp.id);
     }
   };
 
-  const activeSeries =
-    view.kind === 'series' || view.kind === 'player'
-      ? seriesList.find((s) => s.id === view.seriesId)
+  const browsingSeries =
+    view.kind === 'series' ? seriesList.find((s) => s.id === view.seriesId) : undefined;
+
+  const playingSeries =
+    activePlayback?.kind === 'player'
+      ? seriesList.find((s) => s.id === activePlayback.seriesId)
+      : activePlayback?.kind === 'standalone'
+      ? activePlayback.series
       : undefined;
 
-  const activeEpisode =
-    view.kind === 'player' && activeSeries
-      ? activeSeries.episodes.find((e) => e.id === view.episodeId)
+  const playingEpisode =
+    activePlayback?.kind === 'player' && playingSeries
+      ? playingSeries.episodes.find((e) => e.id === activePlayback.episodeId)
+      : activePlayback?.kind === 'standalone'
+      ? activePlayback.episode
       : undefined;
+
+  const activeSeries =
+    activePlayback && !isMiniPlayer ? playingSeries : browsingSeries;
+  const activeEpisode =
+    activePlayback && !isMiniPlayer ? playingEpisode : undefined;
 
   const settingsSeries = settingsSeriesId
     ? seriesList.find((s) => s.id === settingsSeriesId)
     : undefined;
 
   const activeEpisodeMissing =
-    activeSeries && activeEpisode
-      ? Boolean(fileHealth[activeSeries.id]?.missingEpisodeIds.includes(activeEpisode.id))
+    activePlayback?.kind === 'player' && playingSeries && playingEpisode
+      ? Boolean(fileHealth[playingSeries.id]?.missingEpisodeIds.includes(playingEpisode.id))
       : false;
 
   const sidebarCounts = useMemo(() => {
@@ -744,8 +837,9 @@ export const App: React.FC = () => {
     };
   }, [seriesList]);
 
-  const isPlayerView = view.kind === 'player' || view.kind === 'standalone';
-  const showSidebar = !isPlayerView && !isFullscreen;
+  const isPlayerFullScreenView = Boolean(activePlayback && !isMiniPlayer);
+  const isPlayerView = isPlayerFullScreenView;
+  const showSidebar = !isPlayerFullScreenView && !isFullscreen;
 
   // Report live view & playback state to Argon Bridge in main process
   useEffect(() => {
@@ -760,36 +854,38 @@ export const App: React.FC = () => {
       filePath?: string;
     } = { kind: view.kind };
 
-    if (view.kind === 'nav') {
+    if (activePlayback?.kind === 'player' && !isMiniPlayer) {
+      viewPayload.kind = 'player';
+      viewPayload.seriesId = activePlayback.seriesId;
+      viewPayload.seriesTitle = playingSeries?.title;
+      viewPayload.episodeId = activePlayback.episodeId;
+      viewPayload.episodeNumber = playingEpisode?.episodeNumber;
+      viewPayload.episodeTitle = playingEpisode?.title;
+      viewPayload.filePath = playingEpisode?.filePath;
+    } else if (activePlayback?.kind === 'standalone' && !isMiniPlayer) {
+      viewPayload.kind = 'standalone';
+      viewPayload.seriesTitle = 'Quick Play';
+      viewPayload.episodeTitle = activePlayback.episode.title;
+      viewPayload.filePath = activePlayback.episode.filePath;
+    } else if (view.kind === 'nav') {
       viewPayload.section = view.section;
     } else if (view.kind === 'series') {
       viewPayload.seriesId = view.seriesId;
-      viewPayload.seriesTitle = activeSeries?.title;
-    } else if (view.kind === 'player') {
-      viewPayload.seriesId = view.seriesId;
-      viewPayload.seriesTitle = activeSeries?.title;
-      viewPayload.episodeId = view.episodeId;
-      viewPayload.episodeNumber = activeEpisode?.episodeNumber;
-      viewPayload.episodeTitle = activeEpisode?.title;
-      viewPayload.filePath = activeEpisode?.filePath;
-    } else if (view.kind === 'standalone') {
-      viewPayload.seriesTitle = 'Quick Play';
-      viewPayload.episodeTitle = view.episode.title;
-      viewPayload.filePath = view.episode.filePath;
+      viewPayload.seriesTitle = browsingSeries?.title;
     }
 
     window.emberAPI.argonReportState({
       view: viewPayload,
-      playback: isPlayerView ? playerLiveState || undefined : undefined,
+      playback: activePlayback ? playerLiveState || undefined : undefined,
     });
-  }, [view, activeSeries, activeEpisode, isPlayerView, playerLiveState]);
+  }, [view, activePlayback, isMiniPlayer, browsingSeries, playingSeries, playingEpisode, playerLiveState]);
 
-  // Clear stale playback snapshot when leaving player view
+  // Clear stale playback snapshot when player closes
   useEffect(() => {
-    if (!isPlayerView) {
+    if (!activePlayback) {
       setPlayerLiveState(null);
     }
-  }, [isPlayerView]);
+  }, [activePlayback]);
 
   // Handle live UI & playback commands dispatched from Argon Bridge
   useEffect(() => {
@@ -797,6 +893,7 @@ export const App: React.FC = () => {
       try {
         if (action === 'navigate') {
           setWmEditMode(false);
+          if (activePlayback) setIsMiniPlayer(true);
           if (typeof payload.section === 'string') {
             const section = payload.section as NavSection;
             if (section === 'stats') {
@@ -832,7 +929,7 @@ export const App: React.FC = () => {
           const seriesId = String(payload.seriesId || '');
           const episodeId = String(payload.episodeId || '');
           const startAt = typeof payload.startAt === 'number' ? payload.startAt : undefined;
-          setView({ kind: 'player', seriesId, episodeId, startAt });
+          openEpisodePlayer(seriesId, episodeId, startAt);
           window.emberAPI.argonRespondUiCommand(requestId, {
             ok: true,
             message: `Playing ${String(payload.seriesTitle || 'series')} Episode ${String(payload.episodeNumber || '')}.`,
@@ -994,13 +1091,14 @@ export const App: React.FC = () => {
     });
   }, [launchStandaloneVideo, reloadLibrary]);
 
-  const titleBarTitle =
-    view.kind === 'standalone'
-      ? view.episode.title
-      : activeSeries?.title;
+  const titleBarTitle = isPlayerFullScreenView
+    ? activePlayback?.kind === 'standalone'
+      ? activePlayback.episode.title
+      : playingSeries?.title
+    : browsingSeries?.title;
   const titleBarSubtitle =
-    view.kind === 'player' && activeEpisode
-      ? `Ep ${activeEpisode.episodeNumber}`
+    isPlayerFullScreenView && activePlayback?.kind === 'player' && playingEpisode
+      ? `Ep ${playingEpisode.episodeNumber}`
       : undefined;
 
   return (
@@ -1020,11 +1118,12 @@ export const App: React.FC = () => {
       <TitleBar
         title={titleBarTitle}
         subtitle={titleBarSubtitle}
-        showBack={view.kind !== 'nav'}
+        showBack={isPlayerFullScreenView || view.kind !== 'nav'}
         onBack={() => {
-          if (view.kind === 'player' && activeSeries) {
+          if (isPlayerFullScreenView) {
             setWmEditMode(false);
-            setView({ kind: 'series', seriesId: activeSeries.id });
+            setActivePlayback(null);
+            setIsMiniPlayer(false);
           } else {
             setWmEditMode(false);
             setView({ kind: 'nav', section: 'home' });
@@ -1066,8 +1165,9 @@ export const App: React.FC = () => {
           />
         )}
 
-        {/* Main Stage */}
-        {view.kind === 'nav' &&
+        {/* Main Browsing Stage (visible whenever player is closed OR minimized to Mini-Player!) */}
+        {!isPlayerFullScreenView &&
+          view.kind === 'nav' &&
           (view.section === 'home' ||
             view.section === 'library' ||
             view.section === 'favorites') && (
@@ -1085,9 +1185,7 @@ export const App: React.FC = () => {
               onQuickPlayFile={handleQuickPlayFile}
               onSelectSeries={(s) => setView({ kind: 'series', seriesId: s.id })}
               onQuickPlay={handleQuickPlay}
-              onPlayEpisode={(s, ep) =>
-                setView({ kind: 'player', seriesId: s.id, episodeId: ep.id })
-              }
+              onPlayEpisode={(s, ep) => openEpisodePlayer(s.id, ep.id)}
               onToggleFavorite={(s) =>
                 handleUpdateSeriesMeta(s.id, { favorite: !s.favorite })
               }
@@ -1096,18 +1194,16 @@ export const App: React.FC = () => {
             />
           )}
 
-        {view.kind === 'nav' && view.section === 'bookmarks' && (
+        {!isPlayerFullScreenView && view.kind === 'nav' && view.section === 'bookmarks' && (
           <BookmarksView
             seriesList={seriesList}
             serverPort={serverPort}
-            onJumpToBookmark={(s, ep, time) =>
-              setView({ kind: 'player', seriesId: s.id, episodeId: ep.id, startAt: time })
-            }
+            onJumpToBookmark={(s, ep, time) => openEpisodePlayer(s.id, ep.id, time)}
             onDeleteBookmark={handleDeleteBookmark}
           />
         )}
 
-        {view.kind === 'nav' && view.section === 'stats' && (
+        {!isPlayerFullScreenView && view.kind === 'nav' && view.section === 'stats' && (
           <StatsView
             seriesList={seriesList}
             watchHistory={watchHistory}
@@ -1116,17 +1212,15 @@ export const App: React.FC = () => {
           />
         )}
 
-        {view.kind === 'series' && activeSeries && (
+        {!isPlayerFullScreenView && view.kind === 'series' && browsingSeries && (
           <SeriesDetailView
-            series={activeSeries}
-            health={fileHealth[activeSeries.id]}
+            series={browsingSeries}
+            health={fileHealth[browsingSeries.id]}
             serverPort={serverPort}
             isFullscreen={isFullscreen}
             onBack={() => setView({ kind: 'nav', section: 'home' })}
             onExitFullscreen={() => window.emberAPI.toggleFullscreen()}
-            onPlayEpisode={(s, ep, startAt) =>
-              setView({ kind: 'player', seriesId: s.id, episodeId: ep.id, startAt })
-            }
+            onPlayEpisode={(s, ep, startAt) => openEpisodePlayer(s.id, ep.id, startAt)}
             onAddEpisodes={handleAddEpisodes}
             onAddFolder={handleAddFolder}
             onRemoveEpisode={handleRemoveEpisode}
@@ -1138,85 +1232,91 @@ export const App: React.FC = () => {
             onSetEpisodeWatched={handleSetEpisodeWatched}
             onSetSeriesWatched={handleSetSeriesWatched}
             onScanIntros={handleScanIntros}
+            onScanOutros={handleScanOutros}
             isScanningIntros={isScanningIntros}
             onCancelIntroScan={handleCancelIntroScan}
             onOpenTaskDetails={() => setShowTaskModal(true)}
-            onCinemaCleanAll={(id) => handleCinemaCleanAll(id, true, false)}
-            isCleaning={isCleaning}
-            onCancelClean={handleCancelActiveTask}
-          />
-        )}
-
-        {view.kind === 'player' && activeSeries && activeEpisode && (
-          <PlayerView
-            series={activeSeries}
-            episode={activeEpisode}
-            settings={settings}
-            serverPort={serverPort}
-            initialSeekTime={view.startAt}
-            isFileMissing={activeEpisodeMissing}
-            alwaysOnTop={alwaysOnTop}
-            onToggleAlwaysOnTop={handleToggleAlwaysOnTop}
-            onBack={() => {
-              setWmEditMode(false);
-              setView({ kind: 'series', seriesId: activeSeries.id });
-            }}
-            onSelectEpisode={(ep: Episode, startAt?: number) =>
-              setView({
-                kind: 'player',
-                seriesId: activeSeries.id,
-                episodeId: ep.id,
-                startAt,
-              })
-            }
+            onRescanFolder={handleRescanFolder}
             onSeriesUpdated={replaceSeriesInState}
-            onUpdateSettings={(partial) => handleSaveSettings(partial, true)}
-            onOpenSettings={() => setShowSettings(true)}
-            onRelocateSeries={(id) => handleRelocateSeries(id, true)}
-            onWmEditModeChange={setWmEditMode}
-            onNotify={showToast}
-            isCleaning={isCleaning}
-            isScanningIntros={isScanningIntros}
-            onScanIntros={handleScanIntros}
-            onCinemaCleanEpisode={handleCinemaCleanEpisode}
             onCinemaCleanAll={(id) => handleCinemaCleanAll(id, true, false)}
+            isCleaning={isCleaning}
             onCancelClean={handleCancelActiveTask}
-            onRegisterArgonHandler={(handler) => {
-              argonPlayerHandlerRef.current = handler;
-            }}
-            onPlaybackStateChange={setPlayerLiveState}
           />
         )}
 
-        {view.kind === 'standalone' && (
-          <PlayerView
-            series={view.series}
-            episode={view.episode}
-            settings={settings}
-            serverPort={serverPort}
-            isStandalone
-            alwaysOnTop={alwaysOnTop}
-            onToggleAlwaysOnTop={handleToggleAlwaysOnTop}
-            onBack={() => {
-              setWmEditMode(false);
-              setView({ kind: 'nav', section: 'home' });
-            }}
-            onSelectEpisode={() => {}}
-            onSeriesUpdated={() => {}}
-            onUpdateSettings={(partial) => handleSaveSettings(partial, true)}
-            onOpenSettings={() => setShowSettings(true)}
-            onRelocateSeries={async () => {}}
-            onWmEditModeChange={setWmEditMode}
-            onNotify={showToast}
-            isCleaning={false}
-            onCinemaCleanEpisode={async () => null}
-            onCinemaCleanAll={async () => {}}
-            onCancelClean={async () => {}}
-            onRegisterArgonHandler={(handler) => {
-              argonPlayerHandlerRef.current = handler;
-            }}
-            onPlaybackStateChange={setPlayerLiveState}
-          />
+        {/* Active Video Player — stays mounted seamlessly across Full Stage & Floating Mini-Player! */}
+        {activePlayback && playingSeries && playingEpisode && (
+          <div
+            className={
+              isMiniPlayer
+                ? 'fixed bottom-5 right-5 z-[60] w-[372px] aspect-video rounded-2xl overflow-hidden shadow-[0_24px_64px_-12px_rgba(0,0,0,0.92)] border border-white/15 ring-1 ring-ember-500/30 flex'
+                : 'flex-1 flex min-w-0 min-h-0'
+            }
+          >
+            <PlayerView
+              series={playingSeries}
+              episode={playingEpisode}
+              settings={settings}
+              serverPort={serverPort}
+              initialSeekTime={
+                activePlayback.kind === 'player' ? activePlayback.startAt : undefined
+              }
+              isStandalone={activePlayback.kind === 'standalone'}
+              isFileMissing={activeEpisodeMissing}
+              minimized={isMiniPlayer}
+              onToggleMinimize={() => {
+                setWmEditMode(false);
+                setIsMiniPlayer((m) => !m);
+              }}
+              onClosePlayer={() => {
+                setWmEditMode(false);
+                setActivePlayback(null);
+                setIsMiniPlayer(false);
+              }}
+              alwaysOnTop={alwaysOnTop}
+              onToggleAlwaysOnTop={handleToggleAlwaysOnTop}
+              onBack={() => {
+                setWmEditMode(false);
+                setActivePlayback(null);
+                setIsMiniPlayer(false);
+              }}
+              onSelectEpisode={(ep: Episode, startAt?: number) => {
+                if (activePlayback.kind === 'player') {
+                  setActivePlayback({
+                    kind: 'player',
+                    seriesId: playingSeries.id,
+                    episodeId: ep.id,
+                    startAt,
+                  });
+                }
+              }}
+              onSeriesUpdated={
+                activePlayback.kind === 'player' ? replaceSeriesInState : () => {}
+              }
+              onUpdateSettings={(partial) => handleSaveSettings(partial, true)}
+              onOpenSettings={() => setShowSettings(true)}
+              onRelocateSeries={(id) => handleRelocateSeries(id, true)}
+              onWmEditModeChange={setWmEditMode}
+              onNotify={showToast}
+              isCleaning={activePlayback.kind === 'player' ? isCleaning : false}
+              isScanningIntros={isScanningIntros}
+              onScanIntros={handleScanIntros}
+              onScanOutros={handleScanOutros}
+              onCinemaCleanEpisode={
+                activePlayback.kind === 'player' ? handleCinemaCleanEpisode : async () => null
+              }
+              onCinemaCleanAll={
+                activePlayback.kind === 'player'
+                  ? (id) => handleCinemaCleanAll(id, true, false)
+                  : async () => {}
+              }
+              onCancelClean={handleCancelActiveTask}
+              onRegisterArgonHandler={(handler) => {
+                argonPlayerHandlerRef.current = handler;
+              }}
+              onPlaybackStateChange={setPlayerLiveState}
+            />
+          </div>
         )}
       </div>
 
@@ -1244,9 +1344,7 @@ export const App: React.FC = () => {
           seriesList={seriesList}
           onClose={() => setShowCommandPalette(false)}
           onSelectSeries={(s) => setView({ kind: 'series', seriesId: s.id })}
-          onPlayEpisode={(s, ep, startAt) =>
-            setView({ kind: 'player', seriesId: s.id, episodeId: ep.id, startAt })
-          }
+          onPlayEpisode={(s, ep, startAt) => openEpisodePlayer(s.id, ep.id, startAt)}
           onOpenAddModal={() => {
             setDropPrefill(null);
             setShowAddModal(true);
@@ -1316,7 +1414,7 @@ export const App: React.FC = () => {
           onCancelTask={handleCancelActiveTask}
           onPlayEpisode={(seriesId, episodeId, startAt) => {
             setShowTaskModal(false);
-            setView({ kind: 'player', seriesId, episodeId, startAt });
+            openEpisodePlayer(seriesId, episodeId, startAt);
           }}
         />
       )}

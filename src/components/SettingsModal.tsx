@@ -596,7 +596,13 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       ) : (
                         <DownloadCloud className="w-3.5 h-3.5" />
                       )}
-                      {isUpdating ? 'Downloading...' : `Install v${updateInfo.latestVersion}`}
+                      {isUpdating
+                        ? updateInfo.updateMode === 'hot-delta'
+                          ? 'Patching...'
+                          : 'Downloading...'
+                        : updateInfo.updateMode === 'hot-delta'
+                        ? `Instant Patch v${updateInfo.latestVersion}`
+                        : `Install v${updateInfo.latestVersion}`}
                     </button>
                   ) : (
                     <button
@@ -665,7 +671,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs">
               {[
                 ['Space / K', 'Play / Pause'],
+                ['Hold Space / Click', '2× Fast Forward while held'],
                 ['Enter', 'Skip Intro / Outro (when active)'],
+                ['PageUp / PageDown', 'Previous / Next Chapter'],
                 ['← / →', `Seek ±${seekSeconds}s (Shift ±5s)`],
                 [', / .', 'Frame Step Back / Forward'],
                 ['↑ / ↓', 'Volume ±5% (up to 200%)'],

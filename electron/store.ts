@@ -34,6 +34,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   },
   audioPreset: 'flat',
   audioEq: [0, 0, 0, 0, 0, 0],
+  dialogueBoost: false,
   videoPreset: 'original',
   videoFilters: {
     brightness: 100,
@@ -316,6 +317,14 @@ export class LibraryStore {
       tags?: string[];
       notes?: string;
       customCoverPath?: string | null;
+      bannerPath?: string | null;
+      synopsis?: string;
+      year?: number | null;
+      studio?: string;
+      preferredAudioLang?: string | null;
+      preferredAudioTitle?: string | null;
+      preferredSubLang?: string | null;
+      preferredSubTitle?: string | null;
     }
   ): Series | undefined {
     const series = this.getSeries(seriesId);
@@ -336,10 +345,46 @@ export class LibraryStore {
     if (typeof patch.notes === 'string') {
       series.notes = patch.notes;
     }
+    if (typeof patch.synopsis === 'string') {
+      series.synopsis = patch.synopsis.trim() || undefined;
+    }
+    if (patch.year === null) {
+      series.year = undefined;
+    } else if (typeof patch.year === 'number' && Number.isFinite(patch.year)) {
+      series.year = patch.year;
+    }
+    if (typeof patch.studio === 'string') {
+      series.studio = patch.studio.trim() || undefined;
+    }
     if (patch.customCoverPath === null) {
       series.customCoverPath = undefined;
     } else if (typeof patch.customCoverPath === 'string' && patch.customCoverPath) {
       series.customCoverPath = patch.customCoverPath;
+    }
+    if (patch.bannerPath === null) {
+      series.bannerPath = undefined;
+    } else if (typeof patch.bannerPath === 'string' && patch.bannerPath) {
+      series.bannerPath = patch.bannerPath;
+    }
+    if (patch.preferredAudioLang === null) {
+      series.preferredAudioLang = undefined;
+    } else if (typeof patch.preferredAudioLang === 'string') {
+      series.preferredAudioLang = patch.preferredAudioLang;
+    }
+    if (patch.preferredAudioTitle === null) {
+      series.preferredAudioTitle = undefined;
+    } else if (typeof patch.preferredAudioTitle === 'string') {
+      series.preferredAudioTitle = patch.preferredAudioTitle;
+    }
+    if (patch.preferredSubLang === null) {
+      series.preferredSubLang = undefined;
+    } else if (typeof patch.preferredSubLang === 'string') {
+      series.preferredSubLang = patch.preferredSubLang;
+    }
+    if (patch.preferredSubTitle === null) {
+      series.preferredSubTitle = undefined;
+    } else if (typeof patch.preferredSubTitle === 'string') {
+      series.preferredSubTitle = patch.preferredSubTitle;
     }
     series.updatedAt = Date.now();
     this.save();
@@ -641,6 +686,25 @@ export class LibraryStore {
       }
     }
     series.introScannedAt = Date.now();
+    series.updatedAt = Date.now();
+    this.save();
+    return series;
+  }
+
+  public updateSeriesOutros(
+    seriesId: string,
+    outrosByEpisodeId: Record<string, Episode['outro']>,
+    preserveManual = true
+  ): Series | undefined {
+    const series = this.getSeries(seriesId);
+    if (!series) return undefined;
+    for (const ep of series.episodes) {
+      if (Object.prototype.hasOwnProperty.call(outrosByEpisodeId, ep.id)) {
+        if (preserveManual && ep.outro?.source === 'manual') continue;
+        ep.outro = outrosByEpisodeId[ep.id];
+      }
+    }
+    series.outroScannedAt = Date.now();
     series.updatedAt = Date.now();
     this.save();
     return series;

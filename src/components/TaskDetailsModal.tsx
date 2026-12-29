@@ -107,16 +107,17 @@ export const TaskDetailsModal: React.FC<TaskDetailsModalProps> = ({
   }, [intro]);
 
   // =========================================================================
-  // 1) UPDATE DOWNLOAD DETAILS VIEW
+  // 1) UPDATE DOWNLOAD DETAILS VIEW (Hot-Delta Instant Patch OR Full Installer)
   // =========================================================================
   if (task.type === 'update-download') {
+    const isHotDelta = upd?.updateMode === 'hot-delta';
     const stage = upd?.stage || (task.status === 'done' ? 'launching' : 'downloading');
     const stepIdx =
       stage === 'connecting'
         ? 0
         : stage === 'downloading'
         ? 1
-        : stage === 'verifying'
+        : stage === 'verifying' || stage === 'applying'
         ? 2
         : stage === 'launching'
         ? 3
@@ -138,8 +139,8 @@ export const TaskDetailsModal: React.FC<TaskDetailsModalProps> = ({
                 <Flame className="w-5 h-5 text-white fill-white/25" />
               </div>
               <div className="min-w-0">
-                <h2 className="font-display text-base font-bold text-white flex items-center gap-2">
-                  Ember Player Update
+                <h2 className="font-display text-base font-bold text-white flex items-center gap-2 flex-wrap">
+                  {isHotDelta ? 'Instant Feature Patch' : 'Ember Player Update'}
                   {upd && (
                     <span className="px-2 py-0.5 rounded-full bg-ember-500/20 border border-ember-500/35 text-[11px] font-mono text-ember-200">
                       v{upd.currentVersion} → v{upd.latestVersion}
@@ -147,7 +148,9 @@ export const TaskDetailsModal: React.FC<TaskDetailsModalProps> = ({
                   )}
                 </h2>
                 <p className="text-xs text-zinc-400 truncate mt-0.5">
-                  {upd?.assetName || 'EmberPlayer-setup.exe'}
+                  {isHotDelta
+                    ? 'Updating changed files only • Zero reinstall • Zero UAC'
+                    : upd?.assetName || 'EmberPlayer-setup.exe'}
                 </p>
               </div>
             </div>
@@ -166,9 +169,9 @@ export const TaskDetailsModal: React.FC<TaskDetailsModalProps> = ({
             {/* Stepper */}
             <div className="grid grid-cols-3 gap-2">
               {[
-                { label: 'Download', icon: DownloadCloud, doneAt: 2, activeAt: 1 },
-                { label: 'Verify', icon: ShieldCheck, doneAt: 3, activeAt: 2 },
-                { label: 'Install', icon: Rocket, doneAt: 4, activeAt: 3 },
+                { label: isHotDelta ? 'Fetch Patch' : 'Download', icon: DownloadCloud, doneAt: 2, activeAt: 1 },
+                { label: isHotDelta ? 'Patch Files' : 'Verify', icon: ShieldCheck, doneAt: 3, activeAt: 2 },
+                { label: isHotDelta ? 'Relaunch' : 'Install', icon: Rocket, doneAt: 4, activeAt: 3 },
               ].map((st) => {
                 const Icon = st.icon;
                 const done = stepIdx >= st.doneAt;
@@ -306,9 +309,13 @@ export const TaskDetailsModal: React.FC<TaskDetailsModalProps> = ({
   }
 
   // =========================================================================
-  // 2) INTRO SCAN LIVE DETAILS VIEW (Blueprints + Episode-by-Episode Table)
+  // 2) INTRO / OUTRO SCAN LIVE DETAILS VIEW (Blueprints + Episode-by-Episode Table)
   // =========================================================================
-  if (task.type === 'intro-scan' && intro) {
+  if ((task.type === 'intro-scan' || task.type === 'outro-scan') && intro) {
+    const isOutroScan = task.type === 'outro-scan' || intro.scanKind === 'outro';
+    const scanTitle = isOutroScan ? 'Outro / ED Scan' : 'Intro Scan';
+    const bpHeading = isOutroScan ? 'Outro / ED Blueprint Status' : 'Intro Blueprint Status';
+    const defaultTag = isOutroScan ? 'ED' : 'OP';
     const elapsedMs = Math.max(0, nowTick - intro.startedAt);
     const hasLockedBlueprint = intro.blueprints.some((b) => b.locked);
     const phaseLabel =
@@ -341,7 +348,7 @@ export const TaskDetailsModal: React.FC<TaskDetailsModalProps> = ({
               <div className="flex items-center gap-2 flex-wrap">
                 <Sparkles className="w-4 h-4 text-ember-400 shrink-0" />
                 <h2 className="font-display text-base font-bold text-white truncate">
-                  Intro Scan — {intro.seriesTitle}
+                  {scanTitle} — {intro.seriesTitle}
                 </h2>
                 {intro.scopeSeason ? (
                   <span className="px-2 py-0.5 rounded-md bg-amber-500/15 border border-amber-500/30 text-[10.5px] font-medium text-amber-200">
@@ -424,7 +431,7 @@ export const TaskDetailsModal: React.FC<TaskDetailsModalProps> = ({
             <div className="space-y-2.5">
               <div className="flex items-center justify-between">
                 <h3 className="text-xs font-bold uppercase tracking-[0.12em] text-zinc-400">
-                  Intro Blueprint Status
+                  {bpHeading}
                 </h3>
                 <span className="text-[11px] text-zinc-500">
                   Locks at 5+ matching episodes for instant Fast Mode
@@ -604,7 +611,7 @@ export const TaskDetailsModal: React.FC<TaskDetailsModalProps> = ({
                                 className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/30 text-amber-200 font-mono tabular-nums text-[11px] transition-colors"
                               >
                                 <Play className="w-2.5 h-2.5 fill-current" />
-                                {ep.blueprintLabel || ep.intro.label || 'OP'}{' '}
+                                {ep.blueprintLabel || ep.intro.label || defaultTag}{' '}
                                 {formatTime(ep.intro.start)}–{formatTime(ep.intro.end)}
                               </button>
                             </>

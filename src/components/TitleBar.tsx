@@ -56,6 +56,7 @@ export const TitleBar: React.FC<TitleBarProps> = ({
     activeTask.status === 'running' &&
     (activeTask.type === 'batch-clean' ||
       activeTask.type === 'intro-scan' ||
+      activeTask.type === 'outro-scan' ||
       activeTask.type === 'update-download');
 
   return (
@@ -162,7 +163,13 @@ export const TitleBar: React.FC<TitleBarProps> = ({
             className="titlebar-no-drag cinema-btn-primary inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full disabled:opacity-50 disabled:pointer-events-none text-white text-[11px] font-semibold"
             title={
               isUpdating
-                ? `Downloading v${updateInfo.latestVersion}...`
+                ? `Updating to v${updateInfo.latestVersion}...`
+                : updateInfo.updateMode === 'hot-delta'
+                ? `Instant Patch to v${updateInfo.latestVersion} (${
+                    updateInfo.patchSizeBytes
+                      ? `${Math.round(updateInfo.patchSizeBytes / 1024)} KB • `
+                      : ''
+                  }changed files only, no reinstall)`
                 : `Download and install Ember Player v${updateInfo.latestVersion}`
             }
           >
@@ -171,7 +178,11 @@ export const TitleBar: React.FC<TitleBarProps> = ({
             ) : (
               <DownloadCloud className="w-3 h-3" />
             )}
-            {isUpdating ? 'Updating...' : `v${updateInfo.latestVersion}`}
+            {isUpdating
+              ? 'Updating...'
+              : updateInfo.updateMode === 'hot-delta'
+              ? `Patch v${updateInfo.latestVersion}`
+              : `v${updateInfo.latestVersion}`}
           </button>
         )}
 

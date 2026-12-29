@@ -5,6 +5,7 @@ import {
   IntroSegment,
   LibraryData,
   MediaInfo,
+  MetadataSearchResult,
   RelocateResult,
   Series,
   SeriesFileHealth,
@@ -54,7 +55,26 @@ export interface EmberAPI {
   ) => Promise<RelocateResult | null>;
   rescanSeriesFolder: (
     seriesId: string
-  ) => Promise<{ series: Series; addedCount: number } | null>;
+  ) => Promise<{ series: Series; addedCount: number; introsDetected?: number } | null>;
+  autoSyncAllFolders: () => Promise<{
+    synced: Array<{
+      seriesId: string;
+      seriesTitle: string;
+      addedCount: number;
+      introsDetected: number;
+    }>;
+    totalAdded: number;
+    totalIntrosDetected: number;
+  }>;
+  searchSeriesMetadata: (
+    query: string,
+    type: 'anime' | 'series'
+  ) => Promise<MetadataSearchResult[]>;
+  applySeriesMetadata: (payload: {
+    seriesId: string;
+    item: Partial<MetadataSearchResult>;
+    overwriteTitle?: boolean;
+  }) => Promise<Series | null>;
   deleteSeries: (seriesId: string) => Promise<boolean>;
   renameSeries: (
     seriesId: string,
@@ -71,6 +91,14 @@ export interface EmberAPI {
       tags?: string[];
       notes?: string;
       customCoverPath?: string | null;
+      bannerPath?: string | null;
+      synopsis?: string;
+      year?: number | null;
+      studio?: string;
+      preferredAudioLang?: string | null;
+      preferredAudioTitle?: string | null;
+      preferredSubLang?: string | null;
+      preferredSubTitle?: string | null;
     }
   ) => Promise<Series | null>;
   saveSeriesCoverFromDataUrl: (
@@ -163,6 +191,7 @@ export interface EmberAPI {
   cancelCinemaClean: () => Promise<boolean>;
   getGpuInfo: () => Promise<{ label: string; encoder: string; isGpu: boolean }>;
   scanSeriesIntros: (seriesId: string, season?: string) => Promise<Series | null>;
+  scanSeriesOutros: (seriesId: string, season?: string) => Promise<Series | null>;
   cancelIntroScan: () => Promise<boolean>;
   updateEpisodeIntro: (
     seriesId: string,
@@ -180,7 +209,10 @@ export interface EmberAPI {
     downloadUrl: string,
     assetName?: string,
     latestVersion?: string,
-    releaseNotes?: string
+    releaseNotes?: string,
+    updateMode?: 'hot-delta' | 'full-installer',
+    patchUrl?: string,
+    manifestUrl?: string
   ) => Promise<void>;
   cancelUpdateDownload: () => Promise<boolean>;
   onTaskProgress: (cb: (progress: TaskProgress) => void) => () => void;
@@ -277,6 +309,10 @@ const api: EmberAPI = {
   relocateSeries: (seriesId, includeNewFiles) =>
     ipcRenderer.invoke('library:relocate-series', { seriesId, includeNewFiles }),
   rescanSeriesFolder: (seriesId) => ipcRenderer.invoke('library:rescan-folder', seriesId),
+  autoSyncAllFolders: () => ipcRenderer.invoke('library:auto-sync-folders'),
+  searchSeriesMetadata: (query, type) =>
+    ipcRenderer.invoke('metadata:search', { query, type }),
+  applySeriesMetadata: (payload) => ipcRenderer.invoke('metadata:apply', payload),
   deleteSeries: (seriesId) => ipcRenderer.invoke('library:delete-series', seriesId),
   renameSeries: (seriesId, title, type) =>
     ipcRenderer.invoke('library:rename-series', { seriesId, title, type }),
@@ -342,6 +378,8 @@ const api: EmberAPI = {
   getGpuInfo: () => ipcRenderer.invoke('gpu:get-info'),
   scanSeriesIntros: (seriesId, season) =>
     ipcRenderer.invoke('intro:scan-series', { seriesId, season }),
+  scanSeriesOutros: (seriesId, season) =>
+    ipcRenderer.invoke('intro:scan-outros', { seriesId, season }),
   cancelIntroScan: () => ipcRenderer.invoke('intro:cancel-scan'),
   updateEpisodeIntro: (seriesId, episodeId, intro) =>
     ipcRenderer.invoke('intro:update-episode', { seriesId, episodeId, intro }),
@@ -349,12 +387,23 @@ const api: EmberAPI = {
     ipcRenderer.invoke('intro:update-episode-outro', { seriesId, episodeId, outro }),
   updateSettings: (partial) => ipcRenderer.invoke('settings:update', partial),
   checkForUpdates: () => ipcRenderer.invoke('updater:check'),
-  downloadAndInstallUpdate: (downloadUrl, assetName, latestVersion, releaseNotes) =>
+  downloadAndInstallUpdate: (
+    downloadUrl,
+    assetName,
+    latestVersion,
+    releaseNotes,
+    updateMode,
+    patchUrl,
+    manifestUrl
+  ) =>
     ipcRenderer.invoke('updater:download-install', {
       downloadUrl,
       assetName,
       latestVersion,
       releaseNotes,
+      updateMode,
+      patchUrl,
+      manifestUrl,
     }),
   cancelUpdateDownload: () => ipcRenderer.invoke('updater:cancel-download'),
   onTaskProgress: (cb) => {

@@ -47,6 +47,10 @@ import {
   CheckCircle2,
   FastForward,
   Gauge,
+  Minimize2,
+  Maximize2,
+  Mic,
+  ListOrdered,
 } from 'lucide-react';
 import {
   AppSettings,
@@ -97,6 +101,9 @@ interface PlayerViewProps {
   initialSeekTime?: number;
   isStandalone?: boolean;
   isFileMissing?: boolean;
+  minimized?: boolean;
+  onToggleMinimize?: () => void;
+  onClosePlayer?: () => void;
   alwaysOnTop?: boolean;
   onToggleAlwaysOnTop?: () => void;
   onBack: () => void;
@@ -110,6 +117,7 @@ interface PlayerViewProps {
   isCleaning: boolean;
   isScanningIntros?: boolean;
   onScanIntros?: (seriesId: string, season?: string) => Promise<void>;
+  onScanOutros?: (seriesId: string, season?: string) => Promise<void>;
   onCinemaCleanEpisode: (
     seriesId: string,
     episodeId: string,
@@ -169,6 +177,47 @@ interface PlayerViewProps {
 
 const origCueTimes = new WeakMap<TextTrackCue, { start: number; end: number }>();
 
+const LANG_ALIASES: Record<string, string> = {
+  ja: 'jpn',
+  jp: 'jpn',
+  jpn: 'jpn',
+  japanese: 'jpn',
+  en: 'eng',
+  eng: 'eng',
+  english: 'eng',
+  ar: 'ara',
+  ara: 'ara',
+  arabic: 'ara',
+  fr: 'fra',
+  fre: 'fra',
+  fra: 'fra',
+  french: 'fra',
+  es: 'spa',
+  spa: 'spa',
+  spanish: 'spa',
+  de: 'deu',
+  ger: 'deu',
+  deu: 'deu',
+  german: 'deu',
+  pt: 'por',
+  por: 'por',
+  it: 'ita',
+  ita: 'ita',
+  ru: 'rus',
+  rus: 'rus',
+  ko: 'kor',
+  kor: 'kor',
+  zh: 'zho',
+  chi: 'zho',
+  zho: 'zho',
+};
+
+function normalizeLangCode(lang?: string): string {
+  const clean = (lang || '').trim().toLowerCase().split(/[-_]/)[0];
+  if (!clean || clean === 'und') return '';
+  return LANG_ALIASES[clean] || clean;
+}
+
 export const PlayerView: React.FC<PlayerViewProps> = ({
   series,
   episode,
@@ -177,6 +226,9 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
   initialSeekTime,
   isStandalone = false,
   isFileMissing = false,
+  minimized = false,
+  onToggleMinimize,
+  onClosePlayer,
   alwaysOnTop = false,
   onToggleAlwaysOnTop,
   onBack,
@@ -190,6 +242,7 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
   isCleaning,
   isScanningIntros = false,
   onScanIntros,
+  onScanOutros,
   onCinemaCleanEpisode,
   onCinemaCleanAll,
   onCancelClean,
@@ -200,13 +253,14 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
   const containerRef = useRef<HTMLDivElement | null>(null);
   const ambilightCanvasRef = useRef<HTMLCanvasElement | null>(null);
 
-  // Web Audio API graph refs (6-band EQ + Night Compressor + 200% Gain Boost)
+  // Web Audio API graph refs (6-band EQ + Compressor/Dialogue Boost + Delay + 200% Gain)
   const audioCtxRef = useRef<AudioContext | null>(null);
   const audioSourceMapRef = useRef<WeakMap<HTMLVideoElement, MediaElementAudioSourceNode>>(
     new WeakMap()
   );
   const eqNodesRef = useRef<BiquadFilterNode[]>([]);
   const compressorRef = useRef<DynamicsCompressorNode | null>(null);
+  const delayNodeRef = useRef<DelayNode | null>(null);
   const gainNodeRef = useRef<GainNode | null>(null);
 
   const [mediaInfo, setMediaInfo] = useState<MediaInfo | null>(null);
@@ -217,6 +271,13 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
   const [selectedSubTrack, setSelectedSubTrack] = useState<number | 'external' | -1>(-1);
   const [externalSubPath, setExternalSubPath] = useState<string | null>(null);
   const [subDelayMs, setSubDelayMs] = useState(0);
+  const [audioDelayMs, setAudioDelayMs] = useState(0);
+  const [dialogueBoost, setDialogueBoost] = useState<boolean>(Boolean(settings.dialogueBoost));
+  const [isHold2x, setIsHold2x] = useState(false);
+  const holdTimerRef = useRef<number | null>(null);
+  const holdActiveRef = useRef<'space' | 'mouse' | null>(null);
+  const preHoldRateRef = useRef<number>(1);
+  const suppressClickRef = useRef<boolean>(false);
 
   const [playing, setPlaying] = useState(false);
   const [currentTime, setCurrentTime] = useState(0);
@@ -318,6 +379,18 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
   }, [wmEditMode, onWmEditModeChange]);
 
   useEffect(() => {
+    if (minimized) {
+      setActivePanel(null);
+      setWmEditMode(false);
+      setShowShortcuts(false);
+    }
+  }, [minimized]);
+
+  useEffect(() => {
+    setDialogueBoost(Boolean(settings.dialogueBoost));
+  }, [settings.dialogueBoost]);
+
+  useEffect(() => {
     return () => {
       onWmEditModeChange?.(false);
     };
@@ -327,7 +400,8 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
     return window.emberAPI.onFullscreenChange((fs) => setIsFullscreen(fs));
   }, []);
 
-  // Probe media file + discover sidecar subtitles whenever episode changes
+  // Probe media file + discover sidecar subtitles whenever episode changes,
+  // automatically applying per-series preferred Audio & Subtitle language.
   useEffect(() => {
     let cancelled = false;
     introSkippedForEpRef.current = null;
@@ -341,6 +415,7 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
     setSelectedSubTrack(-1);
     setExternalSubPath(null);
     setSubDelayMs(0);
+    setAudioDelayMs(0);
     setLoopA(null);
     setLoopB(null);
     setUpNextDismissed(false);
@@ -361,52 +436,133 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
     setDuration(episode.duration || 0);
     setCurrentTime(savedPos);
 
-    window.emberAPI
-      .findSidecarSubtitles(episode.filePath)
-      .then((found) => {
-        if (!cancelled) setSidecarSubs(found);
-      })
-      .catch(() => {});
+    Promise.all([
+      window.emberAPI.probeFile(episode.filePath).catch(() => null),
+      window.emberAPI.findSidecarSubtitles(episode.filePath).catch(() => [] as SidecarSubtitle[]),
+    ]).then(([info, foundSidecars]) => {
+      if (cancelled) return;
+      setSidecarSubs(foundSidecars);
 
-    window.emberAPI
-      .probeFile(episode.filePath)
-      .then((info) => {
-        if (cancelled) return;
-        setMediaInfo(info);
-        if (info.duration > 0) {
-          setDuration(info.duration);
-          durationRef.current = info.duration;
+      if (!info) {
+        setMediaInfo(null);
+        setUseStream(false);
+        if (series.preferredSubLang !== 'off' && foundSidecars.length > 0) {
+          setExternalSubPath(foundSidecars[0].filePath);
+          setSelectedSubTrack('external');
         }
-        setUseStream(info.needsRemux);
+        return;
+      }
 
-        const firstTextSub = info.subtitleTracks.find((t) => t.isText);
-        if (firstTextSub) {
-          setSelectedSubTrack(firstTextSub.index);
-        }
+      setMediaInfo(info);
+      if (info.duration > 0) {
+        setDuration(info.duration);
+        durationRef.current = info.duration;
+      }
 
-        const resumePos =
-          typeof initialSeekTime === 'number' && initialSeekTime >= 0
-            ? initialSeekTime
-            : episode.lastPosition > 2 &&
-              info.duration > 0 &&
-              episode.lastPosition < info.duration - 10
-            ? episode.lastPosition
-            : 0;
+      // 1) Auto-select preferred Audio track remembered for this series
+      let chosenAudioIdx = 0;
+      if (info.audioTracks.length > 1 && (series.preferredAudioLang || series.preferredAudioTitle)) {
+        const prefLang = normalizeLangCode(series.preferredAudioLang);
+        const prefTitle = (series.preferredAudioTitle || '').trim().toLowerCase();
+        const match =
+          (prefLang &&
+            prefTitle &&
+            info.audioTracks.find(
+              (t) =>
+                normalizeLangCode(t.language) === prefLang &&
+                t.title.toLowerCase() === prefTitle
+            )) ||
+          (prefLang &&
+            info.audioTracks.find((t) => normalizeLangCode(t.language) === prefLang)) ||
+          (prefTitle &&
+            info.audioTracks.find((t) => t.title.toLowerCase().includes(prefTitle)));
+        if (match) {
+          chosenAudioIdx = match.index;
+        }
+      }
+      setSelectedAudioTrack(chosenAudioIdx);
+      const shouldStream = info.needsRemux || chosenAudioIdx !== 0;
+      setUseStream(shouldStream);
 
-        pendingResumeRef.current = resumePos;
-        if (info.needsRemux) {
-          setStreamOffset(resumePos);
-        } else if (videoRef.current && videoRef.current.readyState >= 1 && resumePos > 0) {
-          videoRef.current.currentTime = resumePos;
-          pendingResumeRef.current = 0;
+      // 2) Auto-select preferred Subtitle track remembered for this series
+      const textSubs = info.subtitleTracks.filter((t) => t.isText);
+      const prefSubLangRaw = (series.preferredSubLang || '').trim().toLowerCase();
+      const prefSubTitle = (series.preferredSubTitle || '').trim().toLowerCase();
+
+      if (prefSubLangRaw === 'off') {
+        setSelectedSubTrack(-1);
+        setExternalSubPath(null);
+      } else if (prefSubLangRaw === 'external') {
+        const matchingSidecar =
+          (prefSubTitle &&
+            foundSidecars.find(
+              (s) =>
+                s.label.toLowerCase().includes(prefSubTitle) ||
+                s.filePath.toLowerCase().includes(prefSubTitle)
+            )) ||
+          foundSidecars[0];
+        if (matchingSidecar) {
+          setExternalSubPath(matchingSidecar.filePath);
+          setSelectedSubTrack('external');
+        } else if (textSubs.length > 0) {
+          setSelectedSubTrack(textSubs[0].index);
         }
-      })
-      .catch(() => {
-        if (!cancelled) {
-          setMediaInfo(null);
-          setUseStream(false);
+      } else if (prefSubLangRaw || prefSubTitle) {
+        const normSubLang = normalizeLangCode(prefSubLangRaw);
+        const matchedEmbedded =
+          (normSubLang &&
+            prefSubTitle &&
+            textSubs.find(
+              (t) =>
+                normalizeLangCode(t.language) === normSubLang &&
+                t.title.toLowerCase() === prefSubTitle
+            )) ||
+          (normSubLang &&
+            textSubs.find((t) => normalizeLangCode(t.language) === normSubLang)) ||
+          (prefSubTitle &&
+            textSubs.find((t) => t.title.toLowerCase().includes(prefSubTitle)));
+        if (matchedEmbedded) {
+          setSelectedSubTrack(matchedEmbedded.index);
+        } else {
+          const matchedSidecar = foundSidecars.find(
+            (s) =>
+              (prefSubTitle && s.label.toLowerCase().includes(prefSubTitle)) ||
+              (normSubLang && s.label.toLowerCase().includes(normSubLang))
+          );
+          if (matchedSidecar) {
+            setExternalSubPath(matchedSidecar.filePath);
+            setSelectedSubTrack('external');
+          } else if (textSubs.length > 0) {
+            setSelectedSubTrack(textSubs[0].index);
+          } else if (foundSidecars.length > 0) {
+            setExternalSubPath(foundSidecars[0].filePath);
+            setSelectedSubTrack('external');
+          }
         }
-      });
+      } else if (textSubs.length > 0) {
+        setSelectedSubTrack(textSubs[0].index);
+      } else if (foundSidecars.length > 0) {
+        setExternalSubPath(foundSidecars[0].filePath);
+        setSelectedSubTrack('external');
+      }
+
+      const resumePos =
+        typeof initialSeekTime === 'number' && initialSeekTime >= 0
+          ? initialSeekTime
+          : episode.lastPosition > 2 &&
+            info.duration > 0 &&
+            episode.lastPosition < info.duration - 10
+          ? episode.lastPosition
+          : 0;
+
+      pendingResumeRef.current = resumePos;
+      if (shouldStream) {
+        setStreamOffset(resumePos);
+      } else if (videoRef.current && videoRef.current.readyState >= 1 && resumePos > 0) {
+        videoRef.current.currentTime = resumePos;
+        pendingResumeRef.current = 0;
+      }
+    });
 
     return () => {
       cancelled = true;
@@ -454,7 +610,7 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
     return undefined;
   }, [serverPort, selectedSubTrack, externalSubPath, episode.filePath, useStream, streamOffset]);
 
-  // Connect Web Audio Engine (6-band EQ + Night Compressor + 200% Gain Boost)
+  // Connect Web Audio Engine (6-band EQ + Compressor/Dialogue Boost + Audio Delay + 200% Gain)
   const ensureAudioGraph = useCallback(() => {
     const video = videoRef.current;
     if (!video) return;
@@ -471,14 +627,30 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
           filter.type = idx === 0 ? 'lowshelf' : idx === AUDIO_BANDS.length - 1 ? 'highshelf' : 'peaking';
           filter.frequency.value = b.freq;
           filter.Q.value = 1.0;
-          filter.gain.value = audioEq[idx] || 0;
+          const boostOffset = dialogueBoost && (idx === 3 || idx === 4) ? 2.5 : 0;
+          filter.gain.value = (audioEq[idx] || 0) + boostOffset;
           return filter;
         });
 
         const compressor = ctx.createDynamicsCompressor();
-        compressor.threshold.value = audioPreset === 'night' ? -28 : 0;
-        compressor.knee.value = 18;
-        compressor.ratio.value = audioPreset === 'night' ? 8 : 1;
+        if (audioPreset === 'night') {
+          compressor.threshold.value = -28;
+          compressor.knee.value = 18;
+          compressor.ratio.value = 8;
+        } else if (dialogueBoost) {
+          compressor.threshold.value = -26;
+          compressor.knee.value = 24;
+          compressor.ratio.value = 6;
+          compressor.attack.value = 0.005;
+          compressor.release.value = 0.18;
+        } else {
+          compressor.threshold.value = 0;
+          compressor.knee.value = 18;
+          compressor.ratio.value = 1;
+        }
+
+        const delay = ctx.createDelay(3.0);
+        delay.delayTime.value = Math.max(0, Math.min(2.5, audioDelayMs / 1000));
 
         const gain = ctx.createGain();
         gain.gain.value = muted ? 0 : volume;
@@ -487,11 +659,13 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
           bands[i].connect(bands[i + 1]);
         }
         bands[bands.length - 1].connect(compressor);
-        compressor.connect(gain);
+        compressor.connect(delay);
+        delay.connect(gain);
         gain.connect(ctx.destination);
 
         eqNodesRef.current = bands;
         compressorRef.current = compressor;
+        delayNodeRef.current = delay;
         gainNodeRef.current = gain;
       }
 
@@ -511,7 +685,7 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
     } catch {
       // Fallback safely to native video volume
     }
-  }, [audioEq, audioPreset, muted, volume]);
+  }, [audioEq, audioPreset, dialogueBoost, audioDelayMs, muted, volume]);
 
   // Sync volume & Web Audio Gain (per mounted <video> element)
   useEffect(() => {
@@ -528,26 +702,47 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
     }
   }, [volume, muted, videoSrc, ensureAudioGraph]);
 
-  // Sync EQ gains & Night Compressor live
+  // Sync EQ gains, Night Compressor, Dialogue Boost, and Audio Sync Delay live
   useEffect(() => {
     const v = videoRef.current;
-    const hasCustomAudio = audioPreset !== 'flat' || audioEq.some((g) => g !== 0);
+    const hasCustomAudio =
+      audioPreset !== 'flat' ||
+      audioEq.some((g) => g !== 0) ||
+      dialogueBoost ||
+      audioDelayMs > 0;
     if (v && hasCustomAudio && !audioSourceMapRef.current.has(v)) {
       ensureAudioGraph();
     }
     eqNodesRef.current.forEach((node, idx) => {
-      node.gain.value = audioEq[idx] || 0;
+      const boostOffset = dialogueBoost && (idx === 3 || idx === 4) ? 2.5 : 0;
+      node.gain.value = (audioEq[idx] || 0) + boostOffset;
     });
     if (compressorRef.current) {
-      compressorRef.current.threshold.value = audioPreset === 'night' ? -28 : 0;
-      compressorRef.current.ratio.value = audioPreset === 'night' ? 8 : 1;
+      if (audioPreset === 'night') {
+        compressorRef.current.threshold.value = -28;
+        compressorRef.current.knee.value = 18;
+        compressorRef.current.ratio.value = 8;
+      } else if (dialogueBoost) {
+        compressorRef.current.threshold.value = -26;
+        compressorRef.current.knee.value = 24;
+        compressorRef.current.ratio.value = 6;
+        compressorRef.current.attack.value = 0.005;
+        compressorRef.current.release.value = 0.18;
+      } else {
+        compressorRef.current.threshold.value = 0;
+        compressorRef.current.knee.value = 18;
+        compressorRef.current.ratio.value = 1;
+      }
     }
-  }, [audioEq, audioPreset, videoSrc, ensureAudioGraph]);
+    if (delayNodeRef.current) {
+      delayNodeRef.current.delayTime.value = Math.max(0, Math.min(2.5, audioDelayMs / 1000));
+    }
+  }, [audioEq, audioPreset, dialogueBoost, audioDelayMs, videoSrc, ensureAudioGraph]);
 
-  // Sync playback rate
+  // Sync playback rate (without clobbering active Hold-to-2x)
   useEffect(() => {
     const v = videoRef.current;
-    if (v) v.playbackRate = playbackRate;
+    if (v && !holdActiveRef.current) v.playbackRate = playbackRate;
   }, [playbackRate, videoSrc]);
 
   // Real-time Subtitle Delay Cue Shifting (instant Z / X sync!)
@@ -1506,17 +1701,30 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
       }, 6000);
     }
 
-    // Automatic Outro Skip -> Next Episode
+    // Automatic Outro Skip -> Post-Credits Scene (if >=12s remains) OR Next Episode
     const outro = episode.outro;
     if (
       outro &&
       settings.outroSkipMode === 'auto' &&
-      nextEp &&
       outroSkippedForEpRef.current !== episode.id &&
-      actualTime >= outro.start
+      actualTime >= outro.start &&
+      actualTime < outro.end - 1.5
     ) {
       outroSkippedForEpRef.current = episode.id;
-      onSelectEpisode(nextEp);
+      const postCredits = durationRef.current > 0 && durationRef.current - outro.end >= 12;
+      if (postCredits) {
+        const jumpedFrom = actualTime;
+        seekTo(outro.end);
+        setSkippedToast({
+          from: jumpedFrom,
+          label: `${outro.label || 'ED'} skipped → Post-credits scene`,
+        });
+        window.setTimeout(() => {
+          setSkippedToast((prev) => (prev?.from === jumpedFrom ? null : prev));
+        }, 6000);
+      } else if (nextEp) {
+        onSelectEpisode(nextEp);
+      }
     }
   };
 
@@ -1730,10 +1938,30 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
 
   const setManualOutroStart = async () => {
     if (isStandalone) return;
-    const end = duration > currentTime + 5 ? duration : currentTime + 90;
+    const end =
+      episode.outro && episode.outro.end > currentTime + 5
+        ? episode.outro.end
+        : duration > currentTime + 5
+        ? duration
+        : currentTime + 90;
     const updated = await window.emberAPI.updateEpisodeOutro(series.id, episode.id, {
       start: Math.round(currentTime * 10) / 10,
       end: Math.round(end * 10) / 10,
+      confidence: 1,
+      source: 'manual',
+    });
+    if (updated) onSeriesUpdated(updated);
+  };
+
+  const setManualOutroEnd = async () => {
+    if (isStandalone) return;
+    const start =
+      episode.outro && episode.outro.start < currentTime - 5
+        ? episode.outro.start
+        : Math.max(0, currentTime - 90);
+    const updated = await window.emberAPI.updateEpisodeOutro(series.id, episode.id, {
+      start: Math.round(start * 10) / 10,
+      end: Math.round(currentTime * 10) / 10,
       confidence: 1,
       source: 'manual',
     });
@@ -1745,6 +1973,161 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
     const updated = await window.emberAPI.updateEpisodeOutro(series.id, episode.id, undefined);
     if (updated) onSeriesUpdated(updated);
   };
+
+  // Smart Outro Skip helper (respects post-credits scene!)
+  const hasPostCredits = Boolean(
+    episode.outro &&
+      duration > 0 &&
+      episode.outro.end > episode.outro.start &&
+      duration - episode.outro.end >= 12
+  );
+
+  const handleSkipOutro = useCallback(() => {
+    if (!episode.outro) return;
+    if (hasPostCredits) {
+      seekTo(episode.outro.end);
+      showSeekFlash('ED Skipped → Post-Credits');
+    } else if (nextEp) {
+      onSelectEpisode(nextEp);
+    } else if (episode.outro.end > currentTimeRef.current) {
+      seekTo(episode.outro.end);
+      showSeekFlash('Skipped Credits');
+    }
+  }, [episode.outro, hasPostCredits, seekTo, nextEp, onSelectEpisode]);
+
+  // Embedded MKV/MP4 chapters with virtual fallback from OP/ED markers
+  const effectiveChapters = useMemo(() => {
+    const raw = mediaInfo?.chapters || [];
+    if (raw.length > 0) return raw;
+    const virtual: Array<{ index: number; start: number; end: number; title: string }> = [];
+    if (duration > 0 && (episode.intro || episode.outro)) {
+      let idx = 0;
+      if (episode.intro && episode.intro.start > 3) {
+        virtual.push({ index: idx++, start: 0, end: episode.intro.start, title: 'Prologue' });
+      }
+      if (episode.intro) {
+        virtual.push({
+          index: idx++,
+          start: episode.intro.start,
+          end: episode.intro.end,
+          title: episode.intro.label || 'Opening',
+        });
+        virtual.push({
+          index: idx++,
+          start: episode.intro.end,
+          end: episode.outro ? episode.outro.start : duration,
+          title: 'Main Episode',
+        });
+      }
+      if (episode.outro) {
+        virtual.push({
+          index: idx++,
+          start: episode.outro.start,
+          end: episode.outro.end,
+          title: episode.outro.label || 'Ending',
+        });
+        if (duration - episode.outro.end >= 12) {
+          virtual.push({
+            index: idx++,
+            start: episode.outro.end,
+            end: duration,
+            title: 'Post-Credits',
+          });
+        }
+      }
+    }
+    return virtual;
+  }, [mediaInfo?.chapters, episode.intro, episode.outro, duration]);
+
+  const jumpChapter = useCallback(
+    (dir: -1 | 1) => {
+      if (effectiveChapters.length === 0) {
+        showSeekFlash('No Chapters');
+        return;
+      }
+      const now = currentTimeRef.current;
+      if (dir > 0) {
+        const next = effectiveChapters.find((c) => c.start > now + 0.75);
+        if (next) {
+          seekTo(next.start);
+          showSeekFlash(`Chapter: ${next.title}`);
+        } else {
+          showSeekFlash('Last Chapter');
+        }
+      } else {
+        let curIdx = 0;
+        for (let i = 0; i < effectiveChapters.length; i++) {
+          if (effectiveChapters[i].start <= now + 0.25) curIdx = i;
+        }
+        const target =
+          now - effectiveChapters[curIdx].start > 3 || curIdx === 0
+            ? effectiveChapters[curIdx]
+            : effectiveChapters[curIdx - 1];
+        seekTo(target.start);
+        showSeekFlash(`Chapter: ${target.title}`);
+      }
+    },
+    [effectiveChapters, seekTo]
+  );
+
+  // Hold-to-2x Fast Forward (Spacebar or Mouse press-and-hold > 280ms)
+  const startHold2x = useCallback(
+    (source: 'space' | 'mouse') => {
+      if (wmEditMode || minimized) return;
+      if (holdActiveRef.current) return;
+      if (holdTimerRef.current) window.clearTimeout(holdTimerRef.current);
+      holdTimerRef.current = window.setTimeout(() => {
+        holdTimerRef.current = null;
+        holdActiveRef.current = source;
+        preHoldRateRef.current = playbackRate;
+        if (videoRef.current) {
+          if (videoRef.current.paused) {
+            videoRef.current.play().catch(() => {});
+          }
+          videoRef.current.playbackRate = 2;
+        }
+        setIsHold2x(true);
+      }, 280);
+    },
+    [wmEditMode, minimized, playbackRate]
+  );
+
+  const endHold2x = useCallback((source: 'space' | 'mouse'): boolean => {
+    if (holdTimerRef.current) {
+      window.clearTimeout(holdTimerRef.current);
+      holdTimerRef.current = null;
+    }
+    if (holdActiveRef.current === source) {
+      holdActiveRef.current = null;
+      if (videoRef.current) {
+        videoRef.current.playbackRate = preHoldRateRef.current;
+      }
+      setIsHold2x(false);
+      return true;
+    }
+    return false;
+  }, []);
+
+  useEffect(() => {
+    const clearAnyHold = () => {
+      if (holdTimerRef.current) {
+        window.clearTimeout(holdTimerRef.current);
+        holdTimerRef.current = null;
+      }
+      if (holdActiveRef.current) {
+        holdActiveRef.current = null;
+        if (videoRef.current) {
+          videoRef.current.playbackRate = preHoldRateRef.current;
+        }
+        setIsHold2x(false);
+      }
+    };
+    window.addEventListener('blur', clearAnyHold);
+    return () => {
+      window.removeEventListener('blur', clearAnyHold);
+      clearAnyHold();
+    };
+  }, []);
 
   // Picture preset & filter persistence
   const applyVideoPreset = (preset: VideoPreset) => {
@@ -1775,7 +2158,7 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
     onUpdateSettings({ audioEq: next }).catch(() => {});
   };
 
-  // Switch audio track
+  // Switch audio track & remember preferred language for this series
   const handleSelectAudio = (trackIdx: number) => {
     setSelectedAudioTrack(trackIdx);
     if (!useStream && trackIdx !== 0) {
@@ -1784,14 +2167,71 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
     } else if (useStream) {
       setStreamOffset(currentTime);
     }
+    if (!isStandalone && mediaInfo) {
+      const track = mediaInfo.audioTracks.find((t) => t.index === trackIdx);
+      if (track) {
+        window.emberAPI
+          .updateSeriesMetadata(series.id, {
+            preferredAudioLang: track.language || 'und',
+            preferredAudioTitle: track.title || '',
+          })
+          .then((u) => {
+            if (u) onSeriesUpdated(u);
+          })
+          .catch(() => {});
+      }
+    }
+  };
+
+  // Switch subtitle track & remember preferred language for this series
+  const handleSelectSubtitle = (
+    nextTrack: number | 'external' | -1,
+    extPath?: string | null,
+    extLabel?: string
+  ) => {
+    setSelectedSubTrack(nextTrack);
+    if (nextTrack === 'external' && extPath) {
+      setExternalSubPath(extPath);
+    } else if (nextTrack !== 'external') {
+      setExternalSubPath(null);
+    }
+    setSubDelayMs(0);
+
+    if (!isStandalone) {
+      if (nextTrack === -1) {
+        window.emberAPI
+          .updateSeriesMetadata(series.id, {
+            preferredSubLang: 'off',
+            preferredSubTitle: '',
+          })
+          .then((u) => u && onSeriesUpdated(u))
+          .catch(() => {});
+      } else if (nextTrack === 'external') {
+        window.emberAPI
+          .updateSeriesMetadata(series.id, {
+            preferredSubLang: 'external',
+            preferredSubTitle:
+              extLabel || (extPath ? extPath.split(/[\\/]/).pop() || '' : ''),
+          })
+          .then((u) => u && onSeriesUpdated(u))
+          .catch(() => {});
+      } else {
+        const track = mediaInfo?.subtitleTracks.find((t) => t.index === nextTrack);
+        window.emberAPI
+          .updateSeriesMetadata(series.id, {
+            preferredSubLang: track?.language || 'und',
+            preferredSubTitle: track?.title || '',
+          })
+          .then((u) => u && onSeriesUpdated(u))
+          .catch(() => {});
+      }
+    }
   };
 
   const handleLoadExternalSub = async () => {
     const subPath = await window.emberAPI.pickSubtitleFile();
     if (subPath) {
-      setExternalSubPath(subPath);
-      setSelectedSubTrack('external');
-      setSubDelayMs(0);
+      handleSelectSubtitle('external', subPath, subPath.split(/[\\/]/).pop() || 'External');
     }
   };
 
@@ -1812,8 +2252,10 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
     }
   };
 
-  // Comprehensive Cinema Keyboard Shortcuts
+  // Comprehensive Cinema Keyboard Shortcuts (disabled while minimized so library stays interactive)
   useEffect(() => {
+    if (minimized) return;
+
     const onKeyDown = (e: KeyboardEvent) => {
       const tag = (e.target as HTMLElement)?.tagName;
       if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
@@ -1821,10 +2263,23 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
 
       switch (e.key) {
         case ' ':
+          e.preventDefault();
+          if (!e.repeat) {
+            startHold2x('space');
+          }
+          break;
         case 'k':
         case 'K':
           e.preventDefault();
           togglePlay();
+          break;
+        case 'PageUp':
+          e.preventDefault();
+          jumpChapter(-1);
+          break;
+        case 'PageDown':
+          e.preventDefault();
+          jumpChapter(1);
           break;
         case 'ArrowRight': {
           e.preventDefault();
@@ -1976,11 +2431,12 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
             showSeekFlash(`Skipped ${episode.intro.label || 'Intro'}`);
           } else if (
             episode.outro &&
-            nextEp &&
-            currentTimeRef.current >= episode.outro.start
+            currentTimeRef.current >= episode.outro.start &&
+            currentTimeRef.current < episode.outro.end - 1 &&
+            (hasPostCredits || Boolean(nextEp))
           ) {
             e.preventDefault();
-            onSelectEpisode(nextEp);
+            handleSkipOutro();
           }
           break;
         case 'Escape':
@@ -1991,10 +2447,33 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
           break;
       }
     };
+
+    const onKeyUp = (e: KeyboardEvent) => {
+      const tag = (e.target as HTMLElement)?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+      if (e.key === ' ') {
+        e.preventDefault();
+        const wasHold = endHold2x('space');
+        if (!wasHold) {
+          togglePlay();
+        }
+      }
+    };
+
     window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
+    window.addEventListener('keyup', onKeyUp);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('keyup', onKeyUp);
+    };
   }, [
+    minimized,
     togglePlay,
+    startHold2x,
+    endHold2x,
+    jumpChapter,
+    handleSkipOutro,
+    hasPostCredits,
     skipBy,
     seekTo,
     frameStep,
@@ -2028,9 +2507,18 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
 
   const inOutroWindow =
     episode.outro &&
-    nextEp &&
     settings.outroSkipMode === 'button' &&
-    currentTime >= episode.outro.start;
+    currentTime >= episode.outro.start &&
+    currentTime < episode.outro.end - 1 &&
+    (hasPostCredits || Boolean(nextEp));
+
+  const hoveredChapter = useMemo(() => {
+    if (hoverTime === null || effectiveChapters.length === 0) return null;
+    return (
+      effectiveChapters.find((c) => hoverTime >= c.start && hoverTime < c.end) ||
+      effectiveChapters[effectiveChapters.length - 1]
+    );
+  }, [hoverTime, effectiveChapters]);
 
   const remainingSec = Math.max(0, duration - currentTime);
   const showUpNext =
@@ -2105,12 +2593,12 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
       onMouseMove={bumpControls}
       onDragOver={(e) => e.preventDefault()}
       onDrop={handleDropSubtitle}
-      className={`relative flex-1 bg-black flex flex-col overflow-hidden select-none ${
-        !controlsVisible && !wmEditMode && playing ? 'cursor-none' : ''
+      className={`relative flex-1 bg-black flex flex-col overflow-hidden select-none group/mini ${
+        !minimized && !controlsVisible && !wmEditMode && playing ? 'cursor-none' : ''
       }`}
     >
       {/* Real-Time Ambilight Cinema Glow Canvas */}
-      {settings.ambilightEnabled && !wmEditMode && !isFileMissing && (
+      {!minimized && settings.ambilightEnabled && !wmEditMode && !isFileMissing && (
         <canvas
           ref={ambilightCanvasRef}
           width={32}
@@ -2122,7 +2610,31 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
       {/* Video Stage */}
       <div
         className="relative flex-1 flex items-center justify-center overflow-hidden"
+        onPointerDown={(e) => {
+          if (e.button === 0 && !wmEditMode && !minimized && !activePanel) {
+            startHold2x('mouse');
+          }
+        }}
+        onPointerUp={() => {
+          if (endHold2x('mouse')) {
+            suppressClickRef.current = true;
+          }
+        }}
+        onPointerCancel={() => {
+          if (endHold2x('mouse')) {
+            suppressClickRef.current = true;
+          }
+        }}
+        onPointerLeave={() => {
+          if (endHold2x('mouse')) {
+            suppressClickRef.current = true;
+          }
+        }}
         onClick={() => {
+          if (suppressClickRef.current) {
+            suppressClickRef.current = false;
+            return;
+          }
           if (activePanel) {
             setActivePanel(null);
             return;
@@ -2130,6 +2642,10 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
           if (!wmEditMode) togglePlay();
         }}
         onDoubleClick={() => {
+          if (minimized) {
+            onToggleMinimize?.();
+            return;
+          }
           if (!wmEditMode) toggleFullscreen();
         }}
       >
@@ -2151,7 +2667,13 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
               v.currentTime = pendingResumeRef.current;
               pendingResumeRef.current = 0;
             }
-            if (audioPreset !== 'flat' || audioEq.some((g) => g !== 0) || volume > 1) {
+            if (
+              audioPreset !== 'flat' ||
+              audioEq.some((g) => g !== 0) ||
+              volume > 1 ||
+              dialogueBoost ||
+              audioDelayMs > 0
+            ) {
               ensureAudioGraph();
             }
           }}
@@ -2270,8 +2792,16 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
           </div>
         )}
 
+        {/* Hold-to-2x Fast Forward Indicator Pill */}
+        {!minimized && !wmEditMode && isHold2x && (
+          <div className="cinema-glass-strong animate-popover-in absolute top-20 left-1/2 -translate-x-1/2 z-40 pointer-events-none inline-flex items-center gap-2 px-4 py-1.5 rounded-full border border-ember-400/50 text-ember-200 font-display font-bold text-xs tracking-wide shadow-2xl">
+            <FastForward className="w-3.5 h-3.5 text-ember-400 animate-pulse" />
+            <span>2× Speed</span>
+          </div>
+        )}
+
         {/* Center Action Feedback Pill */}
-        {!wmEditMode && seekBadge && (
+        {!minimized && !wmEditMode && seekBadge && (
           <div
             key={seekBadge}
             className="cinema-glass-strong animate-flash-pop absolute z-30 pointer-events-none px-5 py-2.5 rounded-2xl text-ember-200 font-display font-semibold text-base tracking-tight"
@@ -2281,7 +2811,7 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
         )}
 
         {/* Technical Stats HUD (Tab) */}
-        {!wmEditMode && showStatsHud && (
+        {!minimized && !wmEditMode && showStatsHud && (
           <StatsHud
             episode={episode}
             mediaInfo={mediaInfo}
@@ -2295,7 +2825,7 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
         )}
 
         {/* Up-Next Countdown Card */}
-        {showUpNext && nextEp && (
+        {!minimized && showUpNext && nextEp && (
           <UpNextOverlay
             nextEpisode={nextEp}
             serverPort={serverPort}
@@ -2306,7 +2836,7 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
         )}
 
         {/* Manual "Skip Intro" Button */}
-        {!wmEditMode && inIntroWindow && settings.introSkipMode === 'button' && episode.intro && (
+        {!minimized && !wmEditMode && inIntroWindow && settings.introSkipMode === 'button' && episode.intro && (
           <button
             type="button"
             onClick={(e) => {
@@ -2320,23 +2850,25 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
           </button>
         )}
 
-        {/* Manual "Skip Outro -> Next Ep" Button */}
-        {!wmEditMode && inOutroWindow && !showUpNext && nextEp && (
+        {/* Manual "Skip Outro" Button (Post-Credits aware) */}
+        {!minimized && !wmEditMode && inOutroWindow && !showUpNext && (
           <button
             type="button"
             onClick={(e) => {
               e.stopPropagation();
-              onSelectEpisode(nextEp);
+              handleSkipOutro();
             }}
             className="cinema-btn-primary animate-slide-right-in absolute bottom-28 right-7 z-30 inline-flex items-center gap-2 px-5 py-2.5 rounded-xl text-white font-semibold text-sm"
           >
             <FastForward className="w-4 h-4" />
-            Skip Credits • Next Ep
+            {hasPostCredits
+              ? `Skip ${episode.outro?.label || 'ED'} → Post-Credits`
+              : `Skip ${episode.outro?.label || 'Credits'} • Next Ep`}
           </button>
         )}
 
-        {/* Auto-Skip Intro Toast with Undo */}
-        {!wmEditMode && skippedToast && (
+        {/* Auto-Skip Intro/Outro Toast with Undo */}
+        {!minimized && !wmEditMode && skippedToast && (
           <div
             onClick={(e) => e.stopPropagation()}
             className="cinema-glass-strong animate-slide-right-in absolute bottom-28 right-7 z-30 flex items-center gap-3 px-4 py-2.5 rounded-xl text-xs text-zinc-100"
@@ -2356,12 +2888,113 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
             </button>
           </div>
         )}
+
+        {/* FLOATING IN-APP MINI-PLAYER OVERLAY */}
+        {minimized && (
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="absolute inset-0 z-30 flex flex-col justify-between pointer-events-none"
+          >
+            {/* Mini Top Strip (revealed on hover) */}
+            <div className="pointer-events-auto opacity-0 group-hover/mini:opacity-100 transition-opacity duration-150 bg-gradient-to-b from-black/85 via-black/45 to-transparent px-2.5 pt-2 pb-4 flex items-center justify-between gap-2">
+              <div className="min-w-0">
+                <div className="text-[9.5px] font-bold uppercase tracking-wider text-ember-400 truncate">
+                  {series.title}
+                </div>
+                <div className="text-[11px] font-semibold text-white truncate">
+                  {!isStandalone ? `EP ${episode.episodeNumber} • ` : ''}
+                  {episode.title}
+                </div>
+              </div>
+              <div className="flex items-center gap-1 shrink-0">
+                {onToggleMinimize && (
+                  <button
+                    type="button"
+                    onClick={onToggleMinimize}
+                    className="tactile p-1.5 rounded-lg bg-black/60 hover:bg-ember-500/80 text-white border border-white/15"
+                    title="Expand to Full Player"
+                  >
+                    <Maximize2 className="w-3.5 h-3.5" />
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => (onClosePlayer ? onClosePlayer() : onBack())}
+                  className="tactile p-1.5 rounded-lg bg-black/60 hover:bg-red-500/80 text-white border border-white/15"
+                  title="Close Player"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            </div>
+
+            {/* Mini Bottom Controls + Persistent Slim Progress Bar */}
+            <div className="pointer-events-auto flex flex-col">
+              <div className="opacity-0 group-hover/mini:opacity-100 transition-opacity duration-150 bg-gradient-to-t from-black/90 via-black/50 to-transparent px-2.5 pt-4 pb-2 flex items-center justify-between gap-2">
+                <div className="flex items-center gap-1">
+                  <button
+                    type="button"
+                    onClick={togglePlay}
+                    className="tactile w-7 h-7 rounded-full bg-ember-500 hover:bg-ember-400 text-white flex items-center justify-center shadow"
+                    title={playing ? 'Pause' : 'Play'}
+                  >
+                    {playing ? (
+                      <Pause className="w-3.5 h-3.5 fill-white" />
+                    ) : (
+                      <Play className="w-3.5 h-3.5 fill-white ml-0.5" />
+                    )}
+                  </button>
+                  {!isStandalone && nextEp && (
+                    <button
+                      type="button"
+                      onClick={() => onSelectEpisode(nextEp)}
+                      className="tactile p-1.5 rounded-lg bg-black/50 hover:bg-white/15 text-zinc-200 hover:text-white"
+                      title={`Next: Ep ${nextEp.episodeNumber}`}
+                    >
+                      <SkipForward className="w-3.5 h-3.5" />
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => setMuted((m) => !m)}
+                    className="tactile p-1.5 rounded-lg bg-black/50 hover:bg-white/15 text-zinc-200 hover:text-white"
+                    title={muted ? 'Unmute' : 'Mute'}
+                  >
+                    {muted || volume === 0 ? (
+                      <VolumeX className="w-3.5 h-3.5 text-zinc-400" />
+                    ) : (
+                      <Volume2 className="w-3.5 h-3.5" />
+                    )}
+                  </button>
+                </div>
+                <span className="font-mono text-[10px] tabular-nums text-zinc-200 drop-shadow">
+                  {formatTime(currentTime)} / {formatTime(duration)}
+                </span>
+              </div>
+
+              {/* Persistent Slim Progress Bar */}
+              <div
+                onClick={(e) => {
+                  const rect = e.currentTarget.getBoundingClientRect();
+                  const ratio = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+                  seekTo(ratio * duration);
+                }}
+                className="w-full h-1 hover:h-2 bg-white/20 cursor-pointer transition-all"
+              >
+                <div
+                  className="h-full bg-gradient-to-r from-ember-600 to-ember-400"
+                  style={{ width: `${progressPct}%` }}
+                />
+              </div>
+            </div>
+          </div>
+        )}
       </div>
 
       {/* ====================================================================
           TOP OVERLAY BAR (Cinema Glass Controls)
          ==================================================================== */}
-      {!wmEditMode && (
+      {!minimized && !wmEditMode && (
         <div
           onClick={(e) => e.stopPropagation()}
           className={`absolute top-0 inset-x-0 z-30 bg-gradient-to-b from-black/90 via-black/45 to-transparent px-5 py-4 flex items-center justify-between gap-4 transition-opacity duration-200 ${
@@ -2528,6 +3161,17 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
               <MoreHorizontal className="w-3.5 h-3.5" />
             </button>
 
+            {onToggleMinimize && (
+              <button
+                type="button"
+                onClick={onToggleMinimize}
+                className="tactile p-2 rounded-xl cinema-glass text-zinc-300 hover:text-white"
+                title="Minimize to Floating Mini-Player (browse library while watching)"
+              >
+                <Minimize2 className="w-3.5 h-3.5" />
+              </button>
+            )}
+
             <button
               type="button"
               onClick={onOpenSettings}
@@ -2545,7 +3189,7 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
          ==================================================================== */}
 
       {/* 1) WATERMARK STUDIO */}
-      {!wmEditMode && activePanel === 'watermark' && (
+      {!minimized && !wmEditMode && activePanel === 'watermark' && (
         <div
           onClick={(e) => e.stopPropagation()}
           className="cinema-glass-strong animate-popover-in absolute top-16 right-5 z-40 w-80 rounded-2xl p-4 space-y-3.5"
@@ -2728,16 +3372,16 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
         </div>
       )}
 
-      {/* 2) INTRO & OUTRO STUDIO */}
-      {!wmEditMode && activePanel === 'intro' && (
+      {/* 2) INTRO, OUTRO & CHAPTERS STUDIO */}
+      {!minimized && !wmEditMode && activePanel === 'intro' && (
         <div
           onClick={(e) => e.stopPropagation()}
-          className="cinema-glass-strong animate-popover-in absolute top-16 right-5 z-40 w-80 rounded-2xl p-4 space-y-4"
+          className="cinema-glass-strong animate-popover-in absolute top-16 right-5 z-40 w-80 rounded-2xl p-4 space-y-4 max-h-[76vh] overflow-y-auto"
         >
           <div className="flex items-center justify-between">
             <div className="flex items-center gap-2 text-sm font-semibold text-white">
               <Sparkles className="w-4 h-4 text-ember-400" />
-              Intro & Outro Markers
+              OP / ED & Chapters
             </div>
             <button
               type="button"
@@ -2801,7 +3445,7 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
               >
                 <Sparkles className="w-3.5 h-3.5 text-amber-400" />
                 {isScanningIntros
-                  ? 'Intro Scan Running…'
+                  ? 'Scan Running…'
                   : episode.season
                   ? `Smart Scan ${episode.season} Intros`
                   : 'Smart Scan Series Intros'}
@@ -2811,38 +3455,113 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
 
           {/* Ending Outro */}
           <div className="space-y-2 pt-3 border-t border-white/[0.08]">
-            <div className="text-[11px] font-semibold uppercase tracking-wider text-violet-300">
-              Ending / Credits (ED)
+            <div className="flex items-center justify-between">
+              <div className="text-[11px] font-semibold uppercase tracking-wider text-violet-300">
+                Ending / Credits (ED)
+              </div>
+              {hasPostCredits && (
+                <span className="px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-300 text-[9.5px] font-semibold">
+                  Post-Credits Safe
+                </span>
+              )}
             </div>
             {episode.outro ? (
-              <div className="p-2.5 rounded-xl bg-violet-500/12 border border-violet-500/25 text-xs text-violet-200 flex items-center justify-between font-mono tabular-nums">
-                <span>Starts at {formatTime(episode.outro.start)}</span>
+              <div className="p-2.5 rounded-xl bg-violet-500/12 border border-violet-500/25 text-xs text-violet-200 flex items-center justify-between font-mono tabular-nums gap-2">
+                <span className="flex items-center gap-1.5 min-w-0">
+                  {(episode.outro.label || episode.outro.source === 'manual') && (
+                    <span className="px-1.5 py-0.5 rounded bg-violet-500/25 text-violet-100 text-[10px] font-sans font-semibold shrink-0">
+                      {episode.outro.source === 'manual' ? 'Manual' : episode.outro.label}
+                    </span>
+                  )}
+                  <span>
+                    {formatTime(episode.outro.start)} → {formatTime(episode.outro.end)}
+                  </span>
+                </span>
                 <button
                   type="button"
                   onClick={clearManualOutro}
-                  className="text-red-400 hover:text-red-300 text-[11px] font-sans"
+                  className="text-red-400 hover:text-red-300 text-[11px] font-sans shrink-0"
                 >
                   Clear
                 </button>
               </div>
             ) : (
               <p className="text-[11px] text-zinc-400">
-                Mark where end credits begin for instant Next Episode skip.
+                Auto-detect repeating ED songs or mark credits manually.
               </p>
             )}
-            <button
-              type="button"
-              onClick={setManualOutroStart}
-              className="tactile w-full px-2.5 py-2 rounded-xl bg-surface-850 hover:bg-surface-800 border border-white/10 text-xs text-zinc-200 font-mono tabular-nums"
-            >
-              Set Credits Start = {formatTime(currentTime)}
-            </button>
+            <div className="grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                onClick={setManualOutroStart}
+                className="tactile px-2.5 py-2 rounded-xl bg-surface-850 hover:bg-surface-800 border border-white/10 text-xs text-zinc-200 font-mono tabular-nums"
+              >
+                Start = {formatTime(currentTime)}
+              </button>
+              <button
+                type="button"
+                onClick={setManualOutroEnd}
+                className="tactile px-2.5 py-2 rounded-xl bg-surface-850 hover:bg-surface-800 border border-white/10 text-xs text-zinc-200 font-mono tabular-nums"
+              >
+                End = {formatTime(currentTime)}
+              </button>
+            </div>
+            {!isStandalone && onScanOutros && (
+              <button
+                type="button"
+                disabled={isScanningIntros}
+                onClick={() => onScanOutros(series.id, episode.season)}
+                className="tactile w-full inline-flex items-center justify-center gap-1.5 px-2.5 py-2 rounded-xl bg-violet-500/12 hover:bg-violet-500/22 border border-violet-500/30 text-violet-200 text-xs font-medium disabled:opacity-45"
+              >
+                <FastForward className="w-3.5 h-3.5 text-violet-400" />
+                {isScanningIntros
+                  ? 'Scan Running…'
+                  : episode.season
+                  ? `Smart Scan ${episode.season} Outros`
+                  : 'Smart Scan Series Outros'}
+              </button>
+            )}
           </div>
+
+          {/* Chapters List (MKV/MP4 Embedded or Virtual OP/ED Markers) */}
+          {effectiveChapters.length > 0 && (
+            <div className="space-y-2 pt-3 border-t border-white/[0.08]">
+              <div className="flex items-center justify-between">
+                <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-zinc-300">
+                  <ListOrdered className="w-3.5 h-3.5 text-ember-400" />
+                  Chapters ({effectiveChapters.length})
+                </span>
+                <span className="text-[10px] font-mono text-zinc-500">PgUp / PgDn</span>
+              </div>
+              <div className="space-y-1 max-h-44 overflow-y-auto pr-0.5">
+                {effectiveChapters.map((ch) => {
+                  const isCurrent = currentTime >= ch.start && currentTime < ch.end;
+                  return (
+                    <button
+                      key={`${ch.index}-${ch.start}`}
+                      type="button"
+                      onClick={() => seekTo(ch.start)}
+                      className={`w-full px-2.5 py-1.5 rounded-lg text-left text-xs flex items-center justify-between gap-2 transition-colors ${
+                        isCurrent
+                          ? 'bg-ember-500/20 text-ember-200 border border-ember-500/35'
+                          : 'bg-surface-850/70 hover:bg-white/10 text-zinc-300 border border-transparent'
+                      }`}
+                    >
+                      <span className="truncate">{ch.title}</span>
+                      <span className="font-mono text-[10.5px] tabular-nums text-zinc-400 shrink-0">
+                        {formatTime(ch.start)}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
         </div>
       )}
 
       {/* 3) PICTURE & ASPECT STUDIO */}
-      {!wmEditMode && activePanel === 'picture' && (
+      {!minimized && !wmEditMode && activePanel === 'picture' && (
         <div
           onClick={(e) => e.stopPropagation()}
           className="cinema-glass-strong animate-popover-in absolute top-16 right-5 z-40 w-80 rounded-2xl p-4 space-y-4 max-h-[75vh] overflow-y-auto"
@@ -3009,7 +3728,7 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
       )}
 
       {/* 4) BOOKMARKS STUDIO */}
-      {!wmEditMode && activePanel === 'bookmarks' && (
+      {!minimized && !wmEditMode && activePanel === 'bookmarks' && (
         <div
           onClick={(e) => e.stopPropagation()}
           className="cinema-glass-strong animate-popover-in absolute top-16 right-5 z-40 w-80 rounded-2xl p-4 space-y-3 max-h-[72vh] flex flex-col"
@@ -3098,7 +3817,7 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
       )}
 
       {/* 5) TOOLS & SLEEP TIMER POPOVER */}
-      {!wmEditMode && activePanel === 'tools' && (
+      {!minimized && !wmEditMode && activePanel === 'tools' && (
         <div
           onClick={(e) => e.stopPropagation()}
           className="cinema-glass-strong animate-popover-in absolute top-16 right-5 z-40 w-72 rounded-2xl p-4 space-y-3.5"
@@ -3298,7 +4017,7 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
       )}
 
       {/* 6) EPISODES DRAWER */}
-      {!wmEditMode && activePanel === 'episodes' && (
+      {!minimized && !wmEditMode && activePanel === 'episodes' && (
         <div
           onClick={(e) => e.stopPropagation()}
           className="cinema-glass-strong animate-slide-right-in absolute top-16 bottom-28 right-5 z-40 w-80 rounded-2xl flex flex-col overflow-hidden"
@@ -3393,14 +4112,14 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
       {/* ====================================================================
           BOTTOM FLOATING CINEMA DOCK
          ==================================================================== */}
-      {!wmEditMode && (
+      {!minimized && !wmEditMode && (
         <div
           onClick={(e) => e.stopPropagation()}
           className={`absolute bottom-0 inset-x-0 z-30 bg-gradient-to-t from-black/95 via-black/75 to-transparent px-5 pt-10 pb-4 transition-opacity duration-200 ${
             controlsVisible ? 'opacity-100' : 'opacity-0 pointer-events-none'
           }`}
         >
-          {/* Smart Hover-Expandable Timeline Scrubber with Live Frame Preview */}
+          {/* Smart Hover-Expandable Timeline Scrubber with Live Frame Preview & Chapter Ticks */}
           <div className="relative mb-2.5">
             {/* Hover Frame Preview Card */}
             {hoverTime !== null && duration > 0 && (
@@ -3408,7 +4127,7 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
                 style={{ left: `${Math.max(9, Math.min(91, hoverPct))}%` }}
                 className="pointer-events-none absolute bottom-7 -translate-x-1/2 z-40 flex flex-col items-center"
               >
-                <div className="cinema-glass-strong rounded-xl overflow-hidden p-1 shadow-2xl">
+                <div className="cinema-glass-strong rounded-xl overflow-hidden p-1 shadow-2xl max-w-[200px]">
                   {scrubPreviewUrl && (
                     <div className="w-40 aspect-video rounded-lg overflow-hidden bg-surface-950 mb-1">
                       <img
@@ -3416,6 +4135,11 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
                         alt=""
                         className="w-full h-full object-cover"
                       />
+                    </div>
+                  )}
+                  {hoveredChapter && (
+                    <div className="text-center text-[10.5px] font-medium text-ember-300 truncate px-2">
+                      {hoveredChapter.title}
                     </div>
                   )}
                   <div className="text-center font-mono tabular-nums text-[11px] font-semibold text-white px-2 pb-0.5">
@@ -3463,7 +4187,7 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
                   <div
                     style={{ left: `${outroStartPct}%`, width: `${outroWidthPct}%` }}
                     className="absolute inset-y-0 bg-violet-400/75 rounded-full pointer-events-none"
-                    title={`Credits: ${formatTime(episode.outro.start)}`}
+                    title={`Credits: ${formatTime(episode.outro.start)} – ${formatTime(episode.outro.end)}`}
                   />
                 )}
 
@@ -3488,6 +4212,21 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
                 >
                   <div className="absolute right-0 top-1/2 -translate-y-1/2 translate-x-1/2 w-3.5 h-3.5 rounded-full bg-white border-2 border-ember-400 shadow-[0_0_12px_rgb(var(--accent-500)/0.95)] opacity-0 group-hover:opacity-100 transition-opacity" />
                 </div>
+
+                {/* Chapter Notches */}
+                {duration > 0 &&
+                  effectiveChapters.map((ch) => {
+                    if (ch.start <= 1 || ch.start >= duration - 1) return null;
+                    const pct = (ch.start / duration) * 100;
+                    return (
+                      <div
+                        key={`ch-${ch.index}-${ch.start}`}
+                        style={{ left: `${pct}%` }}
+                        title={`${ch.title} (${formatTime(ch.start)})`}
+                        className="absolute inset-y-0 -translate-x-1/2 w-[2px] bg-black/85 ring-1 ring-white/40 pointer-events-none z-[5]"
+                      />
+                    );
+                  })}
 
                 {/* Bookmark Pins */}
                 {(episode.bookmarks || []).map((bm) => {
@@ -3690,41 +4429,55 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
                 )}
               </div>
 
-              {/* Audio Tracks + 6-Band Equalizer Studio */}
+              {/* Audio Tracks + Dialogue Boost + Sync Delay + 6-Band Equalizer Studio */}
               <div className="relative">
                 <button
                   type="button"
                   onClick={() => togglePanel('audio')}
                   className={`tactile p-2 rounded-xl ${
-                    activePanel === 'audio' || audioPreset !== 'flat'
+                    activePanel === 'audio' ||
+                    audioPreset !== 'flat' ||
+                    dialogueBoost ||
+                    audioDelayMs > 0
                       ? 'bg-ember-500/20 text-ember-300'
                       : 'text-zinc-300 hover:text-white hover:bg-white/10'
                   }`}
-                  title="Audio Tracks & 6-Band Equalizer"
+                  title="Audio Tracks, Dialogue Boost, Sync Delay & Equalizer"
                 >
                   <AudioLines className="w-4 h-4" />
                 </button>
                 {activePanel === 'audio' && (
-                  <div className="cinema-glass-strong animate-popover-in absolute bottom-12 right-0 w-80 rounded-2xl p-4 space-y-3.5 z-50 max-h-[65vh] overflow-y-auto">
+                  <div className="cinema-glass-strong animate-popover-in absolute bottom-12 right-0 w-80 rounded-2xl p-4 space-y-3.5 z-50 max-h-[68vh] overflow-y-auto">
                     <div className="flex items-center justify-between text-xs font-semibold text-white">
                       <span className="inline-flex items-center gap-1.5">
                         <AudioLines className="w-3.5 h-3.5 text-ember-400" />
-                        Audio & 6-Band Equalizer
+                        Audio Studio
                       </span>
                       <button
                         type="button"
-                        onClick={() => applyAudioPreset('flat')}
+                        onClick={() => {
+                          applyAudioPreset('flat');
+                          setAudioDelayMs(0);
+                          setDialogueBoost(false);
+                          onUpdateSettings({ dialogueBoost: false }).catch(() => {});
+                        }}
                         className="text-[11px] text-zinc-400 hover:text-white font-normal"
                       >
                         Reset
                       </button>
                     </div>
 
-                    {/* Embedded Audio Tracks */}
+                    {/* Embedded Audio Tracks (with per-series preference memory) */}
                     {mediaInfo && mediaInfo.audioTracks.length > 1 && (
                       <div className="space-y-1 pb-2.5 border-b border-white/[0.08]">
-                        <div className="text-[10px] uppercase tracking-wider text-zinc-500">
-                          Audio Track
+                        <div className="flex items-center justify-between text-[10px] uppercase tracking-wider text-zinc-500">
+                          <span>Audio Track</span>
+                          {!isStandalone &&
+                            (series.preferredAudioLang || series.preferredAudioTitle) && (
+                              <span className="text-emerald-400 normal-case font-medium">
+                                Remembered for series
+                              </span>
+                            )}
                         </div>
                         {mediaInfo.audioTracks.map((t) => (
                           <button
@@ -3741,6 +4494,83 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
                         ))}
                       </div>
                     )}
+
+                    {/* Dialogue Boost (Loudness Leveler) */}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const next = !dialogueBoost;
+                        setDialogueBoost(next);
+                        onUpdateSettings({ dialogueBoost: next }).catch(() => {});
+                        showSeekFlash(next ? 'Dialogue Boost ON' : 'Dialogue Boost OFF');
+                      }}
+                      className={`tactile w-full p-2.5 rounded-xl border text-left flex items-center justify-between gap-2 ${
+                        dialogueBoost
+                          ? 'bg-ember-500/18 border-ember-500/50 text-ember-100'
+                          : 'bg-surface-850/90 border-white/10 text-zinc-300 hover:text-white'
+                      }`}
+                    >
+                      <div className="min-w-0">
+                        <div className="text-xs font-semibold flex items-center gap-1.5">
+                          <Mic className="w-3.5 h-3.5 text-ember-400 shrink-0" />
+                          Dialogue Boost
+                        </div>
+                        <div className="text-[10.5px] text-zinc-400 truncate mt-0.5">
+                          Lifts voices & tames loud explosions
+                        </div>
+                      </div>
+                      <span
+                        className={`text-[10px] font-bold px-2 py-0.5 rounded shrink-0 ${
+                          dialogueBoost
+                            ? 'bg-ember-500 text-white'
+                            : 'bg-white/10 text-zinc-400'
+                        }`}
+                      >
+                        {dialogueBoost ? 'ON' : 'OFF'}
+                      </span>
+                    </button>
+
+                    {/* Live Audio Sync Delay (0 .. +2000ms) */}
+                    <div className="space-y-2 pb-2.5 border-b border-white/[0.08]">
+                      <div className="flex items-center justify-between text-[11px]">
+                        <span className="text-zinc-400">Audio Sync Delay</span>
+                        <span className="font-mono text-ember-300 tabular-nums">
+                          +{audioDelayMs} ms
+                        </span>
+                      </div>
+                      <input
+                        type="range"
+                        min={0}
+                        max={2000}
+                        step={25}
+                        value={audioDelayMs}
+                        onChange={(e) => setAudioDelayMs(Number(e.target.value))}
+                        className="ember-slider w-full"
+                      />
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => setAudioDelayMs((d) => Math.max(0, d - 50))}
+                          className="tactile flex-1 py-1 rounded-lg bg-surface-850 hover:bg-surface-800 border border-white/10 text-xs font-mono text-zinc-200"
+                        >
+                          -50ms
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setAudioDelayMs(0)}
+                          className="tactile px-2.5 py-1 rounded-lg bg-surface-850 hover:bg-surface-800 border border-white/10 text-[11px] text-zinc-400"
+                        >
+                          0ms
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setAudioDelayMs((d) => Math.min(2000, d + 50))}
+                          className="tactile flex-1 py-1 rounded-lg bg-surface-850 hover:bg-surface-800 border border-white/10 text-xs font-mono text-zinc-200"
+                        >
+                          +50ms
+                        </button>
+                      </div>
+                    </div>
 
                     {/* EQ Presets */}
                     <div className="grid grid-cols-3 gap-1.5">
@@ -3787,7 +4617,7 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
                 )}
               </div>
 
-              {/* Subtitles Studio (Tracks + Sidecar Auto-Detect + Live Delay Sync + Styling) */}
+              {/* Subtitles Studio (Tracks + Sidecar Auto-Detect + Per-Series Memory + Delay + Styling) */}
               <div className="relative">
                 <button
                   type="button"
@@ -3803,12 +4633,20 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
                 </button>
                 {activePanel === 'subtitles' && (
                   <div className="cinema-glass-strong animate-popover-in absolute bottom-12 right-0 w-72 rounded-2xl p-3.5 space-y-3 z-50 max-h-[65vh] overflow-y-auto">
-                    <div className="text-xs font-semibold text-white">Subtitle Studio</div>
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-semibold text-white">Subtitle Studio</span>
+                      {!isStandalone &&
+                        (series.preferredSubLang || series.preferredSubTitle) && (
+                          <span className="text-[10px] text-emerald-400 font-medium">
+                            Remembered
+                          </span>
+                        )}
+                    </div>
 
                     <div className="space-y-0.5">
                       <button
                         type="button"
-                        onClick={() => setSelectedSubTrack(-1)}
+                        onClick={() => handleSelectSubtitle(-1)}
                         className="w-full px-2.5 py-1.5 rounded-lg text-left text-xs text-zinc-200 hover:bg-white/10 flex items-center justify-between"
                       >
                         <span>Off</span>
@@ -3823,10 +4661,7 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
                           <button
                             key={t.index}
                             type="button"
-                            onClick={() => {
-                              setSelectedSubTrack(t.index);
-                              setSubDelayMs(0);
-                            }}
+                            onClick={() => handleSelectSubtitle(t.index)}
                             className="w-full px-2.5 py-1.5 rounded-lg text-left text-xs text-zinc-200 hover:bg-white/10 flex items-center justify-between"
                           >
                             <span className="truncate">{t.title}</span>
@@ -3840,11 +4675,9 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
                         <button
                           key={sub.filePath}
                           type="button"
-                          onClick={() => {
-                            setExternalSubPath(sub.filePath);
-                            setSelectedSubTrack('external');
-                            setSubDelayMs(0);
-                          }}
+                          onClick={() =>
+                            handleSelectSubtitle('external', sub.filePath, sub.label)
+                          }
                           className="w-full px-2.5 py-1.5 rounded-lg text-left text-xs text-amber-200 hover:bg-white/10 flex items-center justify-between"
                         >
                           <span className="truncate">{sub.label}</span>
@@ -3955,7 +4788,7 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
       )}
 
       {/* Shortcuts Cheat Sheet Overlay */}
-      {showShortcuts && (
+      {!minimized && showShortcuts && (
         <ShortcutsOverlay
           seekSeconds={settings.seekSeconds}
           onClose={() => setShowShortcuts(false)}

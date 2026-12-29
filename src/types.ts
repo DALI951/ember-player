@@ -348,7 +348,26 @@ export interface EmberAPI {
   ) => Promise<RelocateResult | null>;
   rescanSeriesFolder: (
     seriesId: string
-  ) => Promise<{ series: Series; addedCount: number } | null>;
+  ) => Promise<{ series: Series; addedCount: number; introsDetected?: number } | null>;
+  autoSyncAllFolders: () => Promise<{
+    synced: Array<{
+      seriesId: string;
+      seriesTitle: string;
+      addedCount: number;
+      introsDetected: number;
+    }>;
+    totalAdded: number;
+    totalIntrosDetected: number;
+  }>;
+  searchSeriesMetadata: (
+    query: string,
+    type: 'anime' | 'series'
+  ) => Promise<MetadataSearchResult[]>;
+  applySeriesMetadata: (payload: {
+    seriesId: string;
+    item: Partial<MetadataSearchResult>;
+    overwriteTitle?: boolean;
+  }) => Promise<Series | null>;
   deleteSeries: (seriesId: string) => Promise<boolean>;
   renameSeries: (
     seriesId: string,
@@ -365,6 +384,14 @@ export interface EmberAPI {
       tags?: string[];
       notes?: string;
       customCoverPath?: string | null;
+      bannerPath?: string | null;
+      synopsis?: string;
+      year?: number | null;
+      studio?: string;
+      preferredAudioLang?: string | null;
+      preferredAudioTitle?: string | null;
+      preferredSubLang?: string | null;
+      preferredSubTitle?: string | null;
     }
   ) => Promise<Series | null>;
   saveSeriesCoverFromDataUrl: (
@@ -457,6 +484,7 @@ export interface EmberAPI {
   cancelCinemaClean: () => Promise<boolean>;
   getGpuInfo: () => Promise<{ label: string; encoder: string; isGpu: boolean }>;
   scanSeriesIntros: (seriesId: string, season?: string) => Promise<Series | null>;
+  scanSeriesOutros: (seriesId: string, season?: string) => Promise<Series | null>;
   cancelIntroScan: () => Promise<boolean>;
   updateEpisodeIntro: (
     seriesId: string,
@@ -474,7 +502,10 @@ export interface EmberAPI {
     downloadUrl: string,
     assetName?: string,
     latestVersion?: string,
-    releaseNotes?: string
+    releaseNotes?: string,
+    updateMode?: 'hot-delta' | 'full-installer',
+    patchUrl?: string,
+    manifestUrl?: string
   ) => Promise<void>;
   cancelUpdateDownload: () => Promise<boolean>;
   onTaskProgress: (cb: (progress: TaskProgress) => void) => () => void;

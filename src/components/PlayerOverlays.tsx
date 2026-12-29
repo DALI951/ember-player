@@ -208,7 +208,9 @@ export const ShortcutsOverlay: React.FC<ShortcutsOverlayProps> = ({
 }) => {
   const rows = [
     ['Space / K', 'Play / Pause'],
+    ['Hold Space / Click', '2× Fast Forward (release restores)'],
     ['Enter', 'Skip Intro / Outro (when active)'],
+    ['PageUp / PageDown', 'Previous / Next Chapter'],
     ['← / →', `Seek ±${seekSeconds}s (Shift ±5s, Ctrl ±30s)`],
     [', / .', 'Step 1 Frame Back / Forward'],
     ['↑ / ↓', 'Volume ±5% (supports 200% boost)'],
