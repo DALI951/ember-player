@@ -51,14 +51,20 @@ import {
   Maximize2,
   Mic,
   ListOrdered,
+  Globe,
+  MessageSquare,
+  Zap,
 } from 'lucide-react';
 import {
+  Anime4KMode,
   AppSettings,
   AudioPreset,
   Episode,
   MediaInfo,
+  OnlineSubtitleResult,
   Series,
   SidecarSubtitle,
+  SubtitleCue,
   VideoFilters,
   VideoPreset,
   WatermarkMode,
@@ -77,6 +83,7 @@ import {
   VIDEO_PRESET_FILTERS,
 } from '../utils/format';
 import { WatermarkCanvas } from './WatermarkCanvas';
+import { AssSubtitleLayer } from './AssSubtitleLayer';
 import { ShortcutsOverlay, StatsHud, UpNextOverlay } from './PlayerOverlays';
 
 type ActivePanel =
@@ -89,7 +96,8 @@ type ActivePanel =
   | 'picture'
   | 'bookmarks'
   | 'tools'
-  | 'speed';
+  | 'speed'
+  | 'dialogue-search';
 
 type AspectMode = 'fit' | 'fill' | 'stretch' | '16:9' | '21:9';
 
@@ -131,6 +139,7 @@ interface PlayerViewProps {
     busy?: boolean;
   } | null>;
   onCinemaCleanAll: (seriesId: string) => Promise<void>;
+  onGhostEraseSeries?: (seriesId: string, regions?: WatermarkRegion[]) => Promise<void>;
   onCancelClean: () => Promise<void>;
   onRegisterArgonHandler?: (
     handler:
@@ -245,6 +254,7 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
   onScanOutros,
   onCinemaCleanEpisode,
   onCinemaCleanAll,
+  onGhostEraseSeries,
   onCancelClean,
   onRegisterArgonHandler,
   onPlaybackStateChange,
@@ -288,13 +298,45 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [showRemaining, setShowRemaining] = useState(false);
 
-  // Video Picture & Transform state
+  // Video Picture & Transform state (+ #01 WebGL2 Anime4K Upscaler)
   const [videoPreset, setVideoPreset] = useState<VideoPreset>(settings.videoPreset || 'original');
   const [videoFilters, setVideoFilters] = useState<VideoFilters>(settings.videoFilters);
+  const [anime4kMode, setAnime4kMode] = useState<Anime4KMode>(settings.anime4kMode || 'off');
+  const [anime4kSplitCompare, setAnime4kSplitCompare] = useState<boolean>(
+    Boolean(settings.anime4kSplitCompare)
+  );
   const [aspectMode, setAspectMode] = useState<AspectMode>('fit');
   const [videoZoom, setVideoZoom] = useState(1);
   const [flipH, setFlipH] = useState(false);
   const [rotateDeg, setRotateDeg] = useState(0);
+
+  // #02 Native libass .ASS/.SSA state
+  const [assFailedForKey, setAssFailedForKey] = useState<string | null>(null);
+  const [assStatus, setAssStatus] = useState<{ active: boolean; fontCount: number }>({
+    active: false,
+    fontCount: 0,
+  });
+
+  // #07 1-Click Online Subtitle Downloader state
+  const [showOnlineSubs, setShowOnlineSubs] = useState(false);
+  const [onlineSubLang, setOnlineSubLang] = useState('en');
+  const [onlineSubResults, setOnlineSubResults] = useState<OnlineSubtitleResult[]>([]);
+  const [onlineSubLoading, setOnlineSubLoading] = useState(false);
+  const [onlineSubDownloadingId, setOnlineSubDownloadingId] = useState<string | null>(null);
+
+  // #08 Subtitle-Text Scene Search ("Find That Line" Ctrl+F) state
+  const [dialogueQuery, setDialogueQuery] = useState('');
+  const [dialogueScope, setDialogueScope] = useState<'episode' | 'series'>('episode');
+  const [dialogueHits, setDialogueHits] = useState<SubtitleCue[]>([]);
+  const [dialogueLoading, setDialogueLoading] = useState(false);
+  const dialogueInputRef = useRef<HTMLInputElement | null>(null);
+
+  // #09 AniList / MAL Auto-Scrobble state
+  const scrobbledEpIdRef = useRef<string | null>(null);
+  const [scrobbleToast, setScrobbleToast] = useState<{
+    message: string;
+    previousAnilistProgress?: number;
+  } | null>(null);
 
   // Audio EQ state
   const [audioPreset, setAudioPreset] = useState<AudioPreset>(settings.audioPreset || 'flat');
@@ -356,11 +398,28 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
     () => series.episodes.findIndex((e) => e.id === episode.id),
     [series.episodes, episode.id]
   );
-  const prevEp = epIndex > 0 ? series.episodes[epIndex - 1] : null;
-  const nextEp =
-    epIndex >= 0 && epIndex < series.episodes.length - 1
-      ? series.episodes[epIndex + 1]
-      : null;
+  const isFillerEp = (ep: Episode) =>
+    Boolean(series.skipFillers) && (ep.canonStatus === 'filler' || ep.canonStatus === 'recap');
+
+  const prevEp = useMemo(() => {
+    if (epIndex <= 0) return null;
+    if (series.skipFillers) {
+      for (let i = epIndex - 1; i >= 0; i--) {
+        if (!isFillerEp(series.episodes[i])) return series.episodes[i];
+      }
+    }
+    return series.episodes[epIndex - 1];
+  }, [series.episodes, series.skipFillers, epIndex]);
+
+  const nextEp = useMemo(() => {
+    if (epIndex < 0 || epIndex >= series.episodes.length - 1) return null;
+    if (series.skipFillers) {
+      for (let i = epIndex + 1; i < series.episodes.length; i++) {
+        if (!isFillerEp(series.episodes[i])) return series.episodes[i];
+      }
+    }
+    return series.episodes[epIndex + 1];
+  }, [series.episodes, series.skipFillers, epIndex]);
 
   const savedRegions =
     episode.watermarkOverride !== undefined ? episode.watermarkOverride : series.watermarks;
@@ -391,6 +450,59 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
   }, [settings.dialogueBoost]);
 
   useEffect(() => {
+    setAnime4kMode(settings.anime4kMode || 'off');
+  }, [settings.anime4kMode]);
+
+  useEffect(() => {
+    setAnime4kSplitCompare(Boolean(settings.anime4kSplitCompare));
+  }, [settings.anime4kSplitCompare]);
+
+  // #08 Debounced Subtitle-Text Scene Search ("Find That Line")
+  useEffect(() => {
+    if (activePanel !== 'dialogue-search') return;
+    window.setTimeout(() => dialogueInputRef.current?.focus(), 40);
+    const q = dialogueQuery.trim();
+    if (q.length < 2) {
+      setDialogueHits([]);
+      setDialogueLoading(false);
+      return;
+    }
+    let cancelled = false;
+    setDialogueLoading(true);
+    const timer = window.setTimeout(async () => {
+      try {
+        const hits =
+          dialogueScope === 'series' && !isStandalone
+            ? await window.emberAPI.searchDialogueInSeries(series.id, q)
+            : await window.emberAPI.searchDialogueInEpisode({
+                videoFilePath: episode.filePath,
+                query: q,
+                trackIndex: typeof selectedSubTrack === 'number' && selectedSubTrack >= 0 ? selectedSubTrack : undefined,
+                externalSubPath: selectedSubTrack === 'external' ? externalSubPath : null,
+              });
+        if (!cancelled) setDialogueHits(hits || []);
+      } catch {
+        if (!cancelled) setDialogueHits([]);
+      } finally {
+        if (!cancelled) setDialogueLoading(false);
+      }
+    }, 240);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [
+    activePanel,
+    dialogueQuery,
+    dialogueScope,
+    isStandalone,
+    series.id,
+    episode.filePath,
+    selectedSubTrack,
+    externalSubPath,
+  ]);
+
+  useEffect(() => {
     return () => {
       onWmEditModeChange?.(false);
     };
@@ -406,6 +518,12 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
     let cancelled = false;
     introSkippedForEpRef.current = null;
     outroSkippedForEpRef.current = null;
+    scrobbledEpIdRef.current =
+      episode.scrobbledAnilist || episode.scrobbledMal ? episode.id : null;
+    setScrobbleToast(null);
+    setAssFailedForKey(null);
+    setOnlineSubResults([]);
+    setDialogueHits([]);
     completedLoggedRef.current = episode.watched;
     setSkippedToast(null);
     setTempRegions(null);
@@ -593,7 +711,30 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
     videoVersion,
   ]);
 
-  // Compute subtitle URL
+  // Compute subtitle URL & detect whether active subtitle is native .ASS / .SSA (#02 libass)
+  const isAssTrack = useMemo(() => {
+    if (selectedSubTrack === 'external' && externalSubPath) {
+      return /\.(ass|ssa)$/i.test(externalSubPath);
+    }
+    if (typeof selectedSubTrack === 'number' && selectedSubTrack >= 0) {
+      const tr = mediaInfo?.subtitleTracks.find((t) => t.index === selectedSubTrack);
+      return Boolean(tr && /^(ass|ssa)$/i.test(tr.codec || ''));
+    }
+    return false;
+  }, [selectedSubTrack, externalSubPath, mediaInfo?.subtitleTracks]);
+
+  const assKey = `${episode.id}:${String(selectedSubTrack)}:${externalSubPath || ''}:s=${
+    useStream ? streamOffset : 0
+  }`;
+  const useNativeAss =
+    !minimized &&
+    !isFileMissing &&
+    settings.nativeAssEnabled !== false &&
+    isAssTrack &&
+    assFailedForKey !== assKey;
+
+  const assTimeOffsetSec = (useStream ? streamOffset : 0) - subDelayMs / 1000;
+
   const subtitleUrl = useMemo(() => {
     if (!serverPort) return undefined;
     if (selectedSubTrack === 'external' && externalSubPath) {
@@ -1663,6 +1804,33 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
       durationRef.current = v.duration;
     }
 
+    // #09 2-Way AniList & MyAnimeList Auto-Scrobble at 85% watched
+    if (
+      !isStandalone &&
+      scrobbledEpIdRef.current !== episode.id &&
+      durationRef.current > 30 &&
+      actualTime / durationRef.current >= 0.85 &&
+      settings.tracker?.autoScrobble !== false &&
+      (settings.tracker?.anilistToken || settings.tracker?.malAccessToken)
+    ) {
+      scrobbledEpIdRef.current = episode.id;
+      window.emberAPI
+        .scrobbleEpisode({ seriesId: series.id, episodeId: episode.id })
+        .then((res) => {
+          if (res?.series) onSeriesUpdated(res.series);
+          if (res?.syncedAnilist || res?.syncedMal) {
+            setScrobbleToast({
+              message: res.message,
+              previousAnilistProgress: res.previousAnilistProgress,
+            });
+            window.setTimeout(() => {
+              setScrobbleToast((cur) => (cur?.message === res.message ? null : cur));
+            }, 7000);
+          }
+        })
+        .catch(() => {});
+    }
+
     // Track episode completion once when reaching 92%
     if (
       !isStandalone &&
@@ -2235,6 +2403,54 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
     }
   };
 
+  // #07 1-Click Built-In Online Subtitle Search & Download
+  const handleSearchOnlineSubs = async () => {
+    if (onlineSubLoading) return;
+    setOnlineSubLoading(true);
+    try {
+      const results = await window.emberAPI.searchOnlineSubtitles({
+        filePath: episode.filePath,
+        seriesTitle: series.title,
+        episodeNumber: episode.episodeNumber,
+        season: episode.season,
+        language: onlineSubLang,
+      });
+      setOnlineSubResults(results || []);
+      if (!results || results.length === 0) {
+        onNotify?.('No matching online subtitles found for this episode/language.');
+      }
+    } catch (err: any) {
+      onNotify?.(`Online subtitle search failed: ${err?.message || 'Network error'}`);
+    } finally {
+      setOnlineSubLoading(false);
+    }
+  };
+
+  const handleDownloadOnlineSub = async (item: OnlineSubtitleResult) => {
+    if (onlineSubDownloadingId) return;
+    setOnlineSubDownloadingId(item.id);
+    try {
+      const res = await window.emberAPI.downloadOnlineSubtitle({
+        result: item,
+        videoFilePath: episode.filePath,
+      });
+      if (res?.filePath) {
+        const refreshed = await window.emberAPI
+          .findSidecarSubtitles(episode.filePath)
+          .catch(() => sidecarSubs);
+        setSidecarSubs(refreshed);
+        const label = res.filePath.split(/[\\/]/).pop() || item.fileName;
+        handleSelectSubtitle('external', res.filePath, label);
+        showSeekFlash('Subtitle Applied!');
+        onNotify?.(`Downloaded & applied "${label}"`);
+      }
+    } catch (err: any) {
+      onNotify?.(`Subtitle download failed: ${err?.message || 'Could not download'}`);
+    } finally {
+      setOnlineSubDownloadingId(null);
+    }
+  };
+
   // Drag-and-drop subtitle directly onto player
   const handleDropSubtitle = async (e: React.DragEvent) => {
     const files = Array.from(e.dataTransfer.files);
@@ -2259,7 +2475,13 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
     const onKeyDown = (e: KeyboardEvent) => {
       const tag = (e.target as HTMLElement)?.tagName;
       if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
-      if (e.ctrlKey && e.key.toLowerCase() === 'k') return; // handled globally
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') return; // handled globally
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'f') {
+        e.preventDefault();
+        setActivePanel('dialogue-search');
+        setControlsVisible(true);
+        return;
+      }
 
       switch (e.key) {
         case ' ':
@@ -2691,7 +2913,7 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
           onEnded={handleEnded}
           className={`${videoAspectClass} relative z-[2] transition-transform duration-200`}
         >
-          {subtitleUrl && (
+          {subtitleUrl && !useNativeAss && (
             <track
               key={subtitleUrl}
               kind="subtitles"
@@ -2703,17 +2925,37 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
           )}
         </video>
 
-        {/* Live WebGL Watermark Remover + Interactive Box Editor */}
+        {/* Unified WebGL2 GPU Engine: Ghost Erase Watermark Removal + Anime4K Upscaler */}
         {!isFileMissing && (
           <WatermarkCanvas
             videoRef={videoRef}
+            serverPort={serverPort}
             regions={activeRegions}
             enabled={wmEnabled}
             mode={wmMode}
+            anime4kMode={minimized ? 'off' : anime4kMode}
+            anime4kSplitCompare={!minimized && anime4kSplitCompare}
+            videoFilterCss={videoFilterCss}
+            videoTransformCss={videoTransformCss}
             editMode={wmEditMode}
             currentTime={currentTime}
             onChangeRegions={handleChangeRegions}
             onDraggingChange={setIsDraggingWm}
+          />
+        )}
+
+        {/* #02 True Native .ASS / .SSA Typesetting Layer (libass WASM) */}
+        {useNativeAss && (
+          <AssSubtitleLayer
+            videoRef={videoRef}
+            serverPort={serverPort}
+            videoFilePath={episode.filePath}
+            trackIndex={typeof selectedSubTrack === 'number' && selectedSubTrack >= 0 ? selectedSubTrack : undefined}
+            externalSubPath={selectedSubTrack === 'external' ? externalSubPath : null}
+            timeOffsetSeconds={assTimeOffsetSec}
+            enabled={useNativeAss}
+            onStatusChange={(active, fontCount) => setAssStatus({ active, fontCount })}
+            onFallbackToVtt={() => setAssFailedForKey(assKey)}
           />
         )}
 
@@ -2889,6 +3131,37 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
           </div>
         )}
 
+        {/* #09 AniList / MAL Auto-Scrobble Toast with Undo */}
+        {!minimized && !wmEditMode && scrobbleToast && (
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="cinema-glass-strong animate-slide-right-in absolute bottom-44 right-7 z-30 flex items-center gap-3 px-4 py-2.5 rounded-xl border border-sky-500/35 text-xs text-sky-100"
+          >
+            <CheckCircle2 className="w-4 h-4 text-sky-400 shrink-0" />
+            <span>{scrobbleToast.message}</span>
+            {typeof scrobbleToast.previousAnilistProgress === 'number' && (
+              <button
+                type="button"
+                onClick={async () => {
+                  const prev = scrobbleToast.previousAnilistProgress!;
+                  setScrobbleToast(null);
+                  const res = await window.emberAPI.scrobbleEpisode({
+                    seriesId: series.id,
+                    episodeId: episode.id,
+                    overrideEpisodeNumber: prev,
+                  });
+                  if (res?.series) onSeriesUpdated(res.series);
+                  onNotify?.(`Reverted AniList progress back to Ep ${prev}`);
+                }}
+                className="tactile inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-sky-500/20 hover:bg-sky-500/35 text-sky-200 font-medium"
+              >
+                <Undo2 className="w-3 h-3" />
+                Undo
+              </button>
+            )}
+          </div>
+        )}
+
         {/* FLOATING IN-APP MINI-PLAYER OVERLAY */}
         {minimized && (
           <div
@@ -3049,6 +3322,23 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
                 {sleepOnEpEnd ? 'Sleep: Ep End' : `${sleepRemainingMin}m`}
               </button>
             )}
+
+            {/* #08 Find That Line (Subtitle Dialogue Search Ctrl+F) */}
+            <button
+              type="button"
+              onClick={() => togglePanel('dialogue-search')}
+              className={`tactile inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl text-xs font-medium border ${
+                activePanel === 'dialogue-search'
+                  ? 'bg-ember-500 text-white border-ember-400'
+                  : dialogueHits.length > 0
+                  ? 'bg-sky-500/20 text-sky-200 border-sky-500/40'
+                  : 'cinema-glass text-zinc-200 hover:text-white'
+              }`}
+              title="Find That Line — Search Subtitle Dialogue (Ctrl+F)"
+            >
+              <MessageSquare className="w-3.5 h-3.5" />
+              <span className="hidden xl:inline">Find Line</span>
+            </button>
 
             {/* Watermark Studio */}
             <button
@@ -3211,11 +3501,58 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
           <button
             type="button"
             onClick={enterWmEditMode}
-            className="cinema-btn-primary w-full inline-flex items-center justify-center gap-2 px-3 py-2.5 rounded-xl text-white text-xs font-semibold"
+            className="tactile w-full inline-flex items-center justify-center gap-2 px-3 py-2 rounded-xl bg-surface-850 hover:bg-surface-800 border border-white/10 text-zinc-200 text-xs font-semibold"
           >
-            <Crosshair className="w-3.5 h-3.5" />
-            {activeRegions.length > 0 ? 'Change Watermark Box' : 'Select Watermark Area'}
+            <Crosshair className="w-3.5 h-3.5 text-ember-400" />
+            {activeRegions.length > 0 ? 'Adjust Watermark Box' : 'Select Watermark Box (Optional)'}
           </button>
+
+          {/* #1 PRIORITY: Instant <=5s Invisible Whole-Anime Ghost Erase */}
+          {!isStandalone && onGhostEraseSeries && (
+            <button
+              type="button"
+              disabled={isCleaning || isFileMissing}
+              onClick={async () => {
+                await onGhostEraseSeries(
+                  series.id,
+                  activeRegions.some((r) => r.enabled) ? activeRegions : undefined
+                );
+                setTempRegions(null);
+              }}
+              className="w-full inline-flex items-center justify-center gap-2 px-3 py-2.5 rounded-xl bg-gradient-to-r from-emerald-600 to-teal-500 hover:from-emerald-500 hover:to-teal-400 text-white text-xs font-bold shadow-lg shadow-emerald-600/30 disabled:opacity-45 transition-all"
+              title="Calibrates exact per-pixel watermark alpha matte in <5 seconds and removes the watermark invisibly across ALL episodes in real time (zero blur!)"
+            >
+              {isCleaning ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              ) : (
+                <Wand2 className="w-3.5 h-3.5" />
+              )}
+              {isCleaning
+                ? 'Calibrating Ghost Matte…'
+                : activeRegions.some((r) => r.enabled && r.matte?.mattePath)
+                ? 'Recalibrate Ghost Erase (<5s)'
+                : 'Ghost Erase Whole Anime (<5s)'}
+            </button>
+          )}
+
+          {/* Active Ghost Matte Telemetry Card */}
+          {(() => {
+            const matteRegion = activeRegions.find((r) => r.enabled && r.matte?.mattePath);
+            if (!matteRegion?.matte) return null;
+            const m = matteRegion.matte;
+            return (
+              <div className="px-2.5 py-2 rounded-xl bg-emerald-500/12 border border-emerald-500/30 text-[10.5px] text-emerald-200 space-y-0.5">
+                <div className="flex items-center justify-between font-semibold text-emerald-300">
+                  <span>Ghost Matte Active • Auto-Gate ON</span>
+                  <span className="font-mono">{(m.elapsedMs / 1000).toFixed(1)}s</span>
+                </div>
+                <div className="text-emerald-200/80">
+                  {Math.round(m.translucentRatio * 100)}% exact inverse-alpha pixel restore •{' '}
+                  {m.sampleCount} frames calibrated
+                </div>
+              </div>
+            );
+          })()}
 
           {!isStandalone && (
             <div className="p-2.5 rounded-xl bg-surface-850/90 border border-white/[0.08] space-y-1.5">
@@ -3259,11 +3596,12 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
 
           <div>
             <div className="text-[11px] text-zinc-400 mb-1.5">WebGL Removal Mode</div>
-            <div className="grid grid-cols-3 gap-1.5">
+            <div className="grid grid-cols-4 gap-1">
               {(
                 [
+                  { id: 'ghost', label: 'Ghost' },
                   { id: 'inpaint', label: 'Inpaint' },
-                  { id: 'blur', label: 'Soft Blur' },
+                  { id: 'blur', label: 'Blur' },
                   { id: 'patch', label: 'Patch' },
                 ] as const
               ).map((m) => (
@@ -3277,9 +3615,11 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
                       m.id
                     )
                   }
-                  className={`tactile py-1.5 rounded-lg text-xs font-medium border ${
+                  className={`tactile py-1.5 rounded-lg text-[11px] font-medium border ${
                     wmMode === m.id
-                      ? 'bg-ember-500/20 border-ember-500 text-ember-200'
+                      ? m.id === 'ghost'
+                        ? 'bg-emerald-500/20 border-emerald-500 text-emerald-200'
+                        : 'bg-ember-500/20 border-ember-500 text-ember-200'
                       : 'bg-surface-850 border-white/10 text-zinc-400 hover:text-white'
                   }`}
                 >
@@ -3578,6 +3918,63 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
             >
               <X className="w-4 h-4" />
             </button>
+          </div>
+
+          {/* #01 Real-Time WebGL2 Anime4K Upscaler */}
+          <div className="p-2.5 rounded-xl bg-surface-850/90 border border-white/[0.08] space-y-2">
+            <div className="flex items-center justify-between">
+              <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-ember-300">
+                <Zap className="w-3.5 h-3.5 text-ember-400" />
+                WebGL2 Anime4K Upscaler
+              </span>
+              {anime4kMode !== 'off' && (
+                <span className="px-1.5 py-0.5 rounded bg-ember-500/25 text-ember-200 text-[9.5px] font-mono font-bold uppercase">
+                  {anime4kMode}
+                </span>
+              )}
+            </div>
+            <div className="grid grid-cols-4 gap-1">
+              {(
+                [
+                  { id: 'off', label: 'Off' },
+                  { id: 'fast', label: 'Fast' },
+                  { id: 'hq', label: 'HQ 4K' },
+                  { id: 'dehalo', label: 'De-Halo' },
+                ] as const
+              ).map((m) => (
+                <button
+                  key={m.id}
+                  type="button"
+                  onClick={() => {
+                    setAnime4kMode(m.id);
+                    onUpdateSettings({ anime4kMode: m.id }).catch(() => {});
+                    showSeekFlash(m.id === 'off' ? 'Anime4K OFF' : `Anime4K: ${m.label}`);
+                  }}
+                  className={`tactile py-1.5 rounded-lg text-[10.5px] font-semibold border ${
+                    anime4kMode === m.id
+                      ? 'bg-ember-500/25 border-ember-500 text-ember-100'
+                      : 'bg-surface-900 border-white/10 text-zinc-400 hover:text-white'
+                  }`}
+                >
+                  {m.label}
+                </button>
+              ))}
+            </div>
+            {anime4kMode !== 'off' && (
+              <label className="flex items-center justify-between pt-1 text-[11px] text-zinc-300 cursor-pointer">
+                <span>Live Split Compare (Orig | 4K)</span>
+                <input
+                  type="checkbox"
+                  checked={anime4kSplitCompare}
+                  onChange={(e) => {
+                    const next = e.target.checked;
+                    setAnime4kSplitCompare(next);
+                    onUpdateSettings({ anime4kSplitCompare: next }).catch(() => {});
+                  }}
+                  className="accent-ember-500"
+                />
+              </label>
+            )}
           </div>
 
           {/* 1-Click Color Presets */}
@@ -4109,6 +4506,118 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
         </div>
       )}
 
+      {/* 7) #08 SUBTITLE-TEXT SCENE SEARCH ("FIND THAT LINE" — Ctrl+F) */}
+      {!minimized && !wmEditMode && activePanel === 'dialogue-search' && (
+        <div
+          onClick={(e) => e.stopPropagation()}
+          className="cinema-glass-strong animate-popover-in absolute top-16 right-5 z-40 w-96 rounded-2xl p-4 space-y-3 max-h-[72vh] flex flex-col"
+        >
+          <div className="flex items-center justify-between">
+            <div className="flex items-center gap-2 text-sm font-semibold text-white">
+              <MessageSquare className="w-4 h-4 text-sky-400" />
+              Find That Line
+              <kbd className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-white/10 text-zinc-300">
+                Ctrl+F
+              </kbd>
+            </div>
+            <button
+              type="button"
+              onClick={() => setActivePanel(null)}
+              className="text-zinc-400 hover:text-white"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+
+          <div className="flex items-center gap-2">
+            <div className="relative flex-1">
+              <Search className="w-3.5 h-3.5 text-zinc-500 absolute left-2.5 top-1/2 -translate-y-1/2" />
+              <input
+                ref={dialogueInputRef}
+                type="text"
+                value={dialogueQuery}
+                onChange={(e) => setDialogueQuery(e.target.value)}
+                placeholder="Type any quote or word..."
+                className="w-full pl-8 pr-3 py-2 rounded-xl bg-surface-900 border border-white/10 text-xs text-white placeholder-zinc-500 focus:outline-none focus:border-sky-500"
+              />
+            </div>
+            {!isStandalone && series.episodes.length > 1 && (
+              <div className="flex items-center p-0.5 rounded-xl bg-surface-900 border border-white/10 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => setDialogueScope('episode')}
+                  className={`px-2 py-1 rounded-lg text-[10.5px] font-medium ${
+                    dialogueScope === 'episode'
+                      ? 'bg-sky-500 text-white'
+                      : 'text-zinc-400 hover:text-white'
+                  }`}
+                >
+                  Ep
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setDialogueScope('series')}
+                  className={`px-2 py-1 rounded-lg text-[10.5px] font-medium ${
+                    dialogueScope === 'series'
+                      ? 'bg-sky-500 text-white'
+                      : 'text-zinc-400 hover:text-white'
+                  }`}
+                >
+                  Series
+                </button>
+              </div>
+            )}
+          </div>
+
+          <div className="flex-1 overflow-y-auto space-y-1.5 min-h-[120px]">
+            {dialogueLoading ? (
+              <div className="py-8 flex items-center justify-center gap-2 text-xs text-zinc-400">
+                <Loader2 className="w-4 h-4 animate-spin text-sky-400" />
+                Searching subtitle dialogue…
+              </div>
+            ) : dialogueQuery.trim().length < 2 ? (
+              <div className="py-6 text-center text-xs text-zinc-500">
+                Enter at least 2 characters to search spoken lines across subtitles and jump straight to the exact second.
+              </div>
+            ) : dialogueHits.length === 0 ? (
+              <div className="py-6 text-center text-xs text-zinc-500">
+                No dialogue matches for "{dialogueQuery}".
+              </div>
+            ) : (
+              dialogueHits.map((hit, idx) => (
+                <button
+                  key={`${hit.episodeId || episode.id}-${hit.start}-${idx}`}
+                  type="button"
+                  onClick={() => {
+                    if (hit.episodeId && hit.episodeId !== episode.id) {
+                      const target = series.episodes.find((e) => e.id === hit.episodeId);
+                      if (target) {
+                        onSelectEpisode(target, hit.start);
+                        setActivePanel(null);
+                      }
+                    } else {
+                      seekTo(hit.start);
+                    }
+                  }}
+                  className="w-full text-left p-2.5 rounded-xl bg-surface-850/85 hover:bg-surface-800 border border-white/[0.06] hover:border-sky-500/40 transition-colors space-y-1"
+                >
+                  <div className="flex items-center justify-between gap-2 text-[10.5px] font-mono">
+                    <span className="text-sky-300 font-bold tabular-nums">
+                      {hit.episodeNumber ? `EP ${String(hit.episodeNumber).padStart(2, '0')} • ` : ''}
+                      {formatTime(hit.start)}
+                    </span>
+                    <span className="text-zinc-500">Jump →</span>
+                  </div>
+                  <div className="text-xs text-zinc-100 leading-snug line-clamp-2">
+                    {hit.text}
+                  </div>
+                </button>
+              ))
+            )}
+          </div>
+        </div>
+      )}
+
       {/* ====================================================================
           BOTTOM FLOATING CINEMA DOCK
          ==================================================================== */}
@@ -4246,6 +4755,28 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
                     />
                   );
                 })}
+
+                {/* #08 Dialogue Search Hit Pins */}
+                {duration > 0 &&
+                  dialogueHits
+                    .filter((h) => !h.episodeId || h.episodeId === episode.id)
+                    .slice(0, 40)
+                    .map((hit, idx) => {
+                      const pct = Math.max(0, Math.min(100, (hit.start / duration) * 100));
+                      return (
+                        <button
+                          key={`dhit-${idx}-${hit.start}`}
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            seekTo(hit.start);
+                          }}
+                          style={{ left: `${pct}%` }}
+                          title={`"${hit.text}" (${formatTime(hit.start)})`}
+                          className="absolute top-1/2 -translate-y-1/2 -translate-x-1/2 w-2 h-2 rounded-full bg-sky-300 ring-2 ring-sky-500/80 hover:scale-150 transition-transform z-[11]"
+                        />
+                      );
+                    })}
               </div>
             </div>
           </div>
@@ -4634,7 +5165,14 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
                 {activePanel === 'subtitles' && (
                   <div className="cinema-glass-strong animate-popover-in absolute bottom-12 right-0 w-72 rounded-2xl p-3.5 space-y-3 z-50 max-h-[65vh] overflow-y-auto">
                     <div className="flex items-center justify-between gap-2">
-                      <span className="text-xs font-semibold text-white">Subtitle Studio</span>
+                      <div className="flex items-center gap-1.5">
+                        <span className="text-xs font-semibold text-white">Subtitle Studio</span>
+                        {useNativeAss && assStatus.active && (
+                          <span className="px-1.5 py-0.5 rounded bg-emerald-500/20 border border-emerald-500/35 text-[9.5px] font-bold text-emerald-300">
+                            libass{assStatus.fontCount > 0 ? ` • ${assStatus.fontCount}f` : ''}
+                          </span>
+                        )}
+                      </div>
                       {!isStandalone &&
                         (series.preferredSubLang || series.preferredSubTitle) && (
                           <span className="text-[10px] text-emerald-400 font-medium">
@@ -4642,6 +5180,20 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
                           </span>
                         )}
                     </div>
+
+                    {isAssTrack && (
+                      <label className="flex items-center justify-between px-2.5 py-1.5 rounded-xl bg-surface-850/90 border border-white/[0.08] text-[11px] text-zinc-200 cursor-pointer">
+                        <span>Native .ASS Typesetting (libass)</span>
+                        <input
+                          type="checkbox"
+                          checked={settings.nativeAssEnabled !== false}
+                          onChange={(e) =>
+                            onUpdateSettings({ nativeAssEnabled: e.target.checked })
+                          }
+                          className="accent-ember-500"
+                        />
+                      </label>
+                    )}
 
                     <div className="space-y-0.5">
                       <button
@@ -4695,7 +5247,88 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
                       >
                         + Load External (.srt / .ass / .vtt)
                       </button>
+
+                      {/* #07 1-Click Built-In Online Subtitle Downloader */}
+                      <button
+                        type="button"
+                        onClick={() => setShowOnlineSubs((v) => !v)}
+                        className="w-full px-2.5 py-1.5 rounded-lg text-left text-xs text-sky-300 hover:bg-white/10 font-medium flex items-center justify-between"
+                      >
+                        <span className="inline-flex items-center gap-1.5">
+                          <Globe className="w-3.5 h-3.5" />
+                          Find Subtitles Online
+                        </span>
+                        <span className="text-[10px] text-zinc-400">
+                          {showOnlineSubs ? 'Hide' : 'Open'}
+                        </span>
+                      </button>
                     </div>
+
+                    {showOnlineSubs && (
+                      <div className="pt-2 border-t border-white/[0.08] space-y-2">
+                        <div className="flex items-center gap-1.5">
+                          <select
+                            value={onlineSubLang}
+                            onChange={(e) => setOnlineSubLang(e.target.value)}
+                            className="px-2 py-1.5 rounded-lg bg-surface-850 border border-white/10 text-[11px] text-zinc-200 focus:outline-none focus:border-sky-500"
+                          >
+                            <option value="en">English</option>
+                            <option value="ar">Arabic</option>
+                            <option value="ja">Japanese</option>
+                            <option value="fr">French</option>
+                            <option value="es">Spanish</option>
+                            <option value="de">German</option>
+                            <option value="pt">Portuguese</option>
+                          </select>
+                          <button
+                            type="button"
+                            disabled={onlineSubLoading}
+                            onClick={handleSearchOnlineSubs}
+                            className="flex-1 py-1.5 rounded-lg bg-sky-500/20 hover:bg-sky-500/35 border border-sky-500/40 text-sky-200 text-[11px] font-semibold inline-flex items-center justify-center gap-1.5 disabled:opacity-50"
+                          >
+                            {onlineSubLoading ? (
+                              <Loader2 className="w-3 h-3 animate-spin" />
+                            ) : (
+                              <Search className="w-3 h-3" />
+                            )}
+                            {onlineSubLoading ? 'Searching…' : 'Search'}
+                          </button>
+                        </div>
+
+                        {onlineSubResults.length > 0 && (
+                          <div className="max-h-36 overflow-y-auto space-y-1 pr-0.5">
+                            {onlineSubResults.map((item) => (
+                              <div
+                                key={item.id}
+                                className="p-2 rounded-lg bg-surface-850/90 border border-white/[0.06] flex items-center justify-between gap-2"
+                              >
+                                <div className="min-w-0 flex-1">
+                                  <div className="text-[11px] text-zinc-100 truncate">
+                                    {item.fileName}
+                                  </div>
+                                  <div className="text-[9.5px] text-zinc-400 font-mono uppercase">
+                                    {item.provider} • .{item.format}
+                                    {item.hearingImpaired ? ' • HI' : ''}
+                                  </div>
+                                </div>
+                                <button
+                                  type="button"
+                                  disabled={Boolean(onlineSubDownloadingId)}
+                                  onClick={() => handleDownloadOnlineSub(item)}
+                                  className="shrink-0 px-2 py-1 rounded-md bg-ember-500/25 hover:bg-ember-500/40 border border-ember-500/45 text-ember-100 text-[10.5px] font-semibold disabled:opacity-50"
+                                >
+                                  {onlineSubDownloadingId === item.id ? (
+                                    <Loader2 className="w-3 h-3 animate-spin" />
+                                  ) : (
+                                    'Apply'
+                                  )}
+                                </button>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    )}
 
                     {/* Live Subtitle Timing Delay */}
                     <div className="pt-2.5 border-t border-white/[0.08] space-y-2">

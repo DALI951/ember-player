@@ -50,6 +50,7 @@ export const AssSubtitleLayer: React.FC<AssSubtitleLayerProps> = ({
 
     let cancelled = false;
     let localInstance: JASSUB | null = null;
+    let workerBlobUrl: string | null = null;
 
     const boot = async () => {
       try {
@@ -59,28 +60,64 @@ export const AssSubtitleLayer: React.FC<AssSubtitleLayerProps> = ({
           externalSubPath,
         });
 
-        // Fetch embedded MKV font attachments (.ttf / .otf / .woff) in parallel
+        // Fetch embedded MKV font attachments (.ttf / .otf / .woff) + HTTP JASSUB asset manifest on file://
         let fonts: string[] = [];
+        let fileModeOpts: {
+          workerUrl?: string;
+          wasmUrl?: string;
+          modernWasmUrl?: string;
+          wasmWorkerUrl?: string;
+          modernWasmWorkerUrl?: string;
+          availableFonts?: Record<string, string>;
+        } = {};
+
+        const tasks: Array<Promise<void>> = [];
         if (videoFilePath && /\.mkv$/i.test(videoFilePath)) {
-          try {
-            const resp = await fetch(getMkvFontsUrl(serverPort, videoFilePath));
-            if (resp.ok) {
-              const json = await resp.json();
-              if (Array.isArray(json?.fonts)) fonts = json.fonts;
-            }
-          } catch {
-            // proceed with Windows local fonts + fallback Liberation Sans
-          }
+          tasks.push(
+            fetch(getMkvFontsUrl(serverPort, videoFilePath))
+              .then((r) => (r.ok ? r.json() : null))
+              .then((json) => {
+                if (Array.isArray(json?.fonts)) fonts = json.fonts;
+              })
+              .catch(() => {})
+          );
         }
+
+        if (window.location.protocol === 'file:') {
+          tasks.push(
+            fetch(`http://127.0.0.1:${serverPort}/jassub-assets`)
+              .then((r) => (r.ok ? r.json() : null))
+              .then((manifest) => {
+                if (manifest?.workerUrl) {
+                  workerBlobUrl = URL.createObjectURL(
+                    new Blob([`import ${JSON.stringify(manifest.workerUrl)};`], {
+                      type: 'text/javascript',
+                    })
+                  );
+                  fileModeOpts = {
+                    workerUrl: workerBlobUrl,
+                    modernWasmUrl: manifest.modernWasmUrl,
+                    wasmUrl: manifest.wasmUrl,
+                    modernWasmWorkerUrl: manifest.modernWasmWorkerUrl,
+                    wasmWorkerUrl: manifest.wasmWorkerUrl,
+                    availableFonts: manifest.defaultFontUrl
+                      ? { 'liberation sans': manifest.defaultFontUrl }
+                      : undefined,
+                  };
+                }
+              })
+              .catch(() => {})
+          );
+        }
+
+        await Promise.all(tasks);
         if (cancelled) return;
 
         // Fresh canvas element ensures OffscreenCanvas transferControlToOffscreen never collides
         const subCanvas = document.createElement('canvas');
-        subCanvas.className = 'w-full h-full pointer-events-none';
+        subCanvas.className = 'pointer-events-none';
         subCanvas.style.position = 'absolute';
-        subCanvas.style.inset = '0';
-        subCanvas.style.width = '100%';
-        subCanvas.style.height = '100%';
+        subCanvas.style.pointerEvents = 'none';
         canvas.replaceWith(subCanvas);
         canvasRef.current = subCanvas;
 
@@ -89,6 +126,7 @@ export const AssSubtitleLayer: React.FC<AssSubtitleLayerProps> = ({
           canvas: subCanvas,
           subUrl,
           fonts,
+          ...fileModeOpts,
           timeOffset: timeOffsetSeconds,
           prescaleFactor: 1.0,
           prescaleHeightLimit: 1080,
@@ -124,6 +162,10 @@ export const AssSubtitleLayer: React.FC<AssSubtitleLayerProps> = ({
       }
       if (toDestroy) {
         toDestroy.destroy().catch(() => {});
+      }
+      if (workerBlobUrl) {
+        URL.revokeObjectURL(workerBlobUrl);
+        workerBlobUrl = null;
       }
       onStatusChange?.(false, 0);
     };

@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Upload } from 'lucide-react';
+import { Gamepad2, Upload } from 'lucide-react';
 import {
   AppSettings,
   Episode,
@@ -23,6 +23,8 @@ import { CommandPalette } from './components/CommandPalette';
 import { BookmarksView } from './components/BookmarksView';
 import { StatsView } from './components/StatsView';
 import { TaskDetailsModal } from './components/TaskDetailsModal';
+import { PhoneRemoteModal } from './components/PhoneRemoteModal';
+import { useGamepadNav } from './hooks/useGamepadNav';
 
 type ViewState =
   | { kind: 'nav'; section: NavSection }
@@ -37,7 +39,7 @@ const FALLBACK_SETTINGS: AppSettings = {
   autoPlayNext: true,
   upNextCountdownSeconds: 10,
   defaultVolume: 0.9,
-  watermarkDefaultMode: 'inpaint',
+  watermarkDefaultMode: 'ghost',
   introScanMaxMinutes: 6,
   theme: 'ember',
   ambilightEnabled: true,
@@ -61,11 +63,15 @@ const FALLBACK_SETTINGS: AppSettings = {
     warmth: 0,
     sharpen: 0,
   },
+  anime4kMode: 'off',
+  anime4kSplitCompare: false,
+  nativeAssEnabled: true,
+  gamepadModeEnabled: true,
 };
 
 export const App: React.FC = () => {
   const [serverPort, setServerPort] = useState(0);
-  const [appVersion, setAppVersion] = useState('2.5.0');
+  const [appVersion, setAppVersion] = useState('2.6.0');
   const [seriesList, setSeriesList] = useState<Series[]>([]);
   const [watchHistory, setWatchHistory] = useState<WatchHistoryDay[]>([]);
   const [fileHealth, setFileHealth] = useState<Record<string, SeriesFileHealth>>({});
@@ -86,6 +92,8 @@ export const App: React.FC = () => {
     rootFolder?: string;
   } | null>(null);
   const [showSettings, setShowSettings] = useState(false);
+  const [showPhoneRemote, setShowPhoneRemote] = useState(false);
+  const [remoteEnabled, setRemoteEnabled] = useState(false);
   const [showCommandPalette, setShowCommandPalette] = useState(false);
   const [settingsSeriesId, setSettingsSeriesId] = useState<string | null>(null);
 
@@ -199,7 +207,8 @@ export const App: React.FC = () => {
       window.emberAPI.getAppVersion(),
       window.emberAPI.checkLibraryHealth(),
       window.emberAPI.isAlwaysOnTop(),
-    ]).then(([port, lib, ver, health, pin]) => {
+      window.emberAPI.getPhoneRemoteStatus().catch(() => null),
+    ]).then(([port, lib, ver, health, pin, remoteStatus]) => {
       setServerPort(port);
       setSeriesList(lib.series);
       setSettings(lib.settings);
@@ -207,6 +216,7 @@ export const App: React.FC = () => {
       setAppVersion(ver);
       setFileHealth(health);
       setAlwaysOnTop(pin);
+      if (remoteStatus) setRemoteEnabled(Boolean(remoteStatus.enabled));
       window.emberAPI.argonNotifyReady();
     });
 
@@ -546,6 +556,8 @@ export const App: React.FC = () => {
       tags?: string[];
       notes?: string;
       customCoverPath?: string | null;
+      skipFillers?: boolean;
+      spoilerShield?: boolean;
     }
   ) => {
     const updated = await window.emberAPI.updateSeriesMetadata(seriesId, patch);
@@ -697,6 +709,48 @@ export const App: React.FC = () => {
     if (stopped) showToast('Stopping intro scan...');
   };
 
+  const handleGhostEraseSeries = async (
+    seriesId: string,
+    regions?: WatermarkRegion[]
+  ) => {
+    if (cleanLockRef.current) {
+      showToast('A watermark calibration or clean job is already running.');
+      return;
+    }
+    cleanLockRef.current = true;
+    setIsCleaning(true);
+    try {
+      const res = await window.emberAPI.ghostEraseSeries(seriesId, regions);
+      if (res?.busy) {
+        showToast('A watermark job is already running.');
+        return;
+      }
+      if (res?.cancelled) {
+        showToast('Ghost Erase cancelled.');
+        return;
+      }
+      if (res?.series) {
+        replaceSeriesInState(res.series);
+        const sec = ((res.elapsedMs || 0) / 1000).toFixed(1);
+        const count = res.count || 0;
+        if (count > 0) {
+          showToast(
+            `Ghost Erase active in ${sec}s (${count} watermark${count > 1 ? 's' : ''} erased across all ${res.series.episodes.length} episodes!)`
+          );
+        } else {
+          showToast(
+            'No static corner watermark detected — draw a box in Watermark Studio and click Ghost Erase.'
+          );
+        }
+      }
+    } catch (err: any) {
+      showToast(`Ghost Erase failed: ${err?.message || 'Error'}`);
+    } finally {
+      cleanLockRef.current = false;
+      setIsCleaning(false);
+    }
+  };
+
   const handleCinemaCleanAll = async (
     seriesId: string,
     replaceOriginal = true,
@@ -841,6 +895,12 @@ export const App: React.FC = () => {
   const isPlayerFullScreenView = Boolean(activePlayback && !isMiniPlayer);
   const isPlayerView = isPlayerFullScreenView;
   const showSidebar = !isPlayerFullScreenView && !isFullscreen;
+
+  // #16b Automatic 10-Foot Gamepad / Controller TV Mode
+  const gamepad = useGamepadNav({
+    enabled: settings.gamepadModeEnabled ?? true,
+    isPlayerOpen: isPlayerFullScreenView,
+  });
 
   // Report live view & playback state to Argon Bridge in main process
   useEffect(() => {
@@ -1140,6 +1200,8 @@ export const App: React.FC = () => {
         onInstallUpdate={handleInstallUpdate}
         alwaysOnTop={alwaysOnTop}
         onToggleAlwaysOnTop={handleToggleAlwaysOnTop}
+        remoteEnabled={remoteEnabled}
+        onOpenPhoneRemote={() => setShowPhoneRemote(true)}
         hidden={isFullscreen || (isPlayerView && wmEditMode)}
       />
 
@@ -1239,6 +1301,9 @@ export const App: React.FC = () => {
             onOpenTaskDetails={() => setShowTaskModal(true)}
             onRescanFolder={handleRescanFolder}
             onSeriesUpdated={replaceSeriesInState}
+            onGhostEraseSeries={(id) => handleGhostEraseSeries(id)}
+            onSelectSeriesById={(id) => setView({ kind: 'series', seriesId: id })}
+            onNotify={showToast}
             onCinemaCleanAll={(id) => handleCinemaCleanAll(id, true, false)}
             isCleaning={isCleaning}
             onCancelClean={handleCancelActiveTask}
@@ -1310,6 +1375,9 @@ export const App: React.FC = () => {
                 activePlayback.kind === 'player'
                   ? (id) => handleCinemaCleanAll(id, true, false)
                   : async () => {}
+              }
+              onGhostEraseSeries={
+                activePlayback.kind === 'player' ? handleGhostEraseSeries : undefined
               }
               onCancelClean={handleCancelActiveTask}
               onRegisterArgonHandler={(handler) => {
@@ -1403,9 +1471,45 @@ export const App: React.FC = () => {
           onCheckUpdates={handleCheckUpdates}
           onInstallUpdate={handleInstallUpdate}
           onLibraryRestored={reloadLibrary}
-          onClose={() => setShowSettings(false)}
+          onClose={() => {
+            setShowSettings(false);
+            window.emberAPI
+              .getLibrary()
+              .then((lib) => setSettings(lib.settings))
+              .catch(() => {});
+          }}
           onSave={(partial) => handleSaveSettings(partial, false)}
         />
+      )}
+
+      {showPhoneRemote && (
+        <PhoneRemoteModal
+          onClose={() => {
+            setShowPhoneRemote(false);
+            window.emberAPI
+              .getPhoneRemoteStatus()
+              .then((st) => setRemoteEnabled(Boolean(st.enabled)))
+              .catch(() => {});
+          }}
+          onNotify={(msg) => {
+            showToast(msg);
+            window.emberAPI
+              .getPhoneRemoteStatus()
+              .then((st) => setRemoteEnabled(Boolean(st.enabled)))
+              .catch(() => {});
+          }}
+        />
+      )}
+
+      {/* #16b Gamepad 10-Foot TV Mode HUD Pill */}
+      {gamepad.active && (
+        <div className="cinema-glass-strong fixed bottom-4 left-4 z-[75] inline-flex items-center gap-2 px-3 py-1.5 rounded-xl border border-ember-500/40 text-[11px] text-ember-200 pointer-events-none">
+          <Gamepad2 className="w-3.5 h-3.5 text-ember-400" />
+          <span className="font-semibold">TV Mode</span>
+          <span className="text-zinc-400 font-mono text-[10px]">
+            A Select • B Back • X Skip • LT/RT Seek
+          </span>
+        </div>
       )}
 
       {showTaskModal && (activeTask || lastTaskSnapshot) && (

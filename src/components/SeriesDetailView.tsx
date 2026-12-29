@@ -28,6 +28,12 @@ import {
   CheckCheck,
   RefreshCw,
   FastForward,
+  BookOpen,
+  Eye,
+  EyeOff,
+  Shield,
+  Link2,
+  Filter,
 } from 'lucide-react';
 import { Episode, Series, SeriesFileHealth } from '../types';
 import { MetadataFetcherModal } from './MetadataFetcherModal';
@@ -60,6 +66,8 @@ interface SeriesDetailViewProps {
       favorite?: boolean;
       rating?: number;
       customCoverPath?: string | null;
+      skipFillers?: boolean;
+      spoilerShield?: boolean;
     }
   ) => Promise<void>;
   onSetEpisodeWatched: (seriesId: string, episodeId: string, watched: boolean) => Promise<void>;
@@ -71,6 +79,9 @@ interface SeriesDetailViewProps {
   onOpenTaskDetails?: () => void;
   onRescanFolder?: (seriesId: string) => Promise<void>;
   onSeriesUpdated?: (updated: Series) => void;
+  onGhostEraseSeries?: (seriesId: string) => Promise<void>;
+  onSelectSeriesById?: (seriesId: string) => void;
+  onNotify?: (msg: string) => void;
   onCinemaCleanAll: (seriesId: string) => Promise<void>;
   isCleaning: boolean;
   onCancelClean: () => Promise<void>;
@@ -101,12 +112,17 @@ export const SeriesDetailView: React.FC<SeriesDetailViewProps> = ({
   onOpenTaskDetails,
   onRescanFolder,
   onSeriesUpdated,
+  onGhostEraseSeries,
+  onSelectSeriesById,
+  onNotify,
   onCinemaCleanAll,
   isCleaning,
   onCancelClean,
 }) => {
   const [relocating, setRelocating] = useState(false);
   const [syncingFolder, setSyncingFolder] = useState(false);
+  const [fetchingGuide, setFetchingGuide] = useState(false);
+  const [peekedEpIds, setPeekedEpIds] = useState<Record<string, boolean>>({});
   const [showMetaFetcher, setShowMetaFetcher] = useState(false);
   const [epSearch, setEpSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState<'all' | 'unwatched' | 'watched'>('all');
@@ -114,6 +130,14 @@ export const SeriesDetailView: React.FC<SeriesDetailViewProps> = ({
 
   const missingSet = useMemo(() => new Set(health?.missingEpisodeIds || []), [health]);
   const missingCount = health?.missingCount || 0;
+  const spoilerShield = series.spoilerShield ?? Boolean(series.guideFetchedAt);
+  const hasGhostMatte = series.watermarks.some((w) => w.enabled && Boolean(w.matte?.mattePath));
+  const fillerCount = useMemo(
+    () =>
+      series.episodes.filter((e) => e.canonStatus === 'filler' || e.canonStatus === 'recap')
+        .length,
+    [series.episodes]
+  );
 
   const seasons = useMemo(() => {
     const list: string[] = [];
@@ -125,13 +149,20 @@ export const SeriesDetailView: React.FC<SeriesDetailViewProps> = ({
     return list;
   }, [series.episodes]);
 
+  const isSkippedFiller = (ep: Episode) =>
+    Boolean(series.skipFillers) && (ep.canonStatus === 'filler' || ep.canonStatus === 'recap');
+
   const lastWatchedEp = series.lastWatchedEpisodeId
     ? series.episodes.find((e) => e.id === series.lastWatchedEpisodeId)
     : undefined;
   const nextToWatch =
-    (lastWatchedEp && !lastWatchedEp.watched && !missingSet.has(lastWatchedEp.id)
+    (lastWatchedEp &&
+    !lastWatchedEp.watched &&
+    !missingSet.has(lastWatchedEp.id) &&
+    !isSkippedFiller(lastWatchedEp)
       ? lastWatchedEp
       : undefined) ||
+    series.episodes.find((e) => !e.watched && !missingSet.has(e.id) && !isSkippedFiller(e)) ||
     series.episodes.find((e) => !e.watched && !missingSet.has(e.id)) ||
     series.episodes.find((e) => !missingSet.has(e.id)) ||
     series.episodes[0];
@@ -160,11 +191,47 @@ export const SeriesDetailView: React.FC<SeriesDetailViewProps> = ({
     const q = epSearch.trim().toLowerCase();
     if (q) {
       list = list.filter((e) =>
-        `${e.title} ep ${e.episodeNumber} ${e.season || ''}`.toLowerCase().includes(q)
+        `${e.title} ${e.officialTitle || ''} ${e.arcName || ''} ep ${e.episodeNumber} ${e.season || ''}`
+          .toLowerCase()
+          .includes(q)
       );
     }
     return list;
   }, [series.episodes, seasons.length, selectedSeason, statusFilter, epSearch]);
+
+  const handleFetchEpisodeGuide = async () => {
+    if (fetchingGuide) return;
+    setFetchingGuide(true);
+    try {
+      const res = await window.emberAPI.fetchSeriesEpisodeGuide(series.id);
+      if (res?.series) {
+        onSeriesUpdated?.(res.series);
+        const parts: string[] = [];
+        if (res.enrichedCount > 0) parts.push(`${res.enrichedCount} episodes enriched`);
+        if (res.fillerCount > 0) parts.push(`${res.fillerCount} fillers tagged`);
+        if (res.relationsCount > 0) parts.push(`${res.relationsCount} franchise links`);
+        onNotify?.(
+          parts.length > 0
+            ? `Episode Guide loaded: ${parts.join(' • ')}`
+            : 'No additional online episode guide data found for this title.'
+        );
+      } else {
+        onNotify?.('Could not match this series online — try Fetch Art & Info first.');
+      }
+    } catch (err: any) {
+      onNotify?.(`Episode Guide error: ${err?.message || 'Network unavailable'}`);
+    } finally {
+      setFetchingGuide(false);
+    }
+  };
+
+  const handleCycleCanonStatus = async (ep: Episode) => {
+    const order: Array<Episode['canonStatus']> = ['canon', 'mixed', 'filler', 'recap', undefined];
+    const curIdx = order.indexOf(ep.canonStatus);
+    const nextStatus = order[(curIdx + 1) % order.length];
+    const updated = await window.emberAPI.setEpisodeCanonStatus(series.id, ep.id, nextStatus);
+    if (updated) onSeriesUpdated?.(updated);
+  };
 
   const coverUrl = getThumbUrl(
     serverPort,
@@ -400,6 +467,11 @@ export const SeriesDetailView: React.FC<SeriesDetailViewProps> = ({
                   • {formatDurationHuman(totalDuration)}
                 </span>
               )}
+              {hasGhostMatte && (
+                <span className="inline-flex items-center gap-1 text-xs text-emerald-300 font-medium">
+                  • Ghost Erase Active
+                </span>
+              )}
               {cleanedCount > 0 && (
                 <span className="text-xs text-emerald-400 tabular-nums">
                   • {cleanedCount} Cinema Cleaned
@@ -519,11 +591,7 @@ export const SeriesDetailView: React.FC<SeriesDetailViewProps> = ({
                 />
               </button>
 
-              {(isCleaning ||
-                activeWatermarks > 0 ||
-                series.episodes.some((e) =>
-                  (e.watermarkOverride || []).some((w) => w.enabled)
-                )) &&
+              {onGhostEraseSeries &&
                 (isCleaning ? (
                   <button
                     type="button"
@@ -531,20 +599,41 @@ export const SeriesDetailView: React.FC<SeriesDetailViewProps> = ({
                     className="tactile inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-red-500/20 hover:bg-red-500/35 border border-red-500/50 text-red-200 text-xs font-semibold"
                   >
                     <Square className="w-3.5 h-3.5 fill-red-400 text-red-400" />
-                    Stop Clean
+                    Stop Watermark Job
                   </button>
                 ) : (
                   <button
                     type="button"
-                    onClick={handleCinemaCleanAll}
+                    onClick={() => onGhostEraseSeries(series.id)}
                     disabled={isCleaning || missingCount === series.episodes.length}
-                    title="Permanently remove saved watermark box(es) from all episodes"
-                    className="tactile inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-ember-500/15 hover:bg-ember-500/25 border border-ember-500/35 text-ember-200 text-xs font-semibold disabled:opacity-40 disabled:pointer-events-none"
+                    title="Mathematically reverse translucent & opaque corner watermarks across the entire anime in under 5 seconds (auto-detects corners if no box is drawn)"
+                    className={`tactile inline-flex items-center gap-2 px-4 py-2.5 rounded-xl border text-xs font-semibold disabled:opacity-40 disabled:pointer-events-none ${
+                      hasGhostMatte
+                        ? 'bg-emerald-500/20 hover:bg-emerald-500/30 border-emerald-400/50 text-emerald-200'
+                        : 'bg-emerald-500/15 hover:bg-emerald-500/25 border-emerald-500/40 text-emerald-200'
+                    }`}
                   >
-                    <Wand2 className="w-3.5 h-3.5 text-ember-400" />
-                    Clean Watermarks
+                    <Wand2 className="w-3.5 h-3.5 text-emerald-400" />
+                    {hasGhostMatte ? 'Ghost Erase Active (Recalibrate)' : 'Ghost Erase (<5s)'}
                   </button>
                 ))}
+
+              {(activeWatermarks > 0 ||
+                series.episodes.some((e) =>
+                  (e.watermarkOverride || []).some((w) => w.enabled)
+                )) &&
+                !isCleaning && (
+                  <button
+                    type="button"
+                    onClick={handleCinemaCleanAll}
+                    disabled={isCleaning || missingCount === series.episodes.length}
+                    title="Re-encode & permanently bake watermark removal into video files on disk"
+                    className="tactile inline-flex items-center gap-1.5 px-3 py-2.5 rounded-xl bg-surface-850 hover:bg-surface-800 border border-white/10 hover:border-ember-500/40 text-zinc-300 hover:text-white text-xs font-medium disabled:opacity-40 disabled:pointer-events-none"
+                  >
+                    <Sparkles className="w-3.5 h-3.5 text-ember-400" />
+                    Bake Clean Files
+                  </button>
+                )}
 
               {isScanningIntros ? (
                 <div className="inline-flex items-center gap-1.5">
@@ -607,6 +696,21 @@ export const SeriesDetailView: React.FC<SeriesDetailViewProps> = ({
                 Fetch Art &amp; Info
               </button>
 
+              <button
+                type="button"
+                onClick={handleFetchEpisodeGuide}
+                disabled={fetchingGuide}
+                title="Load Story Arcs, Canon/Filler tags, Episode Synopses & Franchise Timeline from Jikan/AniList/TVMaze"
+                className="tactile inline-flex items-center gap-1.5 px-3 py-2.5 rounded-xl bg-surface-850 hover:bg-surface-800 border border-white/10 hover:border-amber-500/40 text-zinc-200 text-xs font-medium disabled:opacity-50"
+              >
+                {fetchingGuide ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin text-amber-400" />
+                ) : (
+                  <BookOpen className="w-3.5 h-3.5 text-amber-400" />
+                )}
+                {fetchingGuide ? 'Loading Guide…' : 'Episode Guide & Arcs'}
+              </button>
+
               {series.rootFolder && onRescanFolder && (
                 <button
                   type="button"
@@ -657,6 +761,76 @@ export const SeriesDetailView: React.FC<SeriesDetailViewProps> = ({
           </div>
         </div>
       </div>
+
+      {/* Franchise Timeline Rail (#12) */}
+      {series.franchiseRelations && series.franchiseRelations.length > 0 && (
+        <div className="px-8 pt-5 pb-1">
+          <div className="flex items-center gap-2 mb-2.5">
+            <Link2 className="w-3.5 h-3.5 text-ember-400" />
+            <h2 className="font-display text-[11px] font-bold uppercase tracking-[0.14em] text-zinc-400">
+              Franchise Timeline &amp; Related Titles
+            </h2>
+          </div>
+          <div className="flex items-stretch gap-3 overflow-x-auto pb-2">
+            {series.franchiseRelations.map((rel) => {
+              const linked = Boolean(rel.matchedSeriesId && onSelectSeriesById);
+              return (
+                <div
+                  key={rel.id}
+                  onClick={() => {
+                    if (rel.matchedSeriesId && onSelectSeriesById) {
+                      onSelectSeriesById(rel.matchedSeriesId);
+                    }
+                  }}
+                  className={`flex items-center gap-3 p-2.5 rounded-2xl border min-w-[230px] max-w-[265px] shrink-0 transition-all ${
+                    linked
+                      ? 'bg-surface-900/95 border-emerald-500/35 hover:border-emerald-400/70 cursor-pointer hover:bg-surface-850'
+                      : 'bg-surface-900/60 border-white/[0.06] opacity-85'
+                  }`}
+                >
+                  <div className="w-11 h-16 rounded-lg overflow-hidden bg-surface-850 shrink-0 border border-white/10">
+                    {rel.coverUrl ? (
+                      <img
+                        src={rel.coverUrl}
+                        alt={rel.title}
+                        className="w-full h-full object-cover"
+                      />
+                    ) : (
+                      <div className="w-full h-full flex items-center justify-center text-[9px] text-zinc-600 font-mono">
+                        {rel.format || 'TV'}
+                      </div>
+                    )}
+                  </div>
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center gap-1.5 flex-wrap">
+                      <span className="px-1.5 py-0.5 rounded bg-ember-500/18 text-ember-300 text-[9.5px] font-bold uppercase tracking-wider">
+                        {rel.relationType.replace(/_/g, ' ')}
+                      </span>
+                      {rel.year && (
+                        <span className="text-[10px] font-mono text-zinc-500 tabular-nums">
+                          {rel.year}
+                        </span>
+                      )}
+                    </div>
+                    <div className="text-xs font-semibold text-zinc-100 line-clamp-2 mt-1 leading-snug">
+                      {rel.title}
+                    </div>
+                    {linked ? (
+                      <div className="text-[10px] font-semibold text-emerald-400 mt-1">
+                        In Library → Open
+                      </div>
+                    ) : (
+                      <div className="text-[10px] text-zinc-500 mt-1">
+                        {rel.format || 'Related'}
+                      </div>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
 
       {/* Season Selector Bar */}
       {seasons.length > 1 && (
@@ -783,6 +957,38 @@ export const SeriesDetailView: React.FC<SeriesDetailViewProps> = ({
             <button
               type="button"
               onClick={() =>
+                onUpdateSeriesMeta(series.id, { skipFillers: !series.skipFillers })
+              }
+              className={`tactile inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border text-[11px] font-medium ${
+                series.skipFillers
+                  ? 'bg-rose-500/20 border-rose-500/45 text-rose-200'
+                  : 'bg-surface-900 hover:bg-surface-850 border-white/[0.08] text-zinc-300 hover:text-white'
+              }`}
+              title="Automatically jump past Filler and Recap episodes on Next, Previous & Auto-Play"
+            >
+              <Filter className="w-3.5 h-3.5 text-rose-400" />
+              Skip Fillers{fillerCount > 0 ? ` (${fillerCount})` : ''}
+            </button>
+
+            <button
+              type="button"
+              onClick={() =>
+                onUpdateSeriesMeta(series.id, { spoilerShield: !spoilerShield })
+              }
+              className={`tactile inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border text-[11px] font-medium ${
+                spoilerShield
+                  ? 'bg-amber-500/20 border-amber-500/45 text-amber-200'
+                  : 'bg-surface-900 hover:bg-surface-850 border-white/[0.08] text-zinc-300 hover:text-white'
+              }`}
+              title="Blur unwatched episode thumbnails and synopses until watched or peeked"
+            >
+              <Shield className="w-3.5 h-3.5 text-amber-400" />
+              Spoiler Shield
+            </button>
+
+            <button
+              type="button"
+              onClick={() =>
                 onSetSeriesWatched(
                   series.id,
                   !allVisibleWatched,
@@ -834,6 +1040,8 @@ export const SeriesDetailView: React.FC<SeriesDetailViewProps> = ({
             {visibleEpisodes.map((ep) => {
               const thumb = getThumbUrl(serverPort, ep.thumbnailPath);
               const isMissing = missingSet.has(ep.id);
+              const isFiller = ep.canonStatus === 'filler' || ep.canonStatus === 'recap';
+              const isBlurred = spoilerShield && !ep.watched && !peekedEpIds[ep.id];
               const pct =
                 ep.duration > 0
                   ? Math.min(100, Math.round((ep.lastPosition / ep.duration) * 100))
@@ -844,15 +1052,19 @@ export const SeriesDetailView: React.FC<SeriesDetailViewProps> = ({
                   onClick={() => handleEpisodeClick(ep)}
                   className={`cinema-card group rounded-2xl overflow-hidden cursor-pointer ${
                     isMissing ? '!border-red-500/40' : ''
-                  }`}
+                  } ${series.skipFillers && isFiller ? 'opacity-55' : ''}`}
                 >
                   <div className="relative aspect-video bg-surface-850 overflow-hidden">
                     {thumb ? (
                       <img
                         src={thumb}
-                        alt={ep.title}
-                        className={`w-full h-full object-cover transition-transform duration-300 ease-expo ${
-                          isMissing ? 'opacity-40 grayscale' : 'group-hover:scale-105'
+                        alt={ep.officialTitle || ep.title}
+                        className={`w-full h-full object-cover transition-all duration-300 ease-expo ${
+                          isMissing
+                            ? 'opacity-40 grayscale'
+                            : isBlurred
+                            ? 'blur-[7px] scale-110'
+                            : 'group-hover:scale-105'
                         }`}
                       />
                     ) : (
@@ -864,6 +1076,37 @@ export const SeriesDetailView: React.FC<SeriesDetailViewProps> = ({
                     <span className="absolute top-2 left-2 px-2 py-0.5 rounded-md bg-black/75 font-mono text-[10.5px] font-bold text-ember-300">
                       EP {String(ep.episodeNumber).padStart(2, '0')}
                     </span>
+                    {ep.canonStatus && (
+                      <span
+                        className={`absolute top-2 right-2 px-1.5 py-0.5 rounded text-[9.5px] font-bold uppercase tracking-wider border ${
+                          ep.canonStatus === 'filler'
+                            ? 'bg-rose-500/80 border-rose-300/40 text-white'
+                            : ep.canonStatus === 'recap'
+                            ? 'bg-zinc-700/90 border-zinc-400/30 text-zinc-200'
+                            : ep.canonStatus === 'mixed'
+                            ? 'bg-amber-500/80 border-amber-300/40 text-white'
+                            : 'bg-emerald-500/80 border-emerald-300/40 text-white'
+                        }`}
+                      >
+                        {ep.canonStatus}
+                      </span>
+                    )}
+                    {isBlurred && !isMissing && (
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setPeekedEpIds((prev) => ({ ...prev, [ep.id]: true }));
+                        }}
+                        className="absolute inset-0 flex items-center justify-center bg-black/25 hover:bg-black/35"
+                        title="Peek at unwatched episode"
+                      >
+                        <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-black/75 border border-white/15 text-[10.5px] font-medium text-zinc-200">
+                          <Eye className="w-3 h-3 text-amber-400" />
+                          Peek
+                        </span>
+                      </button>
+                    )}
                     {ep.duration > 0 && (
                       <span className="absolute bottom-2 right-2 px-1.5 py-0.5 rounded bg-black/75 font-mono tabular-nums text-[10px] text-zinc-200">
                         {formatTime(ep.duration)}
@@ -878,7 +1121,7 @@ export const SeriesDetailView: React.FC<SeriesDetailViewProps> = ({
                   <div className="p-3">
                     <div className="flex items-center justify-between gap-2">
                       <h3 className="text-xs font-semibold text-zinc-100 truncate group-hover:text-ember-300">
-                        {ep.title}
+                        {ep.officialTitle || ep.title}
                       </h3>
                       <button
                         type="button"
@@ -896,6 +1139,11 @@ export const SeriesDetailView: React.FC<SeriesDetailViewProps> = ({
                         )}
                       </button>
                     </div>
+                    {ep.arcName && (
+                      <div className="text-[10px] text-ember-300/80 truncate mt-0.5">
+                        {ep.arcName}
+                      </div>
+                    )}
                   </div>
                 </div>
               );
@@ -903,9 +1151,16 @@ export const SeriesDetailView: React.FC<SeriesDetailViewProps> = ({
           </div>
         ) : (
           <div className="space-y-2.5">
-            {visibleEpisodes.map((ep) => {
+            {visibleEpisodes.map((ep, idx) => {
               const thumb = getThumbUrl(serverPort, ep.thumbnailPath);
               const isMissing = missingSet.has(ep.id);
+              const isFiller = ep.canonStatus === 'filler' || ep.canonStatus === 'recap';
+              const isBlurred = spoilerShield && !ep.watched && !peekedEpIds[ep.id];
+              const prevArc = idx > 0 ? visibleEpisodes[idx - 1].arcName : undefined;
+              const showArcHeader = Boolean(ep.arcName && ep.arcName !== prevArc);
+              const arcEpCount = showArcHeader
+                ? visibleEpisodes.filter((e) => e.arcName === ep.arcName).length
+                : 0;
               const pct =
                 ep.duration > 0
                   ? Math.min(100, Math.round((ep.lastPosition / ep.duration) * 100))
@@ -913,155 +1168,241 @@ export const SeriesDetailView: React.FC<SeriesDetailViewProps> = ({
               const epRes = formatResolutionBadge(ep.width, ep.height);
 
               return (
-                <div
-                  key={ep.id}
-                  onClick={() => handleEpisodeClick(ep)}
-                  className={`group flex items-center gap-4 p-3 rounded-2xl border cursor-pointer transition-all duration-200 ${
-                    isMissing
-                      ? 'bg-red-500/5 border-red-500/30 hover:bg-red-500/10'
-                      : 'bg-surface-900/85 hover:bg-surface-850 border-white/[0.06] hover:border-ember-500/40 shadow-[inset_0_1px_0_rgba(255,255,255,0.04)]'
-                  }`}
-                >
-                  <div className="relative w-36 aspect-video rounded-xl overflow-hidden bg-surface-800 shrink-0">
-                    {thumb ? (
-                      <img
-                        src={thumb}
-                        alt={ep.title}
-                        className={`w-full h-full object-cover transition-transform duration-300 ease-expo ${
-                          isMissing ? 'opacity-40 grayscale' : 'group-hover:scale-105'
-                        }`}
-                      />
-                    ) : (
-                      <div className="w-full h-full flex items-center justify-center text-zinc-600 text-xs">
-                        Ep {ep.episodeNumber}
-                      </div>
-                    )}
-                    {isMissing ? (
-                      <div className="absolute inset-0 bg-black/50 flex items-center justify-center">
-                        <AlertTriangle className="w-6 h-6 text-red-400" />
-                      </div>
-                    ) : (
-                      <div className="absolute inset-0 bg-black/30 opacity-0 group-hover:opacity-100 flex items-center justify-center transition-opacity">
-                        <div className="w-9 h-9 rounded-full bg-ember-500 text-white flex items-center justify-center shadow-lg">
-                          <Play className="w-4 h-4 fill-white ml-0.5" />
-                        </div>
-                      </div>
-                    )}
-                    {pct > 0 && !isMissing && (
-                      <div className="absolute bottom-0 inset-x-0 h-1 bg-black/60">
-                        <div className="h-full bg-ember-500" style={{ width: `${pct}%` }} />
-                      </div>
-                    )}
-                  </div>
-
-                  <div className="flex-1 min-w-0">
-                    <div className="flex items-center gap-2">
-                      {ep.season && selectedSeason === '__all__' && seasons.length > 1 && (
-                        <span className="px-1.5 py-0.5 rounded bg-surface-800 text-[10px] font-medium text-zinc-300 shrink-0">
-                          {ep.season}
-                        </span>
-                      )}
-                      <span className="font-mono text-xs font-bold text-ember-400 shrink-0 tabular-nums">
-                        EP {String(ep.episodeNumber).padStart(2, '0')}
+                <React.Fragment key={ep.id}>
+                  {showArcHeader && (
+                    <div className="pt-3 pb-1 flex items-center gap-2.5">
+                      <span className="px-2.5 py-0.5 rounded-full bg-ember-500/18 border border-ember-500/35 text-[10.5px] font-bold uppercase tracking-[0.12em] text-ember-300">
+                        Story Arc
                       </span>
-                      <h3 className="text-sm font-semibold text-zinc-100 truncate group-hover:text-white">
-                        {ep.title}
-                      </h3>
-                      {ep.addedAt && !ep.watched && Date.now() - ep.addedAt < 7 * 86400_000 && (
-                        <span className="px-1.5 py-0.5 rounded bg-emerald-500/20 border border-emerald-500/40 text-emerald-300 text-[9.5px] font-bold uppercase tracking-wider shrink-0">
-                          New
-                        </span>
-                      )}
+                      <span className="font-display text-sm font-bold text-white">
+                        {ep.arcName}
+                      </span>
+                      <span className="text-[11px] font-mono text-zinc-500 tabular-nums">
+                        ({arcEpCount} ep{arcEpCount === 1 ? '' : 's'})
+                      </span>
+                      <div className="flex-1 h-px bg-white/[0.07]" />
                     </div>
-
-                    <div className="flex items-center gap-2.5 mt-1.5 text-xs text-zinc-400 flex-wrap">
-                      {isMissing ? (
-                        <span className="inline-flex items-center gap-1 text-red-400 font-medium">
-                          <AlertTriangle className="w-3 h-3" />
-                          File missing — click to relocate
-                        </span>
+                  )}
+                  <div
+                    onClick={() => handleEpisodeClick(ep)}
+                    className={`group flex items-center gap-4 p-3 rounded-2xl border cursor-pointer transition-all duration-200 ${
+                      isMissing
+                        ? 'bg-red-500/5 border-red-500/30 hover:bg-red-500/10'
+                        : 'bg-surface-900/85 hover:bg-surface-850 border-white/[0.06] hover:border-ember-500/40 shadow-[inset_0_1px_0_rgba(255,255,255,0.04)]'
+                    } ${series.skipFillers && isFiller ? 'opacity-55' : ''}`}
+                  >
+                    <div className="relative w-36 aspect-video rounded-xl overflow-hidden bg-surface-800 shrink-0">
+                      {thumb ? (
+                        <img
+                          src={thumb}
+                          alt={ep.officialTitle || ep.title}
+                          className={`w-full h-full object-cover transition-all duration-300 ease-expo ${
+                            isMissing
+                              ? 'opacity-40 grayscale'
+                              : isBlurred
+                              ? 'blur-[6px] scale-110'
+                              : 'group-hover:scale-105'
+                          }`}
+                        />
                       ) : (
-                        <>
-                          <span className="inline-flex items-center gap-1 font-mono tabular-nums text-[11px]">
-                            <Clock className="w-3 h-3 text-zinc-500" />
-                            {ep.duration > 0 ? formatTime(ep.duration) : '--:--'}
-                          </span>
-                          {epRes && (
-                            <span className="px-1.5 py-0.5 rounded bg-white/[0.06] font-mono text-[10px] text-zinc-300">
-                              {epRes}
-                            </span>
-                          )}
-                          {ep.fileSize && (
-                            <span className="text-[11px] text-zinc-500 font-mono tabular-nums">
-                              {formatBytes(ep.fileSize)}
-                            </span>
-                          )}
-                          {ep.watermarkCleaned && (
-                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-500/15 text-emerald-300 text-[10.5px] border border-emerald-500/25">
-                              <Wand2 className="w-2.5 h-2.5" />
-                              Cinema Clean
-                            </span>
-                          )}
-                          {ep.intro && (
-                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-500/15 text-amber-300 text-[10.5px] border border-amber-500/25 font-mono tabular-nums">
-                              <Sparkles className="w-2.5 h-2.5" />
-                              {ep.intro.label || 'OP'} {formatTime(ep.intro.start)}–{formatTime(ep.intro.end)}
-                            </span>
-                          )}
-                          {ep.outro && (
-                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-violet-500/15 text-violet-300 text-[10.5px] border border-violet-500/25 font-mono tabular-nums">
-                              {ep.outro.label || 'ED'} {formatTime(ep.outro.start)}
-                              {ep.outro.end > ep.outro.start ? `–${formatTime(ep.outro.end)}` : ''}
-                            </span>
-                          )}
-                          {ep.bookmarks && ep.bookmarks.length > 0 && (
-                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-ember-500/15 text-ember-300 text-[10.5px] border border-ember-500/25 tabular-nums">
-                              <Bookmark className="w-2.5 h-2.5" />
-                              {ep.bookmarks.length}
-                            </span>
-                          )}
-                        </>
+                        <div className="w-full h-full flex items-center justify-center text-zinc-600 text-xs">
+                          Ep {ep.episodeNumber}
+                        </div>
+                      )}
+                      {isMissing ? (
+                        <div className="absolute inset-0 bg-black/50 flex items-center justify-center">
+                          <AlertTriangle className="w-6 h-6 text-red-400" />
+                        </div>
+                      ) : isBlurred ? (
+                        <div className="absolute inset-0 bg-black/35 flex items-center justify-center">
+                          <EyeOff className="w-4 h-4 text-amber-300/90" />
+                        </div>
+                      ) : (
+                        <div className="absolute inset-0 bg-black/30 opacity-0 group-hover:opacity-100 flex items-center justify-center transition-opacity">
+                          <div className="w-9 h-9 rounded-full bg-ember-500 text-white flex items-center justify-center shadow-lg">
+                            <Play className="w-4 h-4 fill-white ml-0.5" />
+                          </div>
+                        </div>
+                      )}
+                      {pct > 0 && !isMissing && (
+                        <div className="absolute bottom-0 inset-x-0 h-1 bg-black/60">
+                          <div className="h-full bg-ember-500" style={{ width: `${pct}%` }} />
+                        </div>
                       )}
                     </div>
-                  </div>
 
-                  {/* Episode actions */}
-                  <div className="flex items-center gap-1 shrink-0">
-                    {!isMissing && (
+                    <div className="flex-1 min-w-0">
+                      <div className="flex items-center gap-2 flex-wrap">
+                        {ep.season && selectedSeason === '__all__' && seasons.length > 1 && (
+                          <span className="px-1.5 py-0.5 rounded bg-surface-800 text-[10px] font-medium text-zinc-300 shrink-0">
+                            {ep.season}
+                          </span>
+                        )}
+                        <span className="font-mono text-xs font-bold text-ember-400 shrink-0 tabular-nums">
+                          EP {String(ep.episodeNumber).padStart(2, '0')}
+                        </span>
+                        <h3 className="text-sm font-semibold text-zinc-100 truncate group-hover:text-white">
+                          {ep.officialTitle || ep.title}
+                        </h3>
+                        {ep.canonStatus && (
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              handleCycleCanonStatus(ep);
+                            }}
+                            title="Click to cycle Canon / Mixed / Filler / Recap tag"
+                            className={`px-1.5 py-0.5 rounded text-[9.5px] font-bold uppercase tracking-wider border shrink-0 transition-opacity hover:opacity-85 ${
+                              ep.canonStatus === 'filler'
+                                ? 'bg-rose-500/20 border-rose-500/45 text-rose-300'
+                                : ep.canonStatus === 'recap'
+                                ? 'bg-zinc-600/30 border-zinc-500/40 text-zinc-300'
+                                : ep.canonStatus === 'mixed'
+                                ? 'bg-amber-500/20 border-amber-500/45 text-amber-300'
+                                : 'bg-emerald-500/18 border-emerald-500/35 text-emerald-300'
+                            }`}
+                          >
+                            {ep.canonStatus}
+                            {series.skipFillers && isFiller ? ' • Skipping' : ''}
+                          </button>
+                        )}
+                        {ep.communityScore && ep.communityScore > 0 && (
+                          <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-amber-500/12 border border-amber-500/25 text-[10px] font-mono text-amber-300 shrink-0 tabular-nums">
+                            <Star className="w-2.5 h-2.5 fill-amber-400 text-amber-400" />
+                            {ep.communityScore.toFixed(1)}
+                          </span>
+                        )}
+                        {ep.addedAt && !ep.watched && Date.now() - ep.addedAt < 7 * 86400_000 && (
+                          <span className="px-1.5 py-0.5 rounded bg-emerald-500/20 border border-emerald-500/40 text-emerald-300 text-[9.5px] font-bold uppercase tracking-wider shrink-0">
+                            New
+                          </span>
+                        )}
+                      </div>
+
+                      {ep.synopsis && (
+                        <div className="mt-1 flex items-center gap-2">
+                          <p
+                            className={`text-xs text-zinc-400 leading-relaxed line-clamp-2 flex-1 ${
+                              isBlurred ? 'blur-[4px] select-none opacity-65' : ''
+                            }`}
+                          >
+                            {ep.synopsis}
+                          </p>
+                          {isBlurred && (
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setPeekedEpIds((prev) => ({ ...prev, [ep.id]: true }));
+                              }}
+                              className="shrink-0 inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/35 text-[10.5px] font-medium text-amber-200"
+                            >
+                              <Eye className="w-3 h-3" />
+                              Peek
+                            </button>
+                          )}
+                        </div>
+                      )}
+
+                      <div className="flex items-center gap-2.5 mt-1.5 text-xs text-zinc-400 flex-wrap">
+                        {isMissing ? (
+                          <span className="inline-flex items-center gap-1 text-red-400 font-medium">
+                            <AlertTriangle className="w-3 h-3" />
+                            File missing — click to relocate
+                          </span>
+                        ) : (
+                          <>
+                            <span className="inline-flex items-center gap-1 font-mono tabular-nums text-[11px]">
+                              <Clock className="w-3 h-3 text-zinc-500" />
+                              {ep.duration > 0 ? formatTime(ep.duration) : '--:--'}
+                            </span>
+                            {epRes && (
+                              <span className="px-1.5 py-0.5 rounded bg-white/[0.06] font-mono text-[10px] text-zinc-300">
+                                {epRes}
+                              </span>
+                            )}
+                            {ep.fileSize && (
+                              <span className="text-[11px] text-zinc-500 font-mono tabular-nums">
+                                {formatBytes(ep.fileSize)}
+                              </span>
+                            )}
+                            {ep.airDate && (
+                              <span className="text-[11px] text-zinc-500 font-mono tabular-nums">
+                                {ep.airDate}
+                              </span>
+                            )}
+                            {ep.watermarkCleaned && (
+                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-500/15 text-emerald-300 text-[10.5px] border border-emerald-500/25">
+                                <Wand2 className="w-2.5 h-2.5" />
+                                Cinema Clean
+                              </span>
+                            )}
+                            {ep.intro && (
+                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-500/15 text-amber-300 text-[10.5px] border border-amber-500/25 font-mono tabular-nums">
+                                <Sparkles className="w-2.5 h-2.5" />
+                                {ep.intro.label || 'OP'} {formatTime(ep.intro.start)}–{formatTime(ep.intro.end)}
+                              </span>
+                            )}
+                            {ep.outro && (
+                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-violet-500/15 text-violet-300 text-[10.5px] border border-violet-500/25 font-mono tabular-nums">
+                                {ep.outro.label || 'ED'} {formatTime(ep.outro.start)}
+                                {ep.outro.end > ep.outro.start ? `–${formatTime(ep.outro.end)}` : ''}
+                              </span>
+                            )}
+                            {ep.bookmarks && ep.bookmarks.length > 0 && (
+                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-ember-500/15 text-ember-300 text-[10.5px] border border-ember-500/25 tabular-nums">
+                                <Bookmark className="w-2.5 h-2.5" />
+                                {ep.bookmarks.length}
+                              </span>
+                            )}
+                            {(ep.scrobbledAnilist || ep.scrobbledMal) && (
+                              <span className="px-1.5 py-0.5 rounded bg-sky-500/15 border border-sky-500/30 text-sky-300 text-[10px] font-medium">
+                                Synced
+                              </span>
+                            )}
+                          </>
+                        )}
+                      </div>
+                    </div>
+
+                    {/* Episode actions */}
+                    <div className="flex items-center gap-1 shrink-0">
+                      {!isMissing && (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onSetEpisodeWatched(series.id, ep.id, !ep.watched);
+                          }}
+                          className={`p-2 rounded-lg transition-colors ${
+                            ep.watched
+                              ? 'text-emerald-400 hover:bg-emerald-500/10'
+                              : 'text-zinc-600 hover:text-emerald-300 hover:bg-white/[0.05] opacity-0 group-hover:opacity-100'
+                          }`}
+                          title={ep.watched ? 'Mark as unwatched' : 'Mark as watched'}
+                        >
+                          {ep.watched ? (
+                            <CheckCircle2 className="w-4 h-4" />
+                          ) : (
+                            <Circle className="w-4 h-4" />
+                          )}
+                        </button>
+                      )}
+
                       <button
                         type="button"
                         onClick={(e) => {
                           e.stopPropagation();
-                          onSetEpisodeWatched(series.id, ep.id, !ep.watched);
+                          onRemoveEpisode(series.id, ep.id);
                         }}
-                        className={`p-2 rounded-lg transition-colors ${
-                          ep.watched
-                            ? 'text-emerald-400 hover:bg-emerald-500/10'
-                            : 'text-zinc-600 hover:text-emerald-300 hover:bg-white/[0.05] opacity-0 group-hover:opacity-100'
-                        }`}
-                        title={ep.watched ? 'Mark as unwatched' : 'Mark as watched'}
+                        className="p-2 rounded-lg text-zinc-500 hover:text-red-400 hover:bg-white/[0.05] opacity-0 group-hover:opacity-100 transition-all"
+                        title="Remove episode from series"
                       >
-                        {ep.watched ? (
-                          <CheckCircle2 className="w-4 h-4" />
-                        ) : (
-                          <Circle className="w-4 h-4" />
-                        )}
+                        <Trash2 className="w-4 h-4" />
                       </button>
-                    )}
-
-                    <button
-                      type="button"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        onRemoveEpisode(series.id, ep.id);
-                      }}
-                      className="p-2 rounded-lg text-zinc-500 hover:text-red-400 hover:bg-white/[0.05] opacity-0 group-hover:opacity-100 transition-all"
-                      title="Remove episode from series"
-                    >
-                      <Trash2 className="w-4 h-4" />
-                    </button>
+                    </div>
                   </div>
-                </div>
+                </React.Fragment>
               );
             })}
           </div>

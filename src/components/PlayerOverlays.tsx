@@ -222,6 +222,7 @@ export const ShortcutsOverlay: React.FC<ShortcutsOverlayProps> = ({
     ['L', 'A–B Loop (Set A → Set B → Clear)'],
     ['B', 'Pin Scene Bookmark at Current Time'],
     ['Z / X', 'Subtitle Delay -100ms / +100ms'],
+    ['Ctrl + F', 'Find That Line (Subtitle Scene Search)'],
     ['W', 'Toggle Live Watermark Shield'],
     ['T / I', 'Always-on-Top / Picture-in-Picture'],
     ['Tab', 'Toggle Technical Stats HUD'],

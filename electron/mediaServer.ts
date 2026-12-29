@@ -121,6 +121,16 @@ export class MediaServer {
       return;
     }
 
+    if (pathname === '/jassub-assets') {
+      this.serveJassubAssetManifest(res);
+      return;
+    }
+
+    if (pathname.startsWith('/app-assets/')) {
+      this.serveDistAsset(res, pathname.slice('/app-assets/'.length));
+      return;
+    }
+
     if (pathname === '/matte') {
       this.serveMattePng(res, urlObj);
       return;
@@ -652,6 +662,68 @@ export class MediaServer {
     }
     res.writeHead(200, {
       'Content-Type': 'application/octet-stream',
+      'Cache-Control': 'public, max-age=86400',
+    });
+    fs.createReadStream(target).pipe(res);
+  }
+
+  private getDistAssetsDir(): string {
+    return path.join(__dirname, '..', 'dist', 'assets');
+  }
+
+  private serveJassubAssetManifest(res: http.ServerResponse): void {
+    const dir = this.getDistAssetsDir();
+    let files: string[] = [];
+    try {
+      files = fs.readdirSync(dir);
+    } catch {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({}));
+      return;
+    }
+    const base = `http://127.0.0.1:${this.port}/app-assets/`;
+    const find = (re: RegExp) => {
+      const hit = files.find((f) => re.test(f));
+      return hit ? `${base}${encodeURIComponent(hit)}` : undefined;
+    };
+    const payload = {
+      workerUrl: find(/^worker-[^.]+\.js$/i),
+      modernWasmUrl: find(/^jassub-worker-modern-[^.]+\.wasm$/i),
+      wasmUrl: find(/^jassub-worker-(?!modern-)[^.]+\.wasm$/i),
+      modernWasmWorkerUrl: find(/^jassub-worker-modern-[^.]+\.js$/i),
+      wasmWorkerUrl: find(/^jassub-worker-(?!modern-)[^.]+\.js$/i),
+      defaultFontUrl: find(/^default-[^.]+\.woff2$/i),
+    };
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify(payload));
+  }
+
+  private serveDistAsset(res: http.ServerResponse, rawName: string): void {
+    const file = path.basename(decodeURIComponent(rawName || ''));
+    if (!file || file.includes('..')) {
+      res.writeHead(404);
+      res.end();
+      return;
+    }
+    const target = path.join(this.getDistAssetsDir(), file);
+    if (!fs.existsSync(target)) {
+      res.writeHead(404);
+      res.end();
+      return;
+    }
+    const ext = path.extname(file).toLowerCase();
+    const mime =
+      ext === '.js' || ext === '.mjs'
+        ? 'application/javascript; charset=utf-8'
+        : ext === '.wasm'
+        ? 'application/wasm'
+        : ext === '.woff2'
+        ? 'font/woff2'
+        : ext === '.css'
+        ? 'text/css; charset=utf-8'
+        : 'application/octet-stream';
+    res.writeHead(200, {
+      'Content-Type': mime,
       'Cache-Control': 'public, max-age=86400',
     });
     fs.createReadStream(target).pipe(res);
