@@ -64,6 +64,7 @@ interface SeriesDetailViewProps {
   onScanIntros: (seriesId: string, season?: string) => Promise<void>;
   isScanningIntros: boolean;
   onCancelIntroScan: () => Promise<void>;
+  onOpenTaskDetails?: () => void;
   onCinemaCleanAll: (seriesId: string) => Promise<void>;
   isCleaning: boolean;
   onCancelClean: () => Promise<void>;
@@ -90,6 +91,7 @@ export const SeriesDetailView: React.FC<SeriesDetailViewProps> = ({
   onScanIntros,
   isScanningIntros,
   onCancelIntroScan,
+  onOpenTaskDetails,
   onCinemaCleanAll,
   isCleaning,
   onCancelClean,
@@ -511,14 +513,26 @@ export const SeriesDetailView: React.FC<SeriesDetailViewProps> = ({
                 ))}
 
               {isScanningIntros ? (
-                <button
-                  type="button"
-                  onClick={onCancelIntroScan}
-                  className="tactile inline-flex items-center gap-2 px-3.5 py-2.5 rounded-xl bg-red-500/20 hover:bg-red-500/35 border border-red-500/50 text-red-200 text-xs font-semibold"
-                >
-                  <Square className="w-3.5 h-3.5 fill-red-400 text-red-400" />
-                  Stop Intro Scan
-                </button>
+                <div className="inline-flex items-center gap-1.5">
+                  {onOpenTaskDetails && (
+                    <button
+                      type="button"
+                      onClick={onOpenTaskDetails}
+                      className="tactile inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-ember-500/15 hover:bg-ember-500/25 border border-ember-500/35 text-ember-200 text-xs font-semibold"
+                    >
+                      <Loader2 className="w-3.5 h-3.5 animate-spin text-ember-400" />
+                      Scan Details
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={onCancelIntroScan}
+                    className="tactile inline-flex items-center gap-2 px-3.5 py-2.5 rounded-xl bg-red-500/20 hover:bg-red-500/35 border border-red-500/50 text-red-200 text-xs font-semibold"
+                  >
+                    <Square className="w-3.5 h-3.5 fill-red-400 text-red-400" />
+                    Stop Intro Scan
+                  </button>
+                </div>
               ) : (
                 <button
                   type="button"

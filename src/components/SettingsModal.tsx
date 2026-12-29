@@ -665,6 +665,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs">
               {[
                 ['Space / K', 'Play / Pause'],
+                ['Enter', 'Skip Intro / Outro (when active)'],
                 ['← / →', `Seek ±${seekSeconds}s (Shift ±5s)`],
                 [', / .', 'Frame Step Back / Forward'],
                 ['↑ / ↓', 'Volume ±5% (up to 200%)'],

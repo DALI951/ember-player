@@ -108,6 +108,8 @@ interface PlayerViewProps {
   onWmEditModeChange?: (editing: boolean) => void;
   onNotify?: (msg: string) => void;
   isCleaning: boolean;
+  isScanningIntros?: boolean;
+  onScanIntros?: (seriesId: string, season?: string) => Promise<void>;
   onCinemaCleanEpisode: (
     seriesId: string,
     episodeId: string,
@@ -186,6 +188,8 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
   onWmEditModeChange,
   onNotify,
   isCleaning,
+  isScanningIntros = false,
+  onScanIntros,
   onCinemaCleanEpisode,
   onCinemaCleanAll,
   onCancelClean,
@@ -206,7 +210,6 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
   const gainNodeRef = useRef<GainNode | null>(null);
 
   const [mediaInfo, setMediaInfo] = useState<MediaInfo | null>(null);
-  const [gpuLabel, setGpuLabel] = useState<string | undefined>(undefined);
   const [sidecarSubs, setSidecarSubs] = useState<SidecarSubtitle[]>([]);
   const [useStream, setUseStream] = useState(false);
   const [streamOffset, setStreamOffset] = useState(0);
@@ -308,13 +311,6 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
       ? activeRegions.some((r) => r.enabled)
       : series.watermarkRemovalEnabled;
   const wmMode = series.watermarkMode || settings.watermarkDefaultMode;
-
-  useEffect(() => {
-    window.emberAPI
-      .getGpuInfo()
-      .then((g) => setGpuLabel(g.label))
-      .catch(() => {});
-  }, []);
 
   // Notify parent when entering/leaving clean watermark box selection mode
   useEffect(() => {
@@ -1501,7 +1497,10 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
       introSkippedForEpRef.current = episode.id;
       const jumpedFrom = actualTime;
       seekTo(intro.end);
-      setSkippedToast({ from: jumpedFrom, label: 'Intro skipped automatically' });
+      setSkippedToast({
+        from: jumpedFrom,
+        label: `${intro.label || 'Intro'} skipped automatically`,
+      });
       window.setTimeout(() => {
         setSkippedToast((prev) => (prev?.from === jumpedFrom ? null : prev));
       }, 6000);
@@ -1623,7 +1622,7 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
     }
     if (
       !confirm(
-        `Cinema Clean "${episode.title}"?\n\nEmber Player will permanently remove your selected watermark box(es) on your GPU.`
+        `Cinema Clean "${episode.title}"?\n\nEmber Player will permanently remove your selected watermark box(es).`
       )
     ) {
       return;
@@ -1656,7 +1655,7 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
     }
     if (
       !confirm(
-        `Cinema Clean ALL ${series.episodes.length} episodes in "${series.title}"?\n\nYour saved watermark box(es) will be permanently removed from every episode on your GPU.`
+        `Cinema Clean ALL ${series.episodes.length} episodes in "${series.title}"?\n\nYour saved watermark box(es) will be permanently removed from every episode.`
       )
     ) {
       return;
@@ -1967,6 +1966,21 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
           if (wmEditMode) {
             e.preventDefault();
             exitWmEditMode();
+          } else if (
+            episode.intro &&
+            currentTimeRef.current >= episode.intro.start &&
+            currentTimeRef.current < episode.intro.end - 1
+          ) {
+            e.preventDefault();
+            seekTo(episode.intro.end);
+            showSeekFlash(`Skipped ${episode.intro.label || 'Intro'}`);
+          } else if (
+            episode.outro &&
+            nextEp &&
+            currentTimeRef.current >= episode.outro.start
+          ) {
+            e.preventDefault();
+            onSelectEpisode(nextEp);
           }
           break;
         case 'Escape':
@@ -1982,12 +1996,15 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
   }, [
     togglePlay,
     skipBy,
+    seekTo,
     frameStep,
     settings.seekSeconds,
     toggleFullscreen,
     togglePiP,
     nextEp,
     prevEp,
+    episode.intro,
+    episode.outro,
     onSelectEpisode,
     wmEditMode,
     isFullscreen,
@@ -2273,7 +2290,6 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
             volumePercent={Math.round(volume * 100)}
             wmActive={wmEnabled && activeRegions.some((r) => r.enabled)}
             ambilight={settings.ambilightEnabled}
-            gpuLabel={gpuLabel}
             onClose={() => setShowStatsHud(false)}
           />
         )}
@@ -2677,7 +2693,7 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
                     className="cinema-btn-primary w-full inline-flex items-center justify-center gap-2 py-2 rounded-xl text-xs font-semibold text-white disabled:opacity-40 disabled:pointer-events-none"
                   >
                     <Sparkles className="w-3.5 h-3.5" />
-                    Cinema Clean This Episode (GPU)
+                    Cinema Clean This Episode
                   </button>
 
                   {series.episodes.length > 1 && (
@@ -2688,7 +2704,7 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
                       className="tactile w-full inline-flex items-center justify-center gap-2 py-2 rounded-xl bg-ember-500/15 hover:bg-ember-500/25 border border-ember-500/35 text-xs font-medium text-ember-200 disabled:opacity-40 disabled:pointer-events-none"
                     >
                       <Wand2 className="w-3.5 h-3.5 text-ember-400" />
-                      Cinema Clean All ({series.episodes.length} Eps, GPU)
+                      Cinema Clean All ({series.episodes.length} Eps)
                     </button>
                   )}
                 </>
@@ -2776,6 +2792,21 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
                 End = {formatTime(currentTime)}
               </button>
             </div>
+            {!isStandalone && onScanIntros && (
+              <button
+                type="button"
+                disabled={isScanningIntros}
+                onClick={() => onScanIntros(series.id, episode.season)}
+                className="tactile w-full inline-flex items-center justify-center gap-1.5 px-2.5 py-2 rounded-xl bg-amber-500/12 hover:bg-amber-500/22 border border-amber-500/30 text-amber-200 text-xs font-medium disabled:opacity-45"
+              >
+                <Sparkles className="w-3.5 h-3.5 text-amber-400" />
+                {isScanningIntros
+                  ? 'Intro Scan Running…'
+                  : episode.season
+                  ? `Smart Scan ${episode.season} Intros`
+                  : 'Smart Scan Series Intros'}
+              </button>
+            )}
           </div>
 
           {/* Ending Outro */}

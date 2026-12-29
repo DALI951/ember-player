@@ -22,6 +22,7 @@ import { SeriesSettingsModal } from './components/SeriesSettingsModal';
 import { CommandPalette } from './components/CommandPalette';
 import { BookmarksView } from './components/BookmarksView';
 import { StatsView } from './components/StatsView';
+import { TaskDetailsModal } from './components/TaskDetailsModal';
 
 type ViewState =
   | { kind: 'nav'; section: NavSection }
@@ -82,6 +83,8 @@ export const App: React.FC = () => {
   const [settingsSeriesId, setSettingsSeriesId] = useState<string | null>(null);
 
   const [activeTask, setActiveTask] = useState<TaskProgress | null>(null);
+  const [lastTaskSnapshot, setLastTaskSnapshot] = useState<TaskProgress | null>(null);
+  const [showTaskModal, setShowTaskModal] = useState(false);
   const [isCleaning, setIsCleaning] = useState(false);
   const [isScanningIntros, setIsScanningIntros] = useState(false);
   const cleanLockRef = useRef(false);
@@ -220,12 +223,24 @@ export const App: React.FC = () => {
 
     const unsubProgress = window.emberAPI.onTaskProgress((progress) => {
       setActiveTask(progress);
+      setLastTaskSnapshot(progress);
+      if (progress.type === 'update-download' && progress.status === 'running') {
+        setIsUpdating(true);
+      }
       if (progress.status === 'done') {
+        if (progress.type === 'update-download') {
+          updateLockRef.current = false;
+          setIsUpdating(false);
+        }
         showToast(progress.message);
         window.setTimeout(() => {
           setActiveTask((cur) => (cur?.taskId === progress.taskId ? null : cur));
         }, 1200);
       } else if (progress.status === 'error') {
+        if (progress.type === 'update-download') {
+          updateLockRef.current = false;
+          setIsUpdating(false);
+        }
         showToast(`Error: ${progress.message}`);
         window.setTimeout(() => {
           setActiveTask((cur) => (cur?.taskId === progress.taskId ? null : cur));
@@ -302,11 +317,35 @@ export const App: React.FC = () => {
     if (!updateInfo?.downloadUrl || updateLockRef.current) return;
     updateLockRef.current = true;
     setIsUpdating(true);
-    showToast(`Downloading Ember Player v${updateInfo.latestVersion}...`);
+    const initialTask: TaskProgress = {
+      taskId: `update-${Date.now()}`,
+      type: 'update-download',
+      status: 'running',
+      progress: 1,
+      message: `Connecting to GitHub Release v${updateInfo.latestVersion}...`,
+      updateDetails: {
+        currentVersion: appVersion,
+        latestVersion: updateInfo.latestVersion,
+        assetName: updateInfo.assetName || 'EmberPlayer-setup.exe',
+        bytesDone: 0,
+        totalBytes: 0,
+        speedBytesPerSec: 0,
+        etaSeconds: null,
+        stage: 'connecting',
+        releaseNotes: updateInfo.releaseNotes,
+        startedAt: Date.now(),
+      },
+    };
+    setActiveTask(initialTask);
+    setLastTaskSnapshot(initialTask);
+    setShowSettings(false);
+    setShowTaskModal(true);
     try {
       await window.emberAPI.downloadAndInstallUpdate(
         updateInfo.downloadUrl,
-        updateInfo.assetName
+        updateInfo.assetName,
+        updateInfo.latestVersion,
+        updateInfo.releaseNotes
       );
     } catch (err: any) {
       updateLockRef.current = false;
@@ -642,8 +681,16 @@ export const App: React.FC = () => {
   };
 
   const handleCancelActiveTask = async () => {
-    if (activeTask?.type === 'intro-scan') {
+    const cur = activeTask || lastTaskSnapshot;
+    if (cur?.type === 'intro-scan') {
       await handleCancelIntroScan();
+    } else if (cur?.type === 'update-download') {
+      const cancelled = await window.emberAPI.cancelUpdateDownload();
+      if (cancelled) {
+        updateLockRef.current = false;
+        setIsUpdating(false);
+        showToast('Cancelling update download...');
+      }
     } else {
       const cancelled = await window.emberAPI.cancelCinemaClean();
       if (cancelled) showToast('Stopping Cinema Clean...');
@@ -986,6 +1033,7 @@ export const App: React.FC = () => {
         onOpenSettings={() => setShowSettings(true)}
         onOpenCommandPalette={() => setShowCommandPalette(true)}
         activeTask={activeTask}
+        onOpenTaskDetails={() => setShowTaskModal(true)}
         onCancelTask={handleCancelActiveTask}
         updateInfo={updateInfo}
         isUpdating={isUpdating}
@@ -1092,6 +1140,7 @@ export const App: React.FC = () => {
             onScanIntros={handleScanIntros}
             isScanningIntros={isScanningIntros}
             onCancelIntroScan={handleCancelIntroScan}
+            onOpenTaskDetails={() => setShowTaskModal(true)}
             onCinemaCleanAll={(id) => handleCinemaCleanAll(id, true, false)}
             isCleaning={isCleaning}
             onCancelClean={handleCancelActiveTask}
@@ -1127,6 +1176,8 @@ export const App: React.FC = () => {
             onWmEditModeChange={setWmEditMode}
             onNotify={showToast}
             isCleaning={isCleaning}
+            isScanningIntros={isScanningIntros}
+            onScanIntros={handleScanIntros}
             onCinemaCleanEpisode={handleCinemaCleanEpisode}
             onCinemaCleanAll={(id) => handleCinemaCleanAll(id, true, false)}
             onCancelClean={handleCancelActiveTask}
@@ -1255,6 +1306,18 @@ export const App: React.FC = () => {
           onLibraryRestored={reloadLibrary}
           onClose={() => setShowSettings(false)}
           onSave={(partial) => handleSaveSettings(partial, false)}
+        />
+      )}
+
+      {showTaskModal && (activeTask || lastTaskSnapshot) && (
+        <TaskDetailsModal
+          task={(activeTask || lastTaskSnapshot)!}
+          onClose={() => setShowTaskModal(false)}
+          onCancelTask={handleCancelActiveTask}
+          onPlayEpisode={(seriesId, episodeId, startAt) => {
+            setShowTaskModal(false);
+            setView({ kind: 'player', seriesId, episodeId, startAt });
+          }}
         />
       )}
 

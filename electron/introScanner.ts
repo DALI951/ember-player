@@ -633,8 +633,8 @@ function evaluateFineDiagonal(
   // Cap bg.std influence so intense anime orchestral/rock BGM never inflates thresholds
   const cappedStd = Math.min(0.18, Math.max(0.08, bg.std));
   const frameThresh = relaxedTemplateMode
-    ? Math.min(0.42, Math.max(0.3, bg.mean + Math.max(0.18, 1.15 * cappedStd)))
-    : Math.min(0.46, Math.max(0.34, bg.mean + Math.max(0.2, 1.3 * cappedStd)));
+    ? Math.min(0.44, Math.max(0.33, bg.mean + Math.max(0.2, 1.22 * cappedStd)))
+    : Math.min(0.48, Math.max(0.37, bg.mean + Math.max(0.22, 1.38 * cappedStd)));
 
   const sims = new Float32Array(span);
   const hits = new Uint8Array(span);
@@ -661,20 +661,19 @@ function evaluateFineDiagonal(
   const finalizeRun = () => {
     if (runStart === -1 || lastHit === -1) return;
 
-    // Adaptive boundary sharpening based on this run's core similarity
+    // Adaptive boundary sharpening using the 80th-percentile similarity of this run
+    // (immune to weak post-OP dialogue tails dragging down a median!)
     const rawLen = lastHit - runStart + 1;
     let edgeThresh = frameThresh;
     if (rawLen >= 40) {
-      const midStart = runStart + Math.floor(rawLen * 0.2);
-      const midEnd = lastHit - Math.floor(rawLen * 0.2);
       const coreSims: number[] = [];
-      for (let k = midStart; k <= midEnd; k++) {
+      for (let k = runStart; k <= lastHit; k++) {
         if (actives[k]) coreSims.push(sims[k]);
       }
-      if (coreSims.length >= 10) {
+      if (coreSims.length >= 15) {
         coreSims.sort((a, b) => a - b);
-        const coreMedian = coreSims[Math.floor(coreSims.length * 0.5)];
-        edgeThresh = Math.max(frameThresh, bg.mean + (coreMedian - bg.mean) * 0.56);
+        const coreP80 = coreSims[Math.floor(coreSims.length * 0.8)];
+        edgeThresh = Math.max(frameThresh, bg.mean + (coreP80 - bg.mean) * 0.56);
       }
     }
 
@@ -747,30 +746,30 @@ function evaluateFineDiagonal(
       const runSec = runLen / FINE_FPS;
 
       const isShort = runSec < 40;
-      const minActiveRatio = relaxedTemplateMode ? 0.42 : 0.48;
+      const minActiveRatio = relaxedTemplateMode ? 0.44 : 0.5;
       const minHitRatio = relaxedTemplateMode
         ? isShort
-          ? 0.52
-          : 0.44
+          ? 0.55
+          : 0.48
         : isShort
-        ? 0.6
-        : 0.5;
+        ? 0.62
+        : 0.54;
       const minAvgSim = relaxedTemplateMode
         ? isShort
-          ? 0.38
-          : 0.32
+          ? 0.41
+          : 0.36
         : isShort
-        ? 0.44
-        : 0.36;
+        ? 0.46
+        : 0.4;
       const minSnr = relaxedTemplateMode
         ? isShort
-          ? 0.27
-          : 0.22
+          ? 0.29
+          : 0.24
         : isShort
-        ? 0.32
-        : 0.25;
-      const minZ = relaxedTemplateMode ? 1.45 : 1.65;
-      const minFlux = 0.13;
+        ? 0.34
+        : 0.28;
+      const minZ = relaxedTemplateMode ? 1.65 : 1.9;
+      const minFlux = 0.14;
 
       if (
         activeRatio >= minActiveRatio &&
@@ -820,8 +819,8 @@ function evaluateFineDiagonal(
         const avgCoarseSelfSim = selfSimCount > 0 ? selfSimSum / selfSimCount : 0;
         const coarseDiversity = 1 - avgCoarseSelfSim;
 
-        const minRidge = relaxedTemplateMode ? 0.13 : 0.16;
-        const minDiversity = relaxedTemplateMode ? 0.15 : 0.16;
+        const minRidge = relaxedTemplateMode ? 0.16 : 0.19;
+        const minDiversity = relaxedTemplateMode ? 0.16 : 0.18;
 
         if (ridgeContrast >= minRidge && coarseDiversity >= minDiversity) {
           const durationBonus = runSec >= 45 && runSec <= 135 ? 1.15 : 1.0;
@@ -1223,6 +1222,7 @@ interface SeasonBlueprint {
   matchedEpIds: Set<string>;
   earliestOrderIndex: number;
   durations: number[];
+  rawSims: number[];
   confidences: number[];
   sourceEpisodeNumber: number;
   locked: boolean;
@@ -1342,12 +1342,24 @@ async function matchAgainstBlueprints(
   let best: { bp: SeasonBlueprint; match: TemplateMatch } | null = null;
   for (const bp of ordered) {
     if (cancelToken?.cancelled) throw new CancelledError();
+    const bpMedianSim = bp.rawSims.length > 0 ? median(bp.rawSims) : 0.55;
+    const bpMedianDur = bp.durations.length > 0 ? median(bp.durations) : 60;
+    // Prevent a different OP song by the same band/composer from falsely leaking into this blueprint
+    const minSelfConsistentSim = Math.max(0.38, bpMedianSim * 0.58);
+
     let bestForBp: TemplateMatch | null = null;
     for (const tmpl of bp.templates) {
       await yieldToEventLoop();
       if (cancelToken?.cancelled) throw new CancelledError();
       const m = matchTemplateInEpisode(tmpl, fp);
-      if (m && (!bestForBp || m.score > bestForBp.score)) {
+      if (!m) continue;
+      const matchDur = m.end - m.start;
+      // Reject weak timbre leaks that don't match this blueprint's own acoustic strength or length
+      if (m.avgSim < minSelfConsistentSim) continue;
+      if (Math.abs(matchDur - bpMedianDur) > 22 && m.avgSim < Math.max(0.62, bpMedianSim * 0.72)) {
+        continue;
+      }
+      if (!bestForBp || m.score > bestForBp.score) {
         bestForBp = m;
       }
       // Early exit if we already hit an unmistakable high-confidence blueprint match!
@@ -1357,7 +1369,6 @@ async function matchAgainstBlueprints(
     }
     if (bestForBp && (!best || bestForBp.score > best.match.score)) {
       best = { bp, match: bestForBp };
-      // If a locked blueprint matched with very high confidence, no need to test weaker blueprints
       if (bp.locked && bestForBp.avgSim >= 0.72 && bestForBp.snrMargin >= 0.45) {
         break;
       }
@@ -1492,6 +1503,7 @@ async function scanSingleSeasonStreaming(params: {
 
     bp.matchedEpIds.add(ep.id);
     bp.durations.push(dur);
+    bp.rawSims.push(avgSim);
     bp.confidences.push(conf);
     const ord = globalOrderByEpId.get(ep.id) ?? 9999;
     if (ord < bp.earliestOrderIndex) bp.earliestOrderIndex = ord;
@@ -1540,6 +1552,7 @@ async function scanSingleSeasonStreaming(params: {
         globalOrderByEpId.get(epB.id) ?? 9999
       ),
       durations: [],
+      rawSims: [],
       confidences: [],
       sourceEpisodeNumber: Math.min(epA.episodeNumber, epB.episodeNumber),
       locked: false,
@@ -1711,12 +1724,28 @@ async function scanSingleSeasonStreaming(params: {
       }
       if (members.size < 2) continue;
 
+      // Prune weak cross-song timbre leaks or wild duration outliers from the seed cluster
+      const rawVals = Array.from(members.values());
+      const medDurInit = median(rawVals.map((m) => m.end - m.start));
+      const maxSimInit = Math.max(...rawVals.map((m) => m.avgSim));
+      for (const [mIdx, m] of Array.from(members.entries())) {
+        const dur = m.end - m.start;
+        if (m.avgSim < Math.max(0.42, maxSimInit * 0.62)) {
+          members.delete(mIdx);
+          continue;
+        }
+        if (Math.abs(dur - medDurInit) > 16 && m.avgSim < 0.68) {
+          members.delete(mIdx);
+        }
+      }
+      if (members.size < 2) continue;
+
       const vals = Array.from(members.values());
       const meanSim = vals.reduce((a, m) => a + m.avgSim, 0) / vals.length;
       const meanSnr = vals.reduce((a, m) => a + m.snrMargin, 0) / vals.length;
       const medDur = median(vals.map((m) => m.end - m.start));
 
-      if (members.size === 2 && (meanSim < 0.42 || meanSnr < 0.3)) continue;
+      if (members.size === 2 && (meanSim < 0.46 || meanSnr < 0.33)) continue;
 
       const durBonus = medDur >= 45 && medDur <= 135 ? 1.25 : 1.0;
       clusters.push({
@@ -1767,6 +1796,7 @@ async function scanSingleSeasonStreaming(params: {
         matchedEpIds: new Set<string>(),
         earliestOrderIndex: globalOrderByEpId.get(earliestEp.id) ?? 9999,
         durations: [],
+        rawSims: [],
         confidences: [],
         sourceEpisodeNumber: earliestEp.episodeNumber,
         locked: false,
@@ -1885,7 +1915,7 @@ async function scanSingleSeasonStreaming(params: {
         await yieldToEventLoop();
         const peer = unmatchedPool[u];
         const m = findSharedIntroBetweenPair(peer.fp, fp);
-        if (m && m.avgSim >= 0.42 && m.snrMargin >= 0.3) {
+        if (m && m.avgSim >= 0.46 && m.snrMargin >= 0.33) {
           forgedNewBp = createNewBlueprint(
             peer.ep,
             peer.fp,
