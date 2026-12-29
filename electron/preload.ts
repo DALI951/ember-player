@@ -176,7 +176,13 @@ export interface EmberAPI {
   ) => Promise<Series | null>;
   updateSettings: (partial: Partial<AppSettings>) => Promise<AppSettings>;
   checkForUpdates: () => Promise<UpdateInfo>;
-  downloadAndInstallUpdate: (downloadUrl: string, assetName?: string) => Promise<void>;
+  downloadAndInstallUpdate: (
+    downloadUrl: string,
+    assetName?: string,
+    latestVersion?: string,
+    releaseNotes?: string
+  ) => Promise<void>;
+  cancelUpdateDownload: () => Promise<boolean>;
   onTaskProgress: (cb: (progress: TaskProgress) => void) => () => void;
   onFullscreenChange: (cb: (isFullscreen: boolean) => void) => () => void;
   windowMinimize: () => void;
@@ -343,8 +349,14 @@ const api: EmberAPI = {
     ipcRenderer.invoke('intro:update-episode-outro', { seriesId, episodeId, outro }),
   updateSettings: (partial) => ipcRenderer.invoke('settings:update', partial),
   checkForUpdates: () => ipcRenderer.invoke('updater:check'),
-  downloadAndInstallUpdate: (downloadUrl, assetName) =>
-    ipcRenderer.invoke('updater:download-install', { downloadUrl, assetName }),
+  downloadAndInstallUpdate: (downloadUrl, assetName, latestVersion, releaseNotes) =>
+    ipcRenderer.invoke('updater:download-install', {
+      downloadUrl,
+      assetName,
+      latestVersion,
+      releaseNotes,
+    }),
+  cancelUpdateDownload: () => ipcRenderer.invoke('updater:cancel-download'),
   onTaskProgress: (cb) => {
     const listener = (_: unknown, payload: TaskProgress) => cb(payload);
     ipcRenderer.on('task:progress', listener);

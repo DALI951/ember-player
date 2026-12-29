@@ -16,7 +16,13 @@ import { detectBestGpuProfile } from './gpuAccel';
 import { scanSeriesIntrosDetailed } from './introScanner';
 import { guessSeriesTitle } from './titleGuesser';
 import { checkAllLibraryHealth, matchEpisodesToFolder, scanVideoFolder } from './folderScanner';
-import { checkForUpdates, downloadAndInstallUpdate } from './updater';
+import {
+  checkForUpdates,
+  createUpdateDownloadController,
+  downloadAndInstallUpdate,
+  UpdateCancelledError,
+  UpdateDownloadController,
+} from './updater';
 import { Episode, SidecarSubtitle, TaskProgress, WatermarkMode, WatermarkRegion } from './types';
 import {
   ArgonBridge,
@@ -35,6 +41,7 @@ let activeCleanToken: CancelToken | null = null;
 let activeCleanTaskId: string | null = null;
 let activeIntroToken: CancelToken | null = null;
 let updateDownloadInProgress = false;
+let activeUpdateController: UpdateDownloadController | null = null;
 let latestTaskProgress: TaskProgress | null = null;
 let latestRendererState: ArgonRendererState = { view: { kind: 'nav', section: 'home' } };
 let rendererReady = false;
@@ -356,6 +363,9 @@ async function runIntroScanSeries(seriesId: string, season?: string) {
   const token = createCancelToken();
   activeIntroToken = token;
   const targetSeason = season && season !== '__all__' ? season : undefined;
+  const partialIntros: Record<string, Episode['intro']> = {};
+  let latestDetails: TaskProgress['introDetails'] | undefined;
+
   try {
     const existingEps = series.episodes.filter(
       (e) => fs.existsSync(e.filePath) && (!targetSeason || e.season === targetSeason)
@@ -363,16 +373,24 @@ async function runIntroScanSeries(seriesId: string, season?: string) {
     const summary = await scanSeriesIntrosDetailed(
       existingEps,
       settings.introScanMaxMinutes,
-      (progress, message) => {
+      (progress, message, details) => {
+        latestDetails = details;
         sendProgress({
           taskId,
           type: 'intro-scan',
           status: progress >= 100 ? 'done' : 'running',
           progress,
           message,
+          introDetails: details,
         });
       },
-      token
+      token,
+      {
+        seriesId: series.id,
+        seriesTitle: series.title,
+        scopeSeason: targetSeason,
+        partialIntros,
+      }
     );
     const updated = store.updateSeriesIntros(seriesId, summary.intros, true) || null;
     const scopeLabel = targetSeason ? `${series.title} (${targetSeason})` : series.title;
@@ -381,7 +399,7 @@ async function runIntroScanSeries(seriesId: string, season?: string) {
       `Ember Player — Intro Scan Complete`,
       found > 0
         ? `Detected intros across ${found}/${summary.totalEpisodes} episodes of ${scopeLabel}${
-            summary.distinctIntrosFound > 1 ? ` (${summary.distinctIntrosFound} unique OPs)` : ''
+            summary.distinctIntrosFound > 1 ? ` (${summary.distinctIntrosFound} blueprints)` : ''
           }.`
         : `No repeated intro found in ${scopeLabel}.`
     );
@@ -389,14 +407,27 @@ async function runIntroScanSeries(seriesId: string, season?: string) {
     return updated;
   } catch (err: any) {
     if (err instanceof CancelledError || token.cancelled) {
+      // Save any intros already detected before the user clicked Stop!
+      const savedKeys = Object.keys(partialIntros).filter((id) => Boolean(partialIntros[id]));
+      let updatedSeries = store.getSeries(seriesId) || null;
+      if (savedKeys.length > 0) {
+        const onlyFound: Record<string, Episode['intro']> = {};
+        for (const id of savedKeys) onlyFound[id] = partialIntros[id];
+        updatedSeries = store.updateSeriesIntros(seriesId, onlyFound, true) || updatedSeries;
+        notifyLibraryChanged();
+      }
       sendProgress({
         taskId,
         type: 'intro-scan',
         status: 'done',
         progress: 100,
-        message: 'Intro scan stopped by user',
+        message:
+          savedKeys.length > 0
+            ? `Intro scan stopped — kept ${savedKeys.length} detected intro${savedKeys.length > 1 ? 's' : ''}`
+            : 'Intro scan stopped by user',
+        introDetails: latestDetails ? { ...latestDetails, phase: 'cancelled' } : undefined,
       });
-      return store.getSeries(seriesId) || null;
+      return updatedSeries;
     }
     sendProgress({
       taskId,
@@ -404,6 +435,7 @@ async function runIntroScanSeries(seriesId: string, season?: string) {
       status: 'error',
       progress: 100,
       message: err?.message || 'Intro scan failed',
+      introDetails: latestDetails,
     });
     sendDesktopNotification('Ember Player — Intro Scan Failed', err?.message || 'Intro scan failed');
     throw err;
@@ -567,6 +599,10 @@ if (!gotSingleInstanceLock) {
               if (activeIntroToken) {
                 activeIntroToken.cancel();
                 cancelledJobs.push('Intro Scan');
+              }
+              if (activeUpdateController) {
+                activeUpdateController.cancel();
+                cancelledJobs.push('Update Download');
               }
               return { cancelled: cancelledJobs.length > 0, cancelledJobs };
             },
@@ -1306,38 +1342,82 @@ function registerIpcHandlers(): void {
 
   ipcMain.handle('updater:check', () => checkForUpdates());
 
+  ipcMain.handle('updater:cancel-download', () => {
+    if (!activeUpdateController) return false;
+    activeUpdateController.cancel();
+    return true;
+  });
+
   ipcMain.handle(
     'updater:download-install',
-    async (_, payload: { downloadUrl: string; assetName?: string }) => {
+    async (
+      _,
+      payload: {
+        downloadUrl: string;
+        assetName?: string;
+        latestVersion?: string;
+        releaseNotes?: string;
+      }
+    ) => {
       if (updateDownloadInProgress) {
         return;
       }
       updateDownloadInProgress = true;
+      const controller = createUpdateDownloadController();
+      activeUpdateController = controller;
       const taskId = crypto.randomUUID();
+      let latestUpdateDetails: TaskProgress['updateDetails'] | undefined;
       try {
         await downloadAndInstallUpdate(
           payload.downloadUrl,
           payload.assetName,
-          (progress, message) => {
+          (progress, message, details) => {
+            latestUpdateDetails = details;
             sendProgress({
               taskId,
               type: 'update-download',
               status: progress >= 100 ? 'done' : 'running',
               progress,
               message,
+              updateDetails: details,
             });
+          },
+          {
+            latestVersion: payload.latestVersion,
+            releaseNotes: payload.releaseNotes,
+            controller,
           }
         );
       } catch (err: any) {
         updateDownloadInProgress = false;
+        if (err instanceof UpdateCancelledError || controller.cancelled) {
+          sendProgress({
+            taskId,
+            type: 'update-download',
+            status: 'done',
+            progress: 100,
+            message: 'Update download cancelled',
+            updateDetails: latestUpdateDetails
+              ? { ...latestUpdateDetails, stage: 'cancelled' }
+              : undefined,
+          });
+          return;
+        }
         sendProgress({
           taskId,
           type: 'update-download',
           status: 'error',
           progress: 100,
           message: err?.message || 'Update download failed',
+          updateDetails: latestUpdateDetails
+            ? { ...latestUpdateDetails, stage: 'error' }
+            : undefined,
         });
         throw err;
+      } finally {
+        if (activeUpdateController === controller) {
+          activeUpdateController = null;
+        }
       }
     }
   );

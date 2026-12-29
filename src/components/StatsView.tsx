@@ -1,10 +1,9 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useMemo } from 'react';
 import {
   Clock,
   CheckCircle2,
   Wand2,
   Flame,
-  Cpu,
   HardDrive,
   Sparkles,
   Play,
@@ -44,16 +43,6 @@ export const StatsView: React.FC<StatsViewProps> = ({
   serverPort,
   onSelectSeries,
 }) => {
-  const [gpuInfo, setGpuInfo] = useState<{ label: string; encoder: string; isGpu: boolean } | null>(
-    null
-  );
-
-  useEffect(() => {
-    window.emberAPI
-      .getGpuInfo()
-      .then(setGpuInfo)
-      .catch(() => {});
-  }, []);
 
   const metrics = useMemo(() => {
     let totalEpisodes = 0;
@@ -186,21 +175,9 @@ export const StatsView: React.FC<StatsViewProps> = ({
             Watch Statistics
           </h1>
           <p className="text-xs text-zinc-400 mt-1">
-            Your local library insights, watch velocity, hardware acceleration, and Cinema Clean impact.
+            Your local library insights, watch velocity, and smart intro skip summary.
           </p>
         </div>
-
-        {gpuInfo && (
-          <div className="inline-flex items-center gap-2.5 px-3.5 py-2 rounded-xl bg-surface-900 border border-white/[0.08] text-xs">
-            <Cpu className={`w-4 h-4 ${gpuInfo.isGpu ? 'text-emerald-400' : 'text-amber-400'}`} />
-            <div>
-              <div className="text-[10px] uppercase tracking-wider text-zinc-500">
-                Active Hardware Engine
-              </div>
-              <div className="text-zinc-200 font-medium">{gpuInfo.label}</div>
-            </div>
-          </div>
-        )}
       </div>
 
       {/* Primary KPI Strip */}

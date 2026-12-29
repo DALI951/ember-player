@@ -188,7 +188,7 @@ export const SeriesDetailView: React.FC<SeriesDetailViewProps> = ({
     }
     if (
       !confirm(
-        `Cinema Clean all episodes in "${series.title}"?\n\nYour saved watermark box(es) will be permanently removed from every episode using GPU acceleration.`
+        `Clean watermarks from all episodes in "${series.title}"?\n\nYour saved watermark box(es) will be permanently removed from every episode.`
       )
     ) {
       return;
@@ -483,27 +483,32 @@ export const SeriesDetailView: React.FC<SeriesDetailViewProps> = ({
                 />
               </button>
 
-              {isCleaning ? (
-                <button
-                  type="button"
-                  onClick={onCancelClean}
-                  className="tactile inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-red-500/20 hover:bg-red-500/35 border border-red-500/50 text-red-200 text-xs font-semibold"
-                >
-                  <Square className="w-3.5 h-3.5 fill-red-400 text-red-400" />
-                  Stop Cinema Clean
-                </button>
-              ) : (
-                <button
-                  type="button"
-                  onClick={handleCinemaCleanAll}
-                  disabled={isCleaning || missingCount === series.episodes.length}
-                  title="Permanently remove saved watermark box(es) from all episodes on GPU"
-                  className="tactile inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-ember-500/15 hover:bg-ember-500/25 border border-ember-500/35 text-ember-200 text-xs font-semibold disabled:opacity-40 disabled:pointer-events-none"
-                >
-                  <Wand2 className="w-3.5 h-3.5 text-ember-400" />
-                  Cinema Clean All (GPU)
-                </button>
-              )}
+              {(isCleaning ||
+                activeWatermarks > 0 ||
+                series.episodes.some((e) =>
+                  (e.watermarkOverride || []).some((w) => w.enabled)
+                )) &&
+                (isCleaning ? (
+                  <button
+                    type="button"
+                    onClick={onCancelClean}
+                    className="tactile inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-red-500/20 hover:bg-red-500/35 border border-red-500/50 text-red-200 text-xs font-semibold"
+                  >
+                    <Square className="w-3.5 h-3.5 fill-red-400 text-red-400" />
+                    Stop Clean
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={handleCinemaCleanAll}
+                    disabled={isCleaning || missingCount === series.episodes.length}
+                    title="Permanently remove saved watermark box(es) from all episodes"
+                    className="tactile inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-ember-500/15 hover:bg-ember-500/25 border border-ember-500/35 text-ember-200 text-xs font-semibold disabled:opacity-40 disabled:pointer-events-none"
+                  >
+                    <Wand2 className="w-3.5 h-3.5 text-ember-400" />
+                    Clean Watermarks
+                  </button>
+                ))}
 
               {isScanningIntros ? (
                 <button

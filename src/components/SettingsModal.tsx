@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useState } from 'react';
 import {
   X,
   FastForward,
@@ -15,7 +15,6 @@ import {
   Palette,
   Subtitles,
   Sliders,
-  Cpu,
   Check,
 } from 'lucide-react';
 import { AppSettings, SubtitleStyle, ThemePreset, UpdateInfo, WatermarkMode } from '../types';
@@ -78,16 +77,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [updateMsg, setUpdateMsg] = useState<string | null>(null);
   const [backupMsg, setBackupMsg] = useState<string | null>(null);
-  const [gpuInfo, setGpuInfo] = useState<{ label: string; encoder: string; isGpu: boolean } | null>(
-    null
-  );
-
-  useEffect(() => {
-    window.emberAPI
-      .getGpuInfo()
-      .then(setGpuInfo)
-      .catch(() => {});
-  }, []);
 
   const handleExportBackup = async () => {
     try {
@@ -632,36 +621,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   </div>
                 )}
               </div>
-
-              {/* GPU Hardware Status */}
-              {gpuInfo && (
-                <div className="p-4 rounded-2xl bg-surface-850/80 border border-white/[0.08] flex items-center justify-between">
-                  <div className="flex items-center gap-3">
-                    <Cpu
-                      className={`w-5 h-5 ${
-                        gpuInfo.isGpu ? 'text-emerald-400' : 'text-amber-400'
-                      }`}
-                    />
-                    <div>
-                      <div className="text-sm font-semibold text-white">
-                        Hardware Acceleration Engine
-                      </div>
-                      <div className="text-xs text-zinc-400 mt-0.5">
-                        {gpuInfo.label} ({gpuInfo.encoder})
-                      </div>
-                    </div>
-                  </div>
-                  <span
-                    className={`px-2.5 py-1 rounded-full text-[11px] font-semibold ${
-                      gpuInfo.isGpu
-                        ? 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/30'
-                        : 'bg-amber-500/15 text-amber-300 border border-amber-500/30'
-                    }`}
-                  >
-                    {gpuInfo.isGpu ? 'GPU Ready' : 'CPU Fallback'}
-                  </span>
-                </div>
-              )}
 
               {/* Persistent Library Metadata Backup */}
               <div className="p-4 rounded-2xl bg-surface-850/80 border border-white/[0.08] space-y-2.5">

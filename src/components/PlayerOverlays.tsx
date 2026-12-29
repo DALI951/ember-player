@@ -4,7 +4,6 @@ import {
   Keyboard,
   Play,
   X,
-  Cpu,
   FolderOpen,
 } from 'lucide-react';
 import { Episode, MediaInfo } from '../types';
@@ -21,7 +20,6 @@ interface StatsHudProps {
   volumePercent: number;
   wmActive: boolean;
   ambilight: boolean;
-  gpuLabel?: string;
   onClose: () => void;
 }
 
@@ -33,7 +31,6 @@ export const StatsHud: React.FC<StatsHudProps> = ({
   volumePercent,
   wmActive,
   ambilight,
-  gpuLabel,
   onClose,
 }) => {
   const resBadge = formatResolutionBadge(
@@ -99,17 +96,6 @@ export const StatsHud: React.FC<StatsHudProps> = ({
         <span className="text-zinc-200">
           WM {wmActive ? 'WebGL ON' : 'OFF'} • Ambilight {ambilight ? 'ON' : 'OFF'}
         </span>
-
-        {gpuLabel && (
-          <>
-            <span className="text-zinc-500 flex items-center gap-1">
-              <Cpu className="w-3 h-3 text-ember-400" /> GPU
-            </span>
-            <span className="text-emerald-300 truncate" title={gpuLabel}>
-              {gpuLabel}
-            </span>
-          </>
-        )}
       </div>
 
       <div className="pt-2 border-t border-white/[0.08] flex items-center justify-between gap-2">

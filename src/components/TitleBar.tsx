@@ -22,6 +22,7 @@ interface TitleBarProps {
   onOpenSettings: () => void;
   onOpenCommandPalette: () => void;
   activeTask?: TaskProgress | null;
+  onOpenTaskDetails?: () => void;
   onCancelTask?: () => void;
   updateInfo?: UpdateInfo | null;
   isUpdating?: boolean;
@@ -39,6 +40,7 @@ export const TitleBar: React.FC<TitleBarProps> = ({
   onOpenSettings,
   onOpenCommandPalette,
   activeTask,
+  onOpenTaskDetails,
   onCancelTask,
   updateInfo,
   isUpdating = false,
@@ -52,7 +54,9 @@ export const TitleBar: React.FC<TitleBarProps> = ({
   const isCancellableTask =
     activeTask &&
     activeTask.status === 'running' &&
-    (activeTask.type === 'batch-clean' || activeTask.type === 'intro-scan');
+    (activeTask.type === 'batch-clean' ||
+      activeTask.type === 'intro-scan' ||
+      activeTask.type === 'update-download');
 
   return (
     <header className="titlebar-drag h-11 bg-surface-950/95 border-b border-white/[0.06] flex items-center justify-between px-3 shrink-0 z-50 relative">
@@ -114,16 +118,32 @@ export const TitleBar: React.FC<TitleBarProps> = ({
       {/* Right: Live Task Pill, Update, Pin, Settings, Window Controls */}
       <div className="flex items-center justify-end gap-1.5 flex-1">
         {activeTask && activeTask.status === 'running' && (
-          <div className="titlebar-no-drag flex items-center gap-2 px-2.5 py-1 rounded-full bg-ember-500/15 border border-ember-500/30 text-ember-200 text-[11px]">
+          <div
+            role="button"
+            tabIndex={0}
+            onClick={() => onOpenTaskDetails?.()}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' || e.key === ' ') {
+                e.preventDefault();
+                onOpenTaskDetails?.();
+              }
+            }}
+            title="Click to open live details"
+            className="titlebar-no-drag cursor-pointer flex items-center gap-2 px-2.5 py-1 rounded-full bg-ember-500/15 hover:bg-ember-500/25 border border-ember-500/35 hover:border-ember-400/60 text-ember-200 text-[11px] transition-colors"
+          >
             <Loader2 className="w-3 h-3 animate-spin text-ember-400 shrink-0" />
             <span className="max-w-[200px] truncate">{activeTask.message}</span>
             <span className="font-mono tabular-nums text-[10.5px] text-ember-300 shrink-0">
               {activeTask.progress}%
             </span>
+            <span className="text-[10px] text-ember-300/80 hidden lg:inline">Details</span>
             {isCancellableTask && onCancelTask && (
               <button
                 type="button"
-                onClick={onCancelTask}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onCancelTask();
+                }}
                 className="tactile ml-0.5 inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-red-500/25 hover:bg-red-500/45 border border-red-500/50 text-red-100 text-[10px] font-semibold"
                 title="Stop Running Task"
               >

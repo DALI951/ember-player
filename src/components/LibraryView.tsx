@@ -225,8 +225,8 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
             Your Private Cinema Awaits
           </h1>
           <p className="text-sm text-zinc-400 mt-3 leading-relaxed max-w-md mx-auto">
-            Import an anime or series folder to unlock GPU watermark removal, automatic intro
-            skipping, live Ambilight glow, 6-band Audio EQ, and cinema subtitle styling.
+            Import an anime or series folder to unlock smart per-season intro skipping, watermark
+            removal, live Ambilight glow, 6-band Audio EQ, and cinema subtitle styling.
           </p>
 
           <div className="mt-7 flex flex-wrap items-center justify-center gap-3">

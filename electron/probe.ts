@@ -166,7 +166,7 @@ export function generateThumbnail(
       outPath,
     ];
 
-    const proc = spawn(ffmpeg, args, { windowsHide: true });
+    const proc = spawn(ffmpeg, args, { windowsHide: true, stdio: ['ignore', 'ignore', 'ignore'] });
     proc.on('error', () => resolve(undefined));
     proc.on('close', (code) => {
       if (code === 0 && fs.existsSync(outPath)) {
@@ -175,7 +175,7 @@ export function generateThumbnail(
         const fallback = spawn(
           ffmpeg,
           ['-y', '-i', filePath, '-vframes', '1', '-vf', 'scale=640:-2', '-q:v', '3', outPath],
-          { windowsHide: true }
+          { windowsHide: true, stdio: ['ignore', 'ignore', 'ignore'] }
         );
         fallback.on('close', (c2) => {
           resolve(c2 === 0 && fs.existsSync(outPath) ? outPath : undefined);

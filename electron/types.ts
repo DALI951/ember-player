@@ -205,10 +205,66 @@ export interface UpdateInfo {
   releaseNotes?: string;
 }
 
+export interface IntroBlueprintInfo {
+  id: number;
+  label: string;
+  season?: string;
+  duration: number;
+  matchCount: number;
+  avgConfidence: number;
+  locked: boolean; // true once confirmed in >= 5 episodes (Fast Blueprint Mode)
+  sourceEpisodeNumber: number;
+}
+
+export interface IntroEpisodeScanStatus {
+  episodeId: string;
+  episodeNumber: number;
+  title: string;
+  season?: string;
+  status: 'queued' | 'fingerprinting' | 'matching' | 'matched' | 'no-intro' | 'manual' | 'error';
+  intro?: IntroSegment;
+  method?: 'blueprint' | 'discovery' | 'chapter' | 'manual';
+  blueprintLabel?: string;
+  note?: string;
+}
+
+export interface IntroScanDetails {
+  seriesId: string;
+  seriesTitle: string;
+  scopeSeason?: string;
+  activeSeason?: string;
+  seasonIndex: number;
+  totalSeasons: number;
+  phase: 'fingerprinting' | 'discovering' | 'blueprint-matching' | 'chapters' | 'done' | 'cancelled';
+  startedAt: number;
+  scannedCount: number;
+  totalCount: number;
+  detectedCount: number;
+  noIntroCount: number;
+  errorCount: number;
+  blueprints: IntroBlueprintInfo[];
+  episodes: IntroEpisodeScanStatus[];
+}
+
+export interface UpdateDownloadDetails {
+  currentVersion: string;
+  latestVersion: string;
+  assetName: string;
+  bytesDone: number;
+  totalBytes: number;
+  speedBytesPerSec: number;
+  etaSeconds: number | null;
+  stage: 'connecting' | 'downloading' | 'verifying' | 'launching' | 'cancelled' | 'error';
+  releaseNotes?: string;
+  startedAt: number;
+}
+
 export interface TaskProgress {
   taskId: string;
   type: 'watermark-detect' | 'intro-scan' | 'export' | 'update-download' | 'batch-clean';
   status: 'running' | 'done' | 'error';
   progress: number; // 0..100
   message: string;
+  introDetails?: IntroScanDetails;
+  updateDetails?: UpdateDownloadDetails;
 }

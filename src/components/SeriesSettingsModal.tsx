@@ -137,8 +137,8 @@ export const SeriesSettingsModal: React.FC<SeriesSettingsModalProps> = ({
       return;
     }
     const modeDesc = replaceOriginals
-      ? 'This will permanently remove your saved watermark box(es) from each episode using GPU acceleration and cleanly replace each video.'
-      : 'This will remove your saved watermark box(es) from each episode using GPU acceleration and save a watermark-free "_clean" copy next to each original video.';
+      ? 'This will permanently remove your saved watermark box(es) from each episode and cleanly replace each video.'
+      : 'This will remove your saved watermark box(es) from each episode and save a watermark-free "_clean" copy next to each original video.';
     if (!confirm(`Start Cinema Clean on "${series.title}"?\n\n${modeDesc}`)) {
       return;
     }
@@ -275,7 +275,7 @@ export const SeriesSettingsModal: React.FC<SeriesSettingsModalProps> = ({
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-2 text-sm font-semibold text-white">
                 <Wand2 className="w-4 h-4 text-ember-400" />
-                Cinema Clean All Videos (GPU)
+                Cinema Clean All Videos
               </div>
               {cleanedCount > 0 && (
                 <span className="px-2 py-0.5 rounded-md bg-emerald-500/15 text-emerald-300 text-[10px] font-medium border border-emerald-500/25 tabular-nums">
@@ -284,8 +284,7 @@ export const SeriesSettingsModal: React.FC<SeriesSettingsModalProps> = ({
               )}
             </div>
             <p className="text-xs text-zinc-400 leading-relaxed">
-              Permanently removes your saved watermark box(es) across all episodes using GPU
-              acceleration.
+              Permanently removes your saved watermark box(es) across all episodes.
             </p>
 
             <div className="space-y-1.5">
@@ -329,7 +328,7 @@ export const SeriesSettingsModal: React.FC<SeriesSettingsModalProps> = ({
                   className="tactile inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-ember-500/20 hover:bg-ember-500/30 border border-ember-500/40 text-ember-200 text-xs font-semibold disabled:opacity-40 disabled:pointer-events-none"
                 >
                   <Sparkles className="w-3.5 h-3.5 text-ember-400" />
-                  Cinema Clean All Episodes (GPU)
+                  Cinema Clean All Episodes
                 </button>
               )}
             </div>

@@ -1,7 +1,13 @@
-import { spawn } from 'child_process';
+import { ChildProcess, spawn } from 'child_process';
 import os from 'os';
 import { getFfmpegPath, getFfprobePath } from './binaries';
-import { Episode, IntroSegment } from './types';
+import {
+  Episode,
+  IntroBlueprintInfo,
+  IntroEpisodeScanStatus,
+  IntroScanDetails,
+  IntroSegment,
+} from './types';
 import { CancelToken, CancelledError } from './watermarkDetector';
 
 const SAMPLE_RATE = 8000; // 8 kHz mono: captures 80Hz–3800Hz melody, vocals & percussion
@@ -17,6 +23,13 @@ const MIN_INTRO_SECONDS = 22;
 const MIN_RESCUE_SECONDS = 18;
 const MAX_INTRO_SECONDS = 165;
 const MAX_GAP_SECONDS = 5.0;
+
+const BLUEPRINT_LOCK_THRESHOLD = 5; // Once found in 5+ episodes, lock blueprint in Fast Mode
+const SEED_BATCH_SIZE = 6; // Initial batch to quickly build the first blueprint
+const STREAM_BATCH_SIZE = 3; // Rolling parallel extraction batch size
+const MAX_UNMATCHED_POOL = 14; // Cap retained fingerprints so memory stays tiny
+const EXTRACT_TIMEOUT_MS = 25000; // Hard per-episode ffmpeg timeout so broken files never hang
+const CHAPTER_TIMEOUT_MS = 8000; // Hard per-episode ffprobe chapter timeout
 
 // Precompute Hann window
 const HANN = new Float32Array(FFT_SIZE);
@@ -43,11 +56,29 @@ const BAND_EDGES = (() => {
   return edges;
 })();
 
+function yieldToEventLoop(): Promise<void> {
+  return new Promise((resolve) => setImmediate(resolve));
+}
+
+function killProcessSafe(proc: ChildProcess): void {
+  try {
+    if (process.platform === 'win32' && proc.pid) {
+      spawn('taskkill', ['/pid', String(proc.pid), '/T', '/F'], {
+        windowsHide: true,
+        stdio: 'ignore',
+      });
+    }
+    proc.kill('SIGKILL');
+  } catch {
+    // ignore
+  }
+}
+
 export interface AudioFingerprint {
   fineFrames: number;
   fineVectors: Float32Array; // flat [fineFrames * NUM_BANDS]
   fineActive: Uint8Array;
-  fineFlux: Float32Array; // temporal spectral change per fine frame
+  fineFlux: Float32Array;
   coarseFrames: number;
   coarseVectors: Float32Array; // flat [coarseFrames * NUM_BANDS]
   coarseActive: Uint8Array;
@@ -60,9 +91,9 @@ interface BackgroundStats {
 }
 
 interface PairMatch {
-  startA: number; // seconds in A
+  startA: number;
   endA: number;
-  startB: number; // seconds in B
+  startB: number;
   endB: number;
   avgSim: number;
   snrMargin: number;
@@ -91,8 +122,22 @@ export interface IntroScanSummary {
   distinctIntrosFound: number;
   episodesDetected: number;
   totalEpisodes: number;
+  details: IntroScanDetails;
 }
 
+export interface ScanSeriesOptions {
+  seriesId?: string;
+  seriesTitle?: string;
+  scopeSeason?: string;
+  /** Optional mutable map populated incrementally as intros are found (preserved even if cancelled) */
+  partialIntros?: Record<string, IntroSegment | undefined>;
+}
+
+/**
+ * Extracts mono 8 kHz PCM audio for the first `maxSeconds` of an episode.
+ * - Drains stderr so Windows OS pipe buffers can NEVER deadlock.
+ * - Enforces a hard per-file timeout and max byte cap so corrupt streams never hang.
+ */
 function extractAudioPcm(
   filePath: string,
   maxSeconds: number,
@@ -105,10 +150,13 @@ function extractAudioPcm(
       '-hide_banner',
       '-loglevel',
       'error',
-      '-t',
-      String(maxSeconds),
+      '-nostdin',
       '-i',
       filePath,
+      '-t',
+      String(maxSeconds),
+      '-map',
+      '0:a:0?',
       '-vn',
       '-sn',
       '-dn',
@@ -121,24 +169,67 @@ function extractAudioPcm(
       'pipe:1',
     ];
 
-    const proc = spawn(ffmpeg, args, { windowsHide: true });
-    cancelToken?.registerProcess(proc);
-    const chunks: Buffer[] = [];
-    proc.stdout.on('data', (c: Buffer) => chunks.push(c));
-    proc.on('error', (err) => {
-      cancelToken?.unregisterProcess(proc);
-      reject(err);
+    const proc = spawn(ffmpeg, args, {
+      windowsHide: true,
+      stdio: ['ignore', 'pipe', 'pipe'],
     });
-    proc.on('close', () => {
+    cancelToken?.registerProcess(proc);
+
+    const maxBytes = (maxSeconds + 15) * SAMPLE_RATE * 2;
+    const chunks: Buffer[] = [];
+    let totalBytes = 0;
+    let stderrTail = '';
+    let settled = false;
+
+    const finish = (err: Error | null, data?: Float32Array) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
       cancelToken?.unregisterProcess(proc);
-      if (cancelToken?.cancelled) return reject(new CancelledError());
+      if (err) reject(err);
+      else resolve(data || new Float32Array(0));
+    };
+
+    const timer = setTimeout(() => {
+      killProcessSafe(proc);
+      finish(new Error('Audio extraction timed out (slow or corrupt file)'));
+    }, EXTRACT_TIMEOUT_MS);
+
+    proc.stdout?.on('data', (c: Buffer) => {
+      if (settled) return;
+      totalBytes += c.length;
+      if (totalBytes <= maxBytes) {
+        chunks.push(c);
+      } else {
+        // Safety cap reached; stop ffmpeg cleanly
+        killProcessSafe(proc);
+      }
+    });
+
+    // Always drain stderr so the OS pipe buffer can never fill and hang ffmpeg
+    proc.stderr?.on('data', (c: Buffer) => {
+      if (stderrTail.length < 400) {
+        stderrTail += c.toString('utf-8').slice(0, 400 - stderrTail.length);
+      }
+    });
+
+    proc.on('error', (err) => {
+      finish(err);
+    });
+
+    proc.on('close', (code) => {
+      if (cancelToken?.cancelled) return finish(new CancelledError());
+      if (chunks.length === 0) {
+        const reason = stderrTail.trim() || `No audio stream decoded (exit ${code})`;
+        return finish(new Error(reason));
+      }
       const buf = Buffer.concat(chunks);
       const samples = Math.floor(buf.length / 2);
       const out = new Float32Array(samples);
       for (let i = 0; i < samples; i++) {
         out[i] = buf.readInt16LE(i * 2) / 32768;
       }
-      resolve(out);
+      finish(null, out);
     });
   });
 }
@@ -169,28 +260,35 @@ function probeIntroChapter(
   return new Promise((resolve) => {
     if (cancelToken?.cancelled) return resolve(undefined);
     const ffprobe = getFfprobePath();
-    const args = [
-      '-v',
-      'quiet',
-      '-print_format',
-      'json',
-      '-show_chapters',
-      filePath,
-    ];
-    const proc = spawn(ffprobe, args, { windowsHide: true });
+    const args = ['-v', 'quiet', '-print_format', 'json', '-show_chapters', filePath];
+    const proc = spawn(ffprobe, args, {
+      windowsHide: true,
+      stdio: ['ignore', 'pipe', 'ignore'],
+    });
     cancelToken?.registerProcess(proc);
+
     let stdout = '';
-    proc.stdout.on('data', (chunk) => {
+    let settled = false;
+    const finish = (seg?: IntroSegment) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      cancelToken?.unregisterProcess(proc);
+      resolve(seg);
+    };
+
+    const timer = setTimeout(() => {
+      killProcessSafe(proc);
+      finish(undefined);
+    }, CHAPTER_TIMEOUT_MS);
+
+    proc.stdout?.on('data', (chunk) => {
       stdout += chunk.toString();
     });
-    proc.on('error', () => {
-      cancelToken?.unregisterProcess(proc);
-      resolve(undefined);
-    });
+    proc.on('error', () => finish(undefined));
     proc.on('close', (code) => {
-      cancelToken?.unregisterProcess(proc);
       if (cancelToken?.cancelled || code !== 0 || !stdout.trim()) {
-        return resolve(undefined);
+        return finish(undefined);
       }
       try {
         const parsed = JSON.parse(stdout);
@@ -203,7 +301,7 @@ function probeIntroChapter(
           if (!Number.isFinite(start) || !Number.isFinite(end)) continue;
           const dur = end - start;
           if (start >= 0 && start < maxSeconds && dur >= 15 && dur <= 180) {
-            return resolve({
+            return finish({
               start: Math.round(start * 10) / 10,
               end: Math.round(end * 10) / 10,
               confidence: 0.9,
@@ -215,7 +313,7 @@ function probeIntroChapter(
       } catch {
         // ignore parse errors
       }
-      resolve(undefined);
+      finish(undefined);
     });
   });
 }
@@ -307,7 +405,6 @@ export function computeFingerprint(pcm: Float32Array): AudioFingerprint {
         energy += real[k] * real[k] + imag[k] * imag[k];
       }
       const meanPower = energy / Math.max(1, endBin - startBin);
-      // True log(power + eps) makes gain scaling an exact additive offset that cancels out
       rawBands[base + b] = Math.log(meanPower + 1e-7);
     }
   }
@@ -332,8 +429,7 @@ export function computeFingerprint(pcm: Float32Array): AudioFingerprint {
     }
   }
 
-  // Cepstral/Spectral Mean Normalization (CMN) across active frames:
-  // strips pink-noise 1/f spectral tilt & per-episode EQ/codec bias so random audio correlates ~0.0
+  // Cepstral/Spectral Mean Normalization (CMN) across active frames
   const bandMean = new Float32Array(NUM_BANDS);
   const useOnlyActive = activeTotal >= 20;
   const denom = useOnlyActive ? activeTotal : fineFrames;
@@ -378,7 +474,7 @@ export function computeFingerprint(pcm: Float32Array): AudioFingerprint {
     }
   }
 
-  // Temporal spectral flux (L2 distance over 200ms) distinguishes dynamic music from static hum/rain
+  // Temporal spectral flux (L2 distance over 200ms)
   const fineFlux = new Float32Array(fineFrames);
   for (let t = 2; t < fineFrames; t++) {
     const b1 = t * NUM_BANDS;
@@ -452,10 +548,6 @@ function dotFlat(a: Float32Array, idxA: number, b: Float32Array, idxB: number): 
   return s;
 }
 
-/**
- * Local ±100ms (±1 fine frame) jitter-tolerant frame similarity.
- * Absorbs sub-frame alignment offsets and slight encoder drift cleanly.
- */
 function simWithJitter(
   fpA: AudioFingerprint,
   i: number,
@@ -474,22 +566,18 @@ function simWithJitter(
   return best;
 }
 
-/**
- * Measures true signed empirical background similarity (mean + std) between two fingerprints
- * using the exact same jitter similarity metric on non-aligned frame pairs.
- */
 function estimateBackground(fpA: AudioFingerprint, fpB: AudioFingerprint): BackgroundStats {
   const lenA = fpA.fineFrames;
   const lenB = fpB.fineFrames;
   if (lenA < 60 || lenB < 60) {
-    return { mean: 0.1, std: 0.16, coarseMean: 0.02 };
+    return { mean: 0.1, std: 0.15, coarseMean: 0.02 };
   }
 
   let sum = 0;
   let sumSq = 0;
   let count = 0;
-  const stepA = Math.max(10, Math.floor(lenA / 28));
-  const stepB = Math.max(10, Math.floor(lenB / 28));
+  const stepA = Math.max(10, Math.floor(lenA / 24));
+  const stepB = Math.max(10, Math.floor(lenB / 24));
 
   for (let i = 5; i < lenA - 5; i += stepA) {
     if (!fpA.fineActive[i]) continue;
@@ -505,8 +593,8 @@ function estimateBackground(fpA: AudioFingerprint, fpB: AudioFingerprint): Backg
 
   let coarseSum = 0;
   let coarseCount = 0;
-  const cStepA = Math.max(2, Math.floor(fpA.coarseFrames / 24));
-  const cStepB = Math.max(2, Math.floor(fpB.coarseFrames / 24));
+  const cStepA = Math.max(2, Math.floor(fpA.coarseFrames / 20));
+  const cStepB = Math.max(2, Math.floor(fpB.coarseFrames / 20));
   for (let i = 0; i < fpA.coarseFrames; i += cStepA) {
     if (!fpA.coarseActive[i]) continue;
     for (let j = 0; j < fpB.coarseFrames; j += cStepB) {
@@ -518,17 +606,13 @@ function estimateBackground(fpA: AudioFingerprint, fpB: AudioFingerprint): Backg
   }
 
   const mean = count > 0 ? sum / count : 0.1;
-  const variance = count > 1 ? Math.max(0.005, sumSq / count - mean * mean) : 0.025;
+  const variance = count > 1 ? Math.max(0.005, sumSq / count - mean * mean) : 0.022;
   const std = Math.sqrt(variance);
   const coarseMean = coarseCount > 0 ? coarseSum / coarseCount : 0.02;
 
   return { mean, std, coarseMean };
 }
 
-/**
- * Evaluates a specific fine diagonal (j = i + deltaF) and returns the best contiguous
- * intro match on that diagonal, with edge-spike trimming and strict silence/static guards.
- */
 function evaluateFineDiagonal(
   fpA: AudioFingerprint,
   fpB: AudioFingerprint,
@@ -546,9 +630,11 @@ function evaluateFineDiagonal(
 
   if (span < minFrames) return null;
 
+  // Cap bg.std influence so intense anime orchestral/rock BGM never inflates thresholds
+  const cappedStd = Math.min(0.18, Math.max(0.08, bg.std));
   const frameThresh = relaxedTemplateMode
-    ? Math.max(0.34, bg.mean + Math.max(0.2, 1.25 * bg.std))
-    : Math.max(0.38, bg.mean + Math.max(0.22, 1.4 * bg.std));
+    ? Math.min(0.42, Math.max(0.3, bg.mean + Math.max(0.18, 1.15 * cappedStd)))
+    : Math.min(0.46, Math.max(0.34, bg.mean + Math.max(0.2, 1.3 * cappedStd)));
 
   const sims = new Float32Array(span);
   const hits = new Uint8Array(span);
@@ -575,8 +661,7 @@ function evaluateFineDiagonal(
   const finalizeRun = () => {
     if (runStart === -1 || lastHit === -1) return;
 
-    // Estimate the core similarity of this matched run (middle 60%) so edges snap sharply
-    // when transitioning between a high-similarity OP (~0.90) and dialogue/title card (~0.40).
+    // Adaptive boundary sharpening based on this run's core similarity
     const rawLen = lastHit - runStart + 1;
     let edgeThresh = frameThresh;
     if (rawLen >= 40) {
@@ -589,13 +674,12 @@ function evaluateFineDiagonal(
       if (coreSims.length >= 10) {
         coreSims.sort((a, b) => a - b);
         const coreMedian = coreSims[Math.floor(coreSims.length * 0.5)];
-        edgeThresh = Math.max(frameThresh, bg.mean + (coreMedian - bg.mean) * 0.58);
+        edgeThresh = Math.max(frameThresh, bg.mean + (coreMedian - bg.mean) * 0.56);
       }
     }
 
     const isEdgeHit = (k: number): number => (actives[k] && sims[k] >= edgeThresh ? 1 : 0);
 
-    // Step A: Trim weak trailing/leading islands or post-OP dialogue tails using adaptive edgeThresh
     let trimmedStart = runStart;
     let trimmedEnd = lastHit;
     const edgeWindow = 20; // 2.0s window
@@ -603,17 +687,16 @@ function evaluateFineDiagonal(
     while (trimmedEnd - trimmedStart + 1 >= edgeWindow) {
       let edgeHits = 0;
       for (let k = trimmedStart; k < trimmedStart + edgeWindow; k++) edgeHits += isEdgeHit(k);
-      if (edgeHits >= 11) break; // >= 55% sustained strong-match density in first 2.0s
+      if (edgeHits >= 10) break;
       trimmedStart++;
     }
     while (trimmedEnd - trimmedStart + 1 >= edgeWindow) {
       let edgeHits = 0;
       for (let k = trimmedEnd - edgeWindow + 1; k <= trimmedEnd; k++) edgeHits += isEdgeHit(k);
-      if (edgeHits >= 11) break; // >= 55% sustained strong-match density in last 2.0s
+      if (edgeHits >= 10) break;
       trimmedEnd--;
     }
 
-    // Step B: Fine-trim isolated 1-2 frame edge spikes so start/end snap to 0.1s precision
     while (trimmedStart + 4 <= trimmedEnd) {
       const wHits =
         isEdgeHit(trimmedStart) +
@@ -635,7 +718,6 @@ function evaluateFineDiagonal(
       trimmedEnd--;
     }
 
-    // Step C: Advance to exact first/last frame exceeding edgeThresh inside the trimmed window
     while (trimmedStart < trimmedEnd && !isEdgeHit(trimmedStart)) trimmedStart++;
     while (trimmedEnd > trimmedStart && !isEdgeHit(trimmedEnd)) trimmedEnd--;
 
@@ -660,35 +742,35 @@ function evaluateFineDiagonal(
       const hitRatio = hitCount / Math.max(1, activeCount);
       const avgSim = simSumAllActive / Math.max(1, activeCount);
       const snrMargin = avgSim - bg.mean;
-      const zScore = snrMargin / Math.max(0.08, bg.std);
+      const zScore = snrMargin / cappedStd;
       const avgFlux = fluxSum / Math.max(1, activeCount);
       const runSec = runLen / FINE_FPS;
 
       const isShort = runSec < 40;
-      const minActiveRatio = relaxedTemplateMode ? 0.45 : 0.52;
+      const minActiveRatio = relaxedTemplateMode ? 0.42 : 0.48;
       const minHitRatio = relaxedTemplateMode
         ? isShort
-          ? 0.56
-          : 0.48
+          ? 0.52
+          : 0.44
         : isShort
-        ? 0.65
-        : 0.56;
+        ? 0.6
+        : 0.5;
       const minAvgSim = relaxedTemplateMode
         ? isShort
-          ? 0.42
-          : 0.36
+          ? 0.38
+          : 0.32
         : isShort
-        ? 0.48
-        : 0.41;
+        ? 0.44
+        : 0.36;
       const minSnr = relaxedTemplateMode
         ? isShort
-          ? 0.3
-          : 0.25
+          ? 0.27
+          : 0.22
         : isShort
-        ? 0.36
-        : 0.29;
-      const minZ = relaxedTemplateMode ? 1.9 : 2.15;
-      const minFlux = 0.14; // Blocks flat digital silence, steady hum, static rain/wind
+        ? 0.32
+        : 0.25;
+      const minZ = relaxedTemplateMode ? 1.45 : 1.65;
+      const minFlux = 0.13;
 
       if (
         activeRatio >= minActiveRatio &&
@@ -698,16 +780,15 @@ function evaluateFineDiagonal(
         zScore >= minZ &&
         avgFlux >= minFlux
       ) {
-        // Diagonal ridge sharpness: a real intro matches ONLY at the aligned offset,
-        // whereas static ambience/rain/hum forms a flat high-similarity block across all shifts.
+        // Diagonal ridge sharpness & 1s macro-temporal diversity (rejects static rain/hum/drone)
         const fineStartA = iStart + trimmedStart;
         const fineEndA = iStart + trimmedEnd;
         const fineStartB = fineStartA + deltaF;
         const fineEndB = fineEndA + deltaF;
-        const offShifts = [-45, -25, 25, 45]; // ±2.5s and ±4.5s inside matched window
+        const offShifts = [-45, -25, 25, 45];
         let offSum = 0;
         let offCount = 0;
-        const offStep = Math.max(2, Math.floor(runLen / 60));
+        const offStep = Math.max(2, Math.floor(runLen / 55));
         for (let k = trimmedStart; k <= trimmedEnd; k += offStep) {
           if (!actives[k]) continue;
           const i = iStart + k;
@@ -722,13 +803,11 @@ function evaluateFineDiagonal(
         const offDiagSim = offCount > 0 ? offSum / offCount : bg.mean;
         const ridgeContrast = avgSim - offDiagSim;
 
-        // Macro-temporal spectral diversity at 1.0s coarse scale:
-        // verifies the intro's melody/harmony actually evolves over 2–7s instead of static noise/drone.
         const cStartA = Math.max(0, Math.floor(fineStartA / COARSE_STRIDE));
         const cEndA = Math.min(fpA.coarseFrames - 1, Math.floor(fineEndA / COARSE_STRIDE));
         let selfSimSum = 0;
         let selfSimCount = 0;
-        const coarseShifts = [4, 8, 14]; // 2.0s, 4.0s, 7.0s apart
+        const coarseShifts = [4, 8, 14];
         for (let c = cStartA; c <= cEndA; c += 2) {
           if (!fpA.coarseActive[c]) continue;
           for (const sh of coarseShifts) {
@@ -741,17 +820,13 @@ function evaluateFineDiagonal(
         const avgCoarseSelfSim = selfSimCount > 0 ? selfSimSum / selfSimCount : 0;
         const coarseDiversity = 1 - avgCoarseSelfSim;
 
-        const minRidge = relaxedTemplateMode ? 0.18 : 0.22;
-        const minDiversity = relaxedTemplateMode ? 0.18 : 0.2;
+        const minRidge = relaxedTemplateMode ? 0.13 : 0.16;
+        const minDiversity = relaxedTemplateMode ? 0.15 : 0.16;
 
         if (ridgeContrast >= minRidge && coarseDiversity >= minDiversity) {
-          // Gentle preference for canonical anime/TV opening durations (45s–135s) over tiny accidental coincidences
           const durationBonus = runSec >= 45 && runSec <= 135 ? 1.15 : 1.0;
           const effectiveSeconds = hitCount / FINE_FPS;
           const score = effectiveSeconds * avgSim * snrMargin * durationBonus;
-
-          // Frame k's Hann window covers [k/FINE_FPS .. k/FINE_FPS + FFT_SIZE/SAMPLE_RATE],
-          // so its acoustic center is at +halfWindowSec (+0.128s).
           const halfWinSec = FFT_SIZE / (2 * SAMPLE_RATE);
 
           if (!best || score > best.score) {
@@ -793,11 +868,6 @@ function evaluateFineDiagonal(
   return best;
 }
 
-/**
- * Finds the best shared intro segment between two episodes across the FULL scan window.
- * Stage 1: Ultra-fast 2fps coarse diagonal sweep.
- * Stage 2: Exact 10fps (0.1s) fine alignment on the top candidate diagonals.
- */
 export function findSharedIntroBetweenPair(
   fpA: AudioFingerprint,
   fpB: AudioFingerprint,
@@ -810,12 +880,10 @@ export function findSharedIntroBetweenPair(
   if (fpA.coarseFrames < minCoarseOverlap || fpB.coarseFrames < minCoarseOverlap) return null;
 
   const bg = estimateBackground(fpA, fpB);
-  const coarseThresh = Math.max(0.28, bg.coarseMean + 0.22);
-  const minCoarseHits = Math.max(9, Math.round(minSeconds * 0.45));
+  const coarseThresh = Math.max(0.24, bg.coarseMean + 0.19);
+  const minCoarseHits = Math.max(8, Math.round(minSeconds * 0.4));
 
-  // Full shift range covering the entire scan window (never artificially capped!)
   const maxShiftC = Math.max(fpA.coarseFrames, fpB.coarseFrames) - minCoarseOverlap;
-
   const topCandidates: Array<{ deltaC: number; coarseScore: number }> = [];
 
   for (let deltaC = -maxShiftC; deltaC <= maxShiftC; deltaC++) {
@@ -823,7 +891,6 @@ export function findSharedIntroBetweenPair(
     const iEnd = Math.min(fpA.coarseFrames, fpB.coarseFrames - deltaC);
     if (iEnd - iStart < minCoarseOverlap) continue;
 
-    // Step every 2 coarse frames (1.0s) along this diagonal
     let runHits = 0;
     let runSum = 0;
     let bestRunHits = 0;
@@ -862,22 +929,18 @@ export function findSharedIntroBetweenPair(
 
   if (topCandidates.length === 0) return null;
 
-  // Pick up to 6 distinct peak diagonals separated by >= 4 seconds (8 coarse frames)
   topCandidates.sort((a, b) => b.coarseScore - a.coarseScore);
   const selectedDeltas: number[] = [];
   for (const cand of topCandidates) {
     if (selectedDeltas.every((d) => Math.abs(d - cand.deltaC) >= 8)) {
       selectedDeltas.push(cand.deltaC);
-      if (selectedDeltas.length >= 6) break;
+      if (selectedDeltas.length >= 5) break;
     }
   }
 
   let bestMatch: PairMatch | null = null;
-
   for (const deltaC of selectedDeltas) {
     const centerDeltaF = deltaC * COARSE_STRIDE;
-
-    // Quickly pinpoint the best 0.1s fine offset in [centerDeltaF - 5 .. centerDeltaF + 5]
     let bestDeltaF = centerDeltaF;
     let bestProbeScore = -Infinity;
     for (let dF = centerDeltaF - COARSE_STRIDE; dF <= centerDeltaF + COARSE_STRIDE; dF++) {
@@ -890,7 +953,7 @@ export function findSharedIntroBetweenPair(
         const j = i + dF;
         if (!fpA.fineActive[i] || !fpB.fineActive[j]) continue;
         const s = dotFlat(fpA.fineVectors, i, fpB.fineVectors, j);
-        if (s > 0.32) probeScore += s;
+        if (s > 0.28) probeScore += s;
       }
       if (probeScore > bestProbeScore) {
         bestProbeScore = probeScore;
@@ -907,10 +970,6 @@ export function findSharedIntroBetweenPair(
   return bestMatch;
 }
 
-/**
- * Slices a verified intro interval [startSec, endSec] out of an episode's fingerprint
- * so it can be matched directly as a known template against unmatched episodes in the season.
- */
 function sliceFingerprint(
   fp: AudioFingerprint,
   startSec: number,
@@ -920,9 +979,12 @@ function sliceFingerprint(
   const fEnd = Math.max(fStart + 1, Math.min(fp.fineFrames, Math.round(endSec * FINE_FPS)));
   const fineFrames = fEnd - fStart;
 
-  const fineVectors = fp.fineVectors.subarray(fStart * NUM_BANDS, fEnd * NUM_BANDS);
-  const fineActive = fp.fineActive.subarray(fStart, fEnd);
-  const fineFlux = fp.fineFlux.subarray(fStart, fEnd);
+  // Copy slices so parent episode's full 6-minute fingerprint can be garbage-collected immediately!
+  const fineVectors = new Float32Array(
+    fp.fineVectors.subarray(fStart * NUM_BANDS, fEnd * NUM_BANDS)
+  );
+  const fineActive = new Uint8Array(fp.fineActive.subarray(fStart, fEnd));
+  const fineFlux = new Float32Array(fp.fineFlux.subarray(fStart, fEnd));
 
   const coarseFrames =
     fineFrames >= COARSE_WINDOW
@@ -974,11 +1036,6 @@ function sliceFingerprint(
   };
 }
 
-/**
- * Slides a confirmed intro template across a target episode's full scan window.
- * Used to rescue missed edge-case episodes (voiceover over OP, long cold open,
- * or a finale that brings back an earlier OP!).
- */
 function matchTemplateInEpisode(
   templateFp: AudioFingerprint,
   targetFp: AudioFingerprint
@@ -993,9 +1050,9 @@ function matchTemplateInEpisode(
   }
 
   const bg = estimateBackground(targetFp, templateFp);
-  const coarseThresh = Math.max(0.24, bg.coarseMean + 0.2);
+  const coarseThresh = Math.max(0.22, bg.coarseMean + 0.17);
   const minCoarseOverlap = Math.round(minMatchSec * COARSE_FPS);
-  const minCoarseHits = Math.max(8, Math.round(minMatchSec * 0.38));
+  const minCoarseHits = Math.max(7, Math.round(minMatchSec * 0.35));
 
   const minDeltaC = -(targetFp.coarseFrames - minCoarseOverlap);
   const maxDeltaC = templateFp.coarseFrames - minCoarseOverlap;
@@ -1048,7 +1105,7 @@ function matchTemplateInEpisode(
         const j = i + dF;
         if (!targetFp.fineActive[i] || !templateFp.fineActive[j]) continue;
         const s = dotFlat(targetFp.fineVectors, i, templateFp.fineVectors, j);
-        if (s > 0.28) probe += s;
+        if (s > 0.25) probe += s;
       }
       if (probe > bestProbe) {
         bestProbe = probe;
@@ -1079,29 +1136,16 @@ function matchTemplateInEpisode(
   return best;
 }
 
-/**
- * Extracts an implicit season label from an episode filename/title when episodes
- * weren't organized into season subfolders (e.g., Show.S01E01.mkv & Show.S02E01.mkv).
- */
 function inferSeasonFromTitle(title: string): string | null {
   const m1 = title.match(/\bS(\d{1,2})\s*E\d{1,4}\b/i);
   if (m1) return `Season ${parseInt(m1[1], 10)}`;
-
   const m2 = title.match(/\b(\d{1,2})x\d{1,4}\b/i);
   if (m2) return `Season ${parseInt(m2[1], 10)}`;
-
   const m3 = title.match(/\bSeason\s*(\d{1,2})\b/i);
   if (m3) return `Season ${parseInt(m3[1], 10)}`;
-
   return null;
 }
 
-/**
- * Partitions a series's episodes into independent per-season scan buckets.
- * 1. If explicit `ep.season` tags exist (from season subfolders), always partition by `ep.season`.
- * 2. Otherwise, if filenames carry >=2 distinct season tokens (e.g. S01 / S02), partition by those.
- * 3. Otherwise, treat as one season (where multi-OP graph clustering still catches every OP change!).
- */
 export function partitionEpisodesBySeason(episodes: Episode[]): SeasonBucket[] {
   if (episodes.length === 0) return [];
 
@@ -1140,6 +1184,12 @@ export function partitionEpisodesBySeason(episodes: Episode[]): SeasonBucket[] {
   return [{ name: singleName, episodes }];
 }
 
+function median(values: number[]): number {
+  if (values.length === 0) return 0;
+  const s = [...values].sort((a, b) => a - b);
+  return s[Math.floor(s.length / 2)];
+}
+
 function weightedMedian(values: Array<{ value: number; weight: number }>): number {
   if (values.length === 0) return 0;
   if (values.length === 1) return values[0].value;
@@ -1165,31 +1215,43 @@ function intervalsOverlapEnough(
   return Math.abs(startA - startB) <= 10 && Math.abs(endA - endB) <= 10;
 }
 
-interface IntervalObservation {
-  start: number;
-  end: number;
-  avgSim: number;
-  snrMargin: number;
-  score: number;
+interface SeasonBlueprint {
+  id: number;
+  label: string;
+  season?: string;
+  templates: AudioFingerprint[];
+  matchedEpIds: Set<string>;
+  earliestOrderIndex: number;
+  durations: number[];
+  confidences: number[];
+  sourceEpisodeNumber: number;
+  locked: boolean;
 }
 
-interface OccurrenceNode {
-  id: number;
-  epIdx: number;
-  start: number;
-  end: number;
-  observations: IntervalObservation[];
+function toBlueprintInfo(bp: SeasonBlueprint): IntroBlueprintInfo {
+  const avgConf =
+    bp.confidences.length > 0
+      ? bp.confidences.reduce((a, c) => a + c, 0) / bp.confidences.length
+      : 0.85;
+  return {
+    id: bp.id,
+    label: bp.label,
+    season: bp.season,
+    duration: Math.round(median(bp.durations) * 10) / 10,
+    matchCount: bp.matchedEpIds.size,
+    avgConfidence: Math.round(avgConf * 100) / 100,
+    locked: bp.locked,
+    sourceEpisodeNumber: bp.sourceEpisodeNumber,
+  };
 }
 
 class UnionFind {
   private parent: number[] = [];
-
   public makeSet(): number {
     const id = this.parent.length;
     this.parent.push(id);
     return id;
   }
-
   public find(x: number): number {
     let r = x;
     while (this.parent[r] !== r) r = this.parent[r];
@@ -1201,7 +1263,6 @@ class UnionFind {
     }
     return r;
   }
-
   public union(a: number, b: number): void {
     const ra = this.find(a);
     const rb = this.find(b);
@@ -1210,577 +1271,882 @@ class UnionFind {
 }
 
 /**
- * Generates smart symmetric pair indices (i < j) within a single season:
- * - For N <= 10: all pairs (exhaustive & instant!)
- * - For larger seasons: dense local neighbors (catches OP changes every 2+ eps!)
- *   + medium skip neighbors (bridges recap/no-OP episodes) + evenly-spaced season anchors
- *   (catches returning OPs like OP 1 returning on the finale!).
+ * Extracts a small rolling batch of episodes concurrently (concurrency <= 3),
+ * immediately updating live per-episode status as each starts & finishes.
  */
-function buildSmartSeasonPairs(n: number): Array<[number, number]> {
-  const seen = new Set<number>();
-  const pairs: Array<[number, number]> = [];
-
-  const addPair = (a: number, b: number) => {
-    if (a === b || a < 0 || b < 0 || a >= n || b >= n) return;
-    const i = a < b ? a : b;
-    const j = a < b ? b : a;
-    const key = i * n + j;
-    if (seen.has(key)) return;
-    seen.add(key);
-    pairs.push([i, j]);
-  };
-
-  if (n <= 10) {
-    for (let i = 0; i < n; i++) {
-      for (let j = i + 1; j < n; j++) {
-        addPair(i, j);
-      }
-    }
-    return pairs;
-  }
-
-  // Local neighbors + medium skips for every episode
-  const localOffsets = [1, 2, 3, 4, 6, 10];
-  for (let i = 0; i < n; i++) {
-    for (const off of localOffsets) {
-      if (i + off < n) addPair(i, i + off);
-    }
-  }
-
-  // Up to 6 evenly spaced season anchors (connected to each other & nearby episodes)
-  const anchorCount = Math.min(6, Math.max(3, Math.floor(n / 6)));
-  const anchors: number[] = [];
-  for (let k = 0; k < anchorCount; k++) {
-    const idx = Math.round((k * (n - 1)) / Math.max(1, anchorCount - 1));
-    if (!anchors.includes(idx)) anchors.push(idx);
-  }
-  for (let a = 0; a < anchors.length; a++) {
-    for (let b = a + 1; b < anchors.length; b++) {
-      addPair(anchors[a], anchors[b]);
-    }
-  }
-  for (let i = 0; i < n; i++) {
-    // Connect each episode to its nearest anchor before & after
-    for (const anchor of anchors) {
-      if (Math.abs(anchor - i) <= Math.ceil(n / anchorCount)) {
-        addPair(i, anchor);
-      }
-    }
-  }
-
-  return pairs;
-}
-
-/**
- * Extracts audio fingerprints concurrently with bounded worker parallelism and full cancellation.
- */
-async function fingerprintEpisodesParallel(
-  episodes: Episode[],
+async function extractBatchParallel(
+  batch: Episode[],
   maxSeconds: number,
-  onEpisodeDone: (doneCount: number, total: number, ep: Episode) => void,
+  onStart: (ep: Episode) => void,
+  onSuccess: (ep: Episode, fp: AudioFingerprint) => void,
+  onError: (ep: Episode, reason: string) => void,
   cancelToken?: CancelToken
-): Promise<Array<{ ep: Episode; fp: AudioFingerprint } | null>> {
-  const results: Array<{ ep: Episode; fp: AudioFingerprint } | null> = new Array(
-    episodes.length
-  ).fill(null);
-
-  const concurrency = Math.min(3, Math.max(1, Math.floor(os.cpus().length / 2)), episodes.length);
-  let nextIdx = 0;
-  let completed = 0;
+): Promise<Array<{ ep: Episode; fp: AudioFingerprint }>> {
+  const out: Array<{ ep: Episode; fp: AudioFingerprint } | null> = new Array(batch.length).fill(
+    null
+  );
+  const concurrency = Math.min(
+    STREAM_BATCH_SIZE,
+    Math.max(1, Math.floor(os.cpus().length / 2)),
+    batch.length
+  );
+  let cursor = 0;
 
   const worker = async () => {
     while (true) {
       if (cancelToken?.cancelled) throw new CancelledError();
-      const idx = nextIdx++;
-      if (idx >= episodes.length) break;
-      const ep = episodes[idx];
+      const idx = cursor++;
+      if (idx >= batch.length) break;
+      const ep = batch[idx];
+      onStart(ep);
       try {
         const pcm = await extractAudioPcm(ep.filePath, maxSeconds, cancelToken);
         if (cancelToken?.cancelled) throw new CancelledError();
+        await yieldToEventLoop();
         const fp = computeFingerprint(pcm);
-        results[idx] = { ep, fp };
-      } catch (err) {
+        if (fp.fineFrames < Math.round(MIN_RESCUE_SECONDS * FINE_FPS)) {
+          onError(ep, 'Audio track too short or empty');
+        } else {
+          out[idx] = { ep, fp };
+          onSuccess(ep, fp);
+        }
+      } catch (err: any) {
         if (err instanceof CancelledError || cancelToken?.cancelled) {
           throw new CancelledError();
         }
-        console.warn(`Intro fingerprint failed for ${ep.title}:`, err);
+        onError(ep, err?.message || 'Could not decode audio');
       }
-      completed++;
-      onEpisodeDone(completed, episodes.length, ep);
     }
   };
 
   await Promise.all(Array.from({ length: concurrency }, () => worker()));
-  return results;
+  return out.filter((x): x is { ep: Episode; fp: AudioFingerprint } => Boolean(x));
 }
 
 /**
- * Smartly scans a single season independently, automatically detecting:
- * - Multiple distinct intros if the OP changes mid-season between episodes (OP 1, OP 2, OP 3...)
- * - Shifted cold opens across the full scan window
- * - Brief voiceovers / pauses inside intros
- * - Finale episodes that bring back an earlier OP
- * - Episodes with genuinely NO intro (strictly protected against false positives)
- * - Embedded MKV/MP4 chapter markers as fallback for 1-episode seasons or unique one-off OPs
+ * Matches a single episode against all currently discovered blueprints for this season.
  */
-async function scanSingleSeason(
-  episodes: Episode[],
-  seasonLabel: string,
-  maxSeconds: number,
-  onProgress: (seasonPct: number, msg: string) => void,
+async function matchAgainstBlueprints(
+  fp: AudioFingerprint,
+  blueprints: SeasonBlueprint[],
   cancelToken?: CancelToken
-): Promise<{
+): Promise<{ bp: SeasonBlueprint; match: TemplateMatch } | null> {
+  if (blueprints.length === 0) return null;
+
+  // Check locked & most-frequent blueprints first for fastest hits
+  const ordered = [...blueprints].sort((a, b) => {
+    if (a.locked !== b.locked) return a.locked ? -1 : 1;
+    return b.matchedEpIds.size - a.matchedEpIds.size;
+  });
+
+  let best: { bp: SeasonBlueprint; match: TemplateMatch } | null = null;
+  for (const bp of ordered) {
+    if (cancelToken?.cancelled) throw new CancelledError();
+    let bestForBp: TemplateMatch | null = null;
+    for (const tmpl of bp.templates) {
+      await yieldToEventLoop();
+      if (cancelToken?.cancelled) throw new CancelledError();
+      const m = matchTemplateInEpisode(tmpl, fp);
+      if (m && (!bestForBp || m.score > bestForBp.score)) {
+        bestForBp = m;
+      }
+      // Early exit if we already hit an unmistakable high-confidence blueprint match!
+      if (bestForBp && bestForBp.avgSim >= 0.72 && bestForBp.snrMargin >= 0.45) {
+        break;
+      }
+    }
+    if (bestForBp && (!best || bestForBp.score > best.match.score)) {
+      best = { bp, match: bestForBp };
+      // If a locked blueprint matched with very high confidence, no need to test weaker blueprints
+      if (bp.locked && bestForBp.avgSim >= 0.72 && bestForBp.snrMargin >= 0.45) {
+        break;
+      }
+    }
+  }
+  return best;
+}
+
+/**
+ * Blueprint-First Streaming Single-Season Scanner.
+ * 1. Seeds quickly on the first ~6 episodes to lock Blueprint #1 (OP 1).
+ * 2. Streams remaining episodes in small parallel batches, matching directly against
+ *    active blueprints (and locking any blueprint once confirmed in 5+ episodes!).
+ * 3. Automatically discovers mid-season OP changes (OP 2, OP 3...) whenever unmatched
+ *    episodes match each other, then back-matches earlier unmatched episodes too.
+ * 4. Runs chapter fallback for remaining unmatched/single-episode items.
+ * 5. Never freezes the event loop, never deadlocks ffmpeg, and saves partial matches on Stop.
+ */
+async function scanSingleSeasonStreaming(params: {
+  episodes: Episode[];
+  seasonName: string;
+  seasonBadge: string;
+  maxSeconds: number;
+  globalOrderByEpId: Map<string, number>;
+  epStatusMap: Map<string, IntroEpisodeScanStatus>;
+  allBlueprints: SeasonBlueprint[];
+  nextBlueprintIdRef: { current: number };
+  partialIntros: Record<string, IntroSegment | undefined>;
+  emitUpdate: (
+    phase: IntroScanDetails['phase'],
+    seasonPct: number,
+    message: string
+  ) => void;
+  cancelToken?: CancelToken;
+}): Promise<{
   intros: Record<string, IntroSegment | undefined>;
   distinctGroups: number;
 }> {
-  const intros: Record<string, IntroSegment | undefined> = {};
-  for (const ep of episodes) {
-    intros[ep.id] = undefined;
-  }
+  const {
+    episodes,
+    seasonName,
+    seasonBadge,
+    maxSeconds,
+    globalOrderByEpId,
+    epStatusMap,
+    allBlueprints,
+    nextBlueprintIdRef,
+    partialIntros,
+    emitUpdate,
+    cancelToken,
+  } = params;
 
-  const prefix = seasonLabel ? `[${seasonLabel}] ` : '';
+  const intros: Record<string, IntroSegment | undefined> = {};
+  const seasonBlueprints: SeasonBlueprint[] = [];
+  const prefix = seasonBadge ? `[${seasonBadge}] ` : '';
 
   if (episodes.length === 0) {
     return { intros, distinctGroups: 0 };
   }
 
-  // Single-episode season (e.g. OVA, Movie, or Season 2 Ep 1): probe embedded chapter markers
-  if (episodes.length === 1) {
-    if (cancelToken?.cancelled) throw new CancelledError();
-    onProgress(50, `${prefix}Checking chapter markers for Episode ${episodes[0].episodeNumber}...`);
-    const chapterIntro = await probeIntroChapter(episodes[0].filePath, maxSeconds, cancelToken);
-    if (chapterIntro) {
-      intros[episodes[0].id] = chapterIntro;
+  // Respect existing user-set manual intro markers
+  const toScan: Episode[] = [];
+  for (const ep of episodes) {
+    if (ep.intro?.source === 'manual') {
+      intros[ep.id] = ep.intro;
+      partialIntros[ep.id] = ep.intro;
+      const st = epStatusMap.get(ep.id);
+      if (st) {
+        st.status = 'matched';
+        st.intro = ep.intro;
+        st.method = 'manual';
+        st.note = 'Manual marker preserved';
+      }
+    } else {
+      intros[ep.id] = undefined;
+      toScan.push(ep);
     }
-    onProgress(100, `${prefix}Finished single-episode check`);
-    return { intros, distinctGroups: chapterIntro ? 1 : 0 };
   }
 
-  // Step 1: Parallel audio fingerprinting (0% .. 50%)
-  const rawFingerprints = await fingerprintEpisodesParallel(
-    episodes,
+  if (toScan.length === 0) {
+    emitUpdate('done', 100, `${prefix}All episodes use manual intro markers`);
+    return { intros, distinctGroups: 0 };
+  }
+
+  // Single-episode season -> chapter marker probe
+  if (toScan.length === 1) {
+    const ep = toScan[0];
+    const st = epStatusMap.get(ep.id);
+    if (st) st.status = 'matching';
+    emitUpdate('chapters', 40, `${prefix}Checking chapter markers for Ep ${ep.episodeNumber}...`);
+    const ch = await probeIntroChapter(ep.filePath, maxSeconds, cancelToken);
+    if (ch) {
+      intros[ep.id] = ch;
+      partialIntros[ep.id] = ch;
+      if (st) {
+        st.status = 'matched';
+        st.intro = ch;
+        st.method = 'chapter';
+        st.blueprintLabel = 'Chapter';
+      }
+    } else if (st) {
+      st.status = 'no-intro';
+      st.note = 'Single episode (no OP chapter found)';
+    }
+    emitUpdate('done', 100, `${prefix}Season check complete`);
+    return { intros, distinctGroups: ch ? 1 : 0 };
+  }
+
+  const recordBlueprintMatch = (
+    bp: SeasonBlueprint,
+    ep: Episode,
+    fp: AudioFingerprint | null,
+    start: number,
+    end: number,
+    avgSim: number,
+    method: 'blueprint' | 'discovery'
+  ) => {
+    const roundedStart = Math.round(start * 10) / 10;
+    const roundedEnd = Math.round(end * 10) / 10;
+    const dur = roundedEnd - roundedStart;
+    const conf = Math.round(Math.min(0.99, Math.max(0.68, avgSim * 1.12)) * 100) / 100;
+
+    const seg: IntroSegment = {
+      start: roundedStart,
+      end: roundedEnd,
+      confidence: conf,
+      source: 'auto',
+      label: bp.label,
+    };
+    intros[ep.id] = seg;
+    partialIntros[ep.id] = seg;
+
+    bp.matchedEpIds.add(ep.id);
+    bp.durations.push(dur);
+    bp.confidences.push(conf);
+    const ord = globalOrderByEpId.get(ep.id) ?? 9999;
+    if (ord < bp.earliestOrderIndex) bp.earliestOrderIndex = ord;
+    if (bp.matchedEpIds.size >= BLUEPRINT_LOCK_THRESHOLD) {
+      bp.locked = true;
+    }
+
+    // Store up to 3 diverse medoid templates per blueprint (slice copies only ~90s, freeing full fp!)
+    if (fp && bp.templates.length < 3 && avgSim >= 0.52) {
+      bp.templates.push(sliceFingerprint(fp, roundedStart, roundedEnd));
+    }
+
+    const st = epStatusMap.get(ep.id);
+    if (st) {
+      st.status = 'matched';
+      st.intro = seg;
+      st.method = method;
+      st.blueprintLabel = bp.label;
+      st.note = bp.locked ? 'Matched locked blueprint' : undefined;
+    }
+  };
+
+  const createNewBlueprint = (
+    epA: Episode,
+    fpA: AudioFingerprint,
+    startA: number,
+    endA: number,
+    epB: Episode,
+    fpB: AudioFingerprint,
+    startB: number,
+    endB: number,
+    avgSim: number
+  ): SeasonBlueprint => {
+    const bpIndex = seasonBlueprints.length + 1;
+    const bp: SeasonBlueprint = {
+      id: nextBlueprintIdRef.current++,
+      label: `OP ${bpIndex}`,
+      season: seasonName || undefined,
+      templates: [
+        sliceFingerprint(fpA, startA, endA),
+        sliceFingerprint(fpB, startB, endB),
+      ],
+      matchedEpIds: new Set<string>(),
+      earliestOrderIndex: Math.min(
+        globalOrderByEpId.get(epA.id) ?? 9999,
+        globalOrderByEpId.get(epB.id) ?? 9999
+      ),
+      durations: [],
+      confidences: [],
+      sourceEpisodeNumber: Math.min(epA.episodeNumber, epB.episodeNumber),
+      locked: false,
+    };
+    seasonBlueprints.push(bp);
+    allBlueprints.push(bp);
+    recordBlueprintMatch(bp, epA, null, startA, endA, avgSim, 'discovery');
+    recordBlueprintMatch(bp, epB, null, startB, endB, avgSim, 'discovery');
+    return bp;
+  };
+
+  const unmatchedPool: Array<{ ep: Episode; fp: AudioFingerprint }> = [];
+  let completedEpisodes = 0;
+
+  // =========================================================================
+  // PHASE 1: Seed initial batch (up to 6 episodes) to rapidly forge Blueprint #1
+  // =========================================================================
+  const seedEpisodes = toScan.slice(0, Math.min(SEED_BATCH_SIZE, toScan.length));
+  const remainingEpisodes = toScan.slice(seedEpisodes.length);
+
+  emitUpdate(
+    'fingerprinting',
+    2,
+    `${prefix}Scanning first ${seedEpisodes.length} episodes to build intro blueprint...`
+  );
+
+  const seedFingerprints = await extractBatchParallel(
+    seedEpisodes,
     maxSeconds,
-    (done, total, ep) => {
-      const pct = Math.round((done / total) * 50);
-      onProgress(pct, `${prefix}Fingerprinting Ep ${ep.episodeNumber} (${done}/${total})...`);
+    (ep) => {
+      const st = epStatusMap.get(ep.id);
+      if (st) st.status = 'fingerprinting';
+      const pct = Math.min(92, Math.round((completedEpisodes / toScan.length) * 88) + 2);
+      emitUpdate(
+        'fingerprinting',
+        pct,
+        `${prefix}Reading Ep ${ep.episodeNumber} (${completedEpisodes + 1}/${toScan.length})...`
+      );
+    },
+    (ep) => {
+      completedEpisodes++;
+      const st = epStatusMap.get(ep.id);
+      if (st) st.status = 'matching';
+      const pct = Math.min(92, Math.round((completedEpisodes / toScan.length) * 88));
+      emitUpdate(
+        'fingerprinting',
+        pct,
+        `${prefix}Analyzed Ep ${ep.episodeNumber} (${completedEpisodes}/${toScan.length})...`
+      );
+    },
+    (ep, reason) => {
+      completedEpisodes++;
+      const st = epStatusMap.get(ep.id);
+      if (st) {
+        st.status = 'error';
+        st.note = reason;
+      }
+      const pct = Math.min(92, Math.round((completedEpisodes / toScan.length) * 88));
+      emitUpdate('fingerprinting', pct, `${prefix}Skipped Ep ${ep.episodeNumber}: ${reason}`);
     },
     cancelToken
   );
 
-  const valid = rawFingerprints.filter(
-    (item): item is { ep: Episode; fp: AudioFingerprint } =>
-      Boolean(item && item.fp.fineFrames > 0)
-  );
+  // Build seed blueprint(s) from the seed batch via quick pairwise Union-Find
+  if (seedFingerprints.length >= 2) {
+    emitUpdate(
+      'discovering',
+      Math.min(92, Math.round((seedEpisodes.length / toScan.length) * 88)),
+      `${prefix}Building intro blueprint from first ${seedFingerprints.length} episodes...`
+    );
 
-  if (valid.length < 2) {
-    // Fallback to chapter probe if audio couldn't be extracted
-    for (const ep of episodes) {
-      if (cancelToken?.cancelled) throw new CancelledError();
-      const ch = await probeIntroChapter(ep.filePath, maxSeconds, cancelToken);
-      if (ch) intros[ep.id] = ch;
-    }
-    return { intros, distinctGroups: Object.values(intros).some(Boolean) ? 1 : 0 };
-  }
-
-  // Step 2: Smart neighbor + anchor pairwise matching (50% .. 78%)
-  const pairs = buildSmartSeasonPairs(valid.length);
-  const uf = new UnionFind();
-  const nodesByEp: OccurrenceNode[][] = Array.from({ length: valid.length }, () => []);
-  const allNodes: OccurrenceNode[] = [];
-
-  const getOrCreateNode = (
-    epIdx: number,
-    obs: IntervalObservation
-  ): OccurrenceNode => {
-    const existingList = nodesByEp[epIdx];
-    for (const node of existingList) {
-      if (intervalsOverlapEnough(node.start, node.end, obs.start, obs.end)) {
-        node.observations.push(obs);
-        // Update running representative bounds via weighted median
-        node.start = weightedMedian(
-          node.observations.map((o) => ({ value: o.start, weight: o.score }))
-        );
-        node.end = weightedMedian(
-          node.observations.map((o) => ({ value: o.end, weight: o.score }))
-        );
-        return node;
-      }
-    }
-    const id = uf.makeSet();
-    const created: OccurrenceNode = {
-      id,
-      epIdx,
-      start: obs.start,
-      end: obs.end,
-      observations: [obs],
-    };
-    existingList.push(created);
-    allNodes.push(created);
-    return created;
-  };
-
-  for (let p = 0; p < pairs.length; p++) {
-    if (cancelToken?.cancelled) throw new CancelledError();
-    const [i, j] = pairs[p];
-    if (p % 4 === 0 || p === pairs.length - 1) {
-      const pct = 50 + Math.round(((p + 1) / pairs.length) * 28);
-      onProgress(
-        pct,
-        `${prefix}Analyzing intros across ${valid.length} episodes (${p + 1}/${pairs.length})...`
-      );
-    }
-
-    const match = findSharedIntroBetweenPair(valid[i].fp, valid[j].fp);
-    if (!match) continue;
-
-    const nodeA = getOrCreateNode(i, {
-      start: match.startA,
-      end: match.endA,
-      avgSim: match.avgSim,
-      snrMargin: match.snrMargin,
-      score: match.score,
-    });
-    const nodeB = getOrCreateNode(j, {
-      start: match.startB,
-      end: match.endB,
-      avgSim: match.avgSim,
-      snrMargin: match.snrMargin,
-      score: match.score,
-    });
-    uf.union(nodeA.id, nodeB.id);
-  }
-
-  // Step 3: Cluster connected components into distinct Intro Groups (OP 1, OP 2, OP 3...)
-  interface IntroGroup {
-    id: number;
-    members: Map<
-      number,
-      {
-        start: number;
-        end: number;
-        avgSim: number;
-        snrMargin: number;
-        scoreSum: number;
-        edgeCount: number;
-      }
-    >;
-    medianDuration: number;
-    meanSim: number;
-    meanSnr: number;
-    strength: number;
-    earliestEpIdx: number;
-    label?: string;
-  }
-
-  const rawGroups = new Map<number, OccurrenceNode[]>();
-  for (const node of allNodes) {
-    const root = uf.find(node.id);
-    const list = rawGroups.get(root) || [];
-    list.push(node);
-    rawGroups.set(root, list);
-  }
-
-  const candidateGroups: IntroGroup[] = [];
-  let nextGroupId = 1;
-
-  for (const groupNodes of rawGroups.values()) {
-    const members = new Map<
-      number,
-      {
-        start: number;
-        end: number;
-        avgSim: number;
-        snrMargin: number;
-        scoreSum: number;
-        edgeCount: number;
-      }
-    >();
-
-    for (const node of groupNodes) {
-      const start = weightedMedian(
-        node.observations.map((o) => ({ value: o.start, weight: o.score }))
-      );
-      const end = weightedMedian(
-        node.observations.map((o) => ({ value: o.end, weight: o.score }))
-      );
-      const scoreSum = node.observations.reduce((a, o) => a + o.score, 0);
-      const avgSim =
-        node.observations.reduce((a, o) => a + o.avgSim * o.score, 0) /
-        Math.max(1e-6, scoreSum);
-      const snrMargin =
-        node.observations.reduce((a, o) => a + o.snrMargin * o.score, 0) /
-        Math.max(1e-6, scoreSum);
-
-      const prev = members.get(node.epIdx);
-      if (!prev || scoreSum > prev.scoreSum) {
-        members.set(node.epIdx, {
-          start,
-          end,
-          avgSim,
-          snrMargin,
-          scoreSum,
-          edgeCount: node.observations.length,
-        });
-      }
-    }
-
-    if (members.size < 2) continue;
-
-    // Validate cluster coherence using its OWN duration median (never mixed with other OPs!)
-    const durations = Array.from(members.values())
-      .map((m) => m.end - m.start)
-      .sort((a, b) => a - b);
-    const medianDuration = durations[Math.floor(durations.length / 2)];
-
-    // Prune wild outlier edges (> 20s off cluster median) unless strongly matched
-    for (const [epIdx, m] of Array.from(members.entries())) {
-      const dur = m.end - m.start;
-      if (Math.abs(dur - medianDuration) > 20 && m.avgSim < 0.65) {
-        members.delete(epIdx);
-      }
-    }
-    if (members.size < 2) continue;
-
-    const vals = Array.from(members.values());
-    const meanSim = vals.reduce((a, m) => a + m.avgSim, 0) / vals.length;
-    const meanSnr = vals.reduce((a, m) => a + m.snrMargin, 0) / vals.length;
-
-    // 2-episode clusters are allowed (handles 2-ep seasons & 2-ep special OP switches!)
-    // with a clean confidence check to guard against random coincidence
-    if (members.size === 2) {
-      if (meanSim < 0.48 || meanSnr < 0.35 || medianDuration < MIN_INTRO_SECONDS) {
-        continue;
-      }
-    }
-
-    const durPref = medianDuration >= 45 && medianDuration <= 135 ? 1.25 : 1.0;
-    const strength = members.size * medianDuration * meanSim * meanSnr * durPref;
-    const earliestEpIdx = Math.min(...Array.from(members.keys()));
-
-    candidateGroups.push({
-      id: nextGroupId++,
-      members,
-      medianDuration,
-      meanSim,
-      meanSnr,
-      strength,
-      earliestEpIdx,
-    });
-  }
-
-  // Resolve per-episode conflicts (e.g., if episodes share both a 22s recap AND a 90s OP, the 90s OP wins)
-  candidateGroups.sort((a, b) => b.strength - a.strength);
-  const assignedEpToGroup = new Map<
-    number,
-    {
-      group: IntroGroup;
+    interface SeedObs {
       start: number;
       end: number;
-      confidence: number;
+      avgSim: number;
+      snrMargin: number;
       score: number;
     }
-  >();
+    interface SeedNode {
+      id: number;
+      idx: number;
+      start: number;
+      end: number;
+      obs: SeedObs[];
+    }
 
-  for (const group of candidateGroups) {
-    for (const [epIdx, m] of group.members.entries()) {
-      const existing = assignedEpToGroup.get(epIdx);
-      const confidence = Math.min(0.99, Math.max(0.68, m.avgSim * 1.08));
-      const candidateWeight = group.strength + m.scoreSum;
-      if (!existing || candidateWeight > existing.score) {
-        assignedEpToGroup.set(epIdx, {
-          group,
-          start: m.start,
-          end: m.end,
-          confidence,
-          score: candidateWeight,
+    const uf = new UnionFind();
+    const nodesByIdx: SeedNode[][] = Array.from({ length: seedFingerprints.length }, () => []);
+    const allNodes: SeedNode[] = [];
+
+    const getOrCreateSeedNode = (idx: number, obs: SeedObs): SeedNode => {
+      for (const n of nodesByIdx[idx]) {
+        if (intervalsOverlapEnough(n.start, n.end, obs.start, obs.end)) {
+          n.obs.push(obs);
+          n.start = weightedMedian(n.obs.map((o) => ({ value: o.start, weight: o.score })));
+          n.end = weightedMedian(n.obs.map((o) => ({ value: o.end, weight: o.score })));
+          return n;
+        }
+      }
+      const created: SeedNode = {
+        id: uf.makeSet(),
+        idx,
+        start: obs.start,
+        end: obs.end,
+        obs: [obs],
+      };
+      nodesByIdx[idx].push(created);
+      allNodes.push(created);
+      return created;
+    };
+
+    for (let i = 0; i < seedFingerprints.length; i++) {
+      for (let j = i + 1; j < seedFingerprints.length; j++) {
+        if (cancelToken?.cancelled) throw new CancelledError();
+        await yieldToEventLoop();
+        const m = findSharedIntroBetweenPair(seedFingerprints[i].fp, seedFingerprints[j].fp);
+        if (!m) continue;
+        const nA = getOrCreateSeedNode(i, {
+          start: m.startA,
+          end: m.endA,
+          avgSim: m.avgSim,
+          snrMargin: m.snrMargin,
+          score: m.score,
         });
+        const nB = getOrCreateSeedNode(j, {
+          start: m.startB,
+          end: m.endB,
+          avgSim: m.avgSim,
+          snrMargin: m.snrMargin,
+          score: m.score,
+        });
+        uf.union(nA.id, nB.id);
       }
     }
-  }
 
-  // Keep only groups that still own >= 2 episodes after conflict resolution
-  const activeGroupIds = new Map<number, number[]>();
-  for (const [epIdx, assignment] of assignedEpToGroup.entries()) {
-    const list = activeGroupIds.get(assignment.group.id) || [];
-    list.push(epIdx);
-    activeGroupIds.set(assignment.group.id, list);
-  }
-
-  const finalGroups = candidateGroups
-    .filter((g) => (activeGroupIds.get(g.id)?.length || 0) >= 2)
-    .sort((a, b) => {
-      const minA = Math.min(...(activeGroupIds.get(a.id) || [9999]));
-      const minB = Math.min(...(activeGroupIds.get(b.id) || [9999]));
-      return minA - minB;
-    });
-
-  // Remove any stale assignments from dropped groups
-  const validGroupIdSet = new Set(finalGroups.map((g) => g.id));
-  for (const [epIdx, assignment] of Array.from(assignedEpToGroup.entries())) {
-    if (!validGroupIdSet.has(assignment.group.id)) {
-      assignedEpToGroup.delete(epIdx);
+    const components = new Map<number, SeedNode[]>();
+    for (const node of allNodes) {
+      const r = uf.find(node.id);
+      const list = components.get(r) || [];
+      list.push(node);
+      components.set(r, list);
     }
-  }
 
-  // Step 4: Template Selection & Smart Rescue Pass for Unmatched Episodes (78% .. 94%)
-  // Tests every unmatched episode against representative medoid templates from ALL discovered OPs
-  // (catches voiceover-heavy OPs, long cold opens, shortened OPs, and finale OP 1 callbacks!)
-  if (finalGroups.length > 0) {
-    const groupTemplates: Array<{ group: IntroGroup; templates: AudioFingerprint[] }> = [];
+    interface SeedCluster {
+      members: Map<number, { start: number; end: number; avgSim: number; snrMargin: number; scoreSum: number }>;
+      strength: number;
+      earliestIdx: number;
+      medianDur: number;
+    }
 
-    for (const group of finalGroups) {
-      const ownedIndices = activeGroupIds.get(group.id) || [];
-      const ranked = ownedIndices
-        .map((epIdx) => {
-          const m = group.members.get(epIdx)!;
-          const durPenalty = Math.abs(m.end - m.start - group.medianDuration);
-          return {
-            epIdx,
-            start: m.start,
-            end: m.end,
-            rank: m.scoreSum / (1 + durPenalty * 0.08),
-          };
-        })
-        .sort((a, b) => b.rank - a.rank);
+    const clusters: SeedCluster[] = [];
+    for (const nodes of components.values()) {
+      const members = new Map<
+        number,
+        { start: number; end: number; avgSim: number; snrMargin: number; scoreSum: number }
+      >();
+      for (const n of nodes) {
+        const start = weightedMedian(n.obs.map((o) => ({ value: o.start, weight: o.score })));
+        const end = weightedMedian(n.obs.map((o) => ({ value: o.end, weight: o.score })));
+        const scoreSum = n.obs.reduce((a, o) => a + o.score, 0);
+        const avgSim =
+          n.obs.reduce((a, o) => a + o.avgSim * o.score, 0) / Math.max(1e-6, scoreSum);
+        const snrMargin =
+          n.obs.reduce((a, o) => a + o.snrMargin * o.score, 0) / Math.max(1e-6, scoreSum);
+        const prev = members.get(n.idx);
+        if (!prev || scoreSum > prev.scoreSum) {
+          members.set(n.idx, { start, end, avgSim, snrMargin, scoreSum });
+        }
+      }
+      if (members.size < 2) continue;
 
-      // Pick up to 2 diverse medoid templates per OP group
+      const vals = Array.from(members.values());
+      const meanSim = vals.reduce((a, m) => a + m.avgSim, 0) / vals.length;
+      const meanSnr = vals.reduce((a, m) => a + m.snrMargin, 0) / vals.length;
+      const medDur = median(vals.map((m) => m.end - m.start));
+
+      if (members.size === 2 && (meanSim < 0.42 || meanSnr < 0.3)) continue;
+
+      const durBonus = medDur >= 45 && medDur <= 135 ? 1.25 : 1.0;
+      clusters.push({
+        members,
+        strength: members.size * medDur * meanSim * meanSnr * durBonus,
+        earliestIdx: Math.min(...Array.from(members.keys())),
+        medianDur: medDur,
+      });
+    }
+
+    // Resolve conflicts so longer OP wins over short jingles
+    clusters.sort((a, b) => b.strength - a.strength);
+    const claimed = new Map<number, { cluster: SeedCluster; start: number; end: number; avgSim: number; score: number }>();
+    for (const c of clusters) {
+      for (const [idx, m] of c.members.entries()) {
+        const w = c.strength + m.scoreSum;
+        const prev = claimed.get(idx);
+        if (!prev || w > prev.score) {
+          claimed.set(idx, { cluster: c, start: m.start, end: m.end, avgSim: m.avgSim, score: w });
+        }
+      }
+    }
+
+    const surviving = clusters
+      .filter((c) => {
+        let owned = 0;
+        for (const v of claimed.values()) if (v.cluster === c) owned++;
+        return owned >= 2;
+      })
+      .sort((a, b) => a.earliestIdx - b.earliestIdx);
+
+    for (const c of surviving) {
+      const ownedEntries = Array.from(claimed.entries())
+        .filter(([, v]) => v.cluster === c)
+        .sort((a, b) => b[1].score - a[1].score);
+
+      const bpIndex = seasonBlueprints.length + 1;
       const templates: AudioFingerprint[] = [];
-      for (const r of ranked.slice(0, 2)) {
-        templates.push(sliceFingerprint(valid[r.epIdx].fp, r.start, r.end));
+      for (const [idx, info] of ownedEntries.slice(0, 3)) {
+        templates.push(sliceFingerprint(seedFingerprints[idx].fp, info.start, info.end));
       }
-      groupTemplates.push({ group, templates });
+      const earliestEp = seedFingerprints[Math.min(...ownedEntries.map(([idx]) => idx))].ep;
+      const bp: SeasonBlueprint = {
+        id: nextBlueprintIdRef.current++,
+        label: `OP ${bpIndex}`,
+        season: seasonName || undefined,
+        templates,
+        matchedEpIds: new Set<string>(),
+        earliestOrderIndex: globalOrderByEpId.get(earliestEp.id) ?? 9999,
+        durations: [],
+        confidences: [],
+        sourceEpisodeNumber: earliestEp.episodeNumber,
+        locked: false,
+      };
+      seasonBlueprints.push(bp);
+      allBlueprints.push(bp);
+
+      for (const [idx, info] of ownedEntries) {
+        recordBlueprintMatch(
+          bp,
+          seedFingerprints[idx].ep,
+          null,
+          info.start,
+          info.end,
+          info.avgSim,
+          'discovery'
+        );
+      }
     }
 
-    const unmatchedIndices: number[] = [];
-    for (let i = 0; i < valid.length; i++) {
-      if (!assignedEpToGroup.has(i)) unmatchedIndices.push(i);
+    // Any seed episodes that did not join a blueprint go into unmatchedPool
+    for (let i = 0; i < seedFingerprints.length; i++) {
+      if (!intros[seedFingerprints[i].ep.id]) {
+        unmatchedPool.push(seedFingerprints[i]);
+      }
     }
+  } else {
+    for (const item of seedFingerprints) {
+      unmatchedPool.push(item);
+    }
+  }
 
-    for (let u = 0; u < unmatchedIndices.length; u++) {
+  // Report blueprint discovery immediately!
+  if (seasonBlueprints.length > 0) {
+    const lockedCount = seasonBlueprints.filter((b) => b.locked).length;
+    const pct = Math.min(92, Math.round((completedEpisodes / toScan.length) * 88));
+    emitUpdate(
+      'blueprint-matching',
+      pct,
+      lockedCount > 0
+        ? `${prefix}Blueprint locked (${seasonBlueprints[0].label}) — fast-matching remaining episodes...`
+        : `${prefix}Found ${seasonBlueprints.map((b) => b.label).join(', ')} blueprint — scanning rest of season...`
+    );
+  }
+
+  // =========================================================================
+  // PHASE 2: Stream remaining episodes in rolling batches with Fast Blueprint Lookup
+  //          + automatic mid-season OP 2 / OP 3 blueprint creation!
+  // =========================================================================
+  for (let startIdx = 0; startIdx < remainingEpisodes.length; startIdx += STREAM_BATCH_SIZE) {
+    if (cancelToken?.cancelled) throw new CancelledError();
+    const chunk = remainingEpisodes.slice(startIdx, startIdx + STREAM_BATCH_SIZE);
+
+    const extracted = await extractBatchParallel(
+      chunk,
+      maxSeconds,
+      (ep) => {
+        const st = epStatusMap.get(ep.id);
+        if (st) st.status = 'fingerprinting';
+        const pct = Math.min(92, Math.round((completedEpisodes / toScan.length) * 88));
+        const hasLocked = seasonBlueprints.some((b) => b.locked);
+        emitUpdate(
+          hasLocked ? 'blueprint-matching' : 'discovering',
+          pct,
+          `${prefix}${hasLocked ? 'Fast-checking' : 'Reading'} Ep ${ep.episodeNumber} (${completedEpisodes + 1}/${toScan.length})...`
+        );
+      },
+      (ep) => {
+        const st = epStatusMap.get(ep.id);
+        if (st) st.status = 'matching';
+      },
+      (ep, reason) => {
+        completedEpisodes++;
+        const st = epStatusMap.get(ep.id);
+        if (st) {
+          st.status = 'error';
+          st.note = reason;
+        }
+        const pct = Math.min(92, Math.round((completedEpisodes / toScan.length) * 88));
+        emitUpdate('blueprint-matching', pct, `${prefix}Skipped Ep ${ep.episodeNumber}: ${reason}`);
+      },
+      cancelToken
+    );
+
+    for (const item of extracted) {
       if (cancelToken?.cancelled) throw new CancelledError();
-      const epIdx = unmatchedIndices[u];
-      const pct = 78 + Math.round(((u + 1) / Math.max(1, unmatchedIndices.length)) * 14);
-      onProgress(
-        pct,
-        `${prefix}Verifying Episode ${valid[epIdx].ep.episodeNumber} against detected intros...`
-      );
+      const { ep, fp } = item;
 
-      let bestRescue: {
-        group: IntroGroup;
-        match: TemplateMatch;
-      } | null = null;
+      // 1) Try instant Blueprint Match against ALL discovered OPs in this season
+      const bpHit = await matchAgainstBlueprints(fp, seasonBlueprints, cancelToken);
+      if (bpHit) {
+        recordBlueprintMatch(
+          bpHit.bp,
+          ep,
+          fp,
+          bpHit.match.start,
+          bpHit.match.end,
+          bpHit.match.avgSim,
+          'blueprint'
+        );
+        completedEpisodes++;
+        const pct = Math.min(93, Math.round((completedEpisodes / toScan.length) * 88));
+        emitUpdate(
+          'blueprint-matching',
+          pct,
+          `${prefix}Ep ${ep.episodeNumber} matched ${bpHit.bp.label} (${completedEpisodes}/${toScan.length})`
+        );
+        continue; // Full `fp` is released immediately!
+      }
 
-      for (const { group, templates } of groupTemplates) {
-        for (const tmpl of templates) {
-          const m = matchTemplateInEpisode(tmpl, valid[epIdx].fp);
-          if (m && (!bestRescue || m.score > bestRescue.match.score)) {
-            bestRescue = { group, match: m };
-          }
+      // 2) Did the intro change between episodes? Check against recent unmatched episodes!
+      let forgedNewBp: SeasonBlueprint | null = null;
+      const recentStart = Math.max(0, unmatchedPool.length - 8);
+      for (let u = unmatchedPool.length - 1; u >= recentStart; u--) {
+        if (cancelToken?.cancelled) throw new CancelledError();
+        await yieldToEventLoop();
+        const peer = unmatchedPool[u];
+        const m = findSharedIntroBetweenPair(peer.fp, fp);
+        if (m && m.avgSim >= 0.42 && m.snrMargin >= 0.3) {
+          forgedNewBp = createNewBlueprint(
+            peer.ep,
+            peer.fp,
+            m.startA,
+            m.endA,
+            ep,
+            fp,
+            m.startB,
+            m.endB,
+            m.avgSim
+          );
+          unmatchedPool.splice(u, 1);
+          break;
         }
       }
 
-      if (bestRescue) {
-        const confidence = Math.min(0.99, Math.max(0.66, bestRescue.match.avgSim * 1.08));
-        assignedEpToGroup.set(epIdx, {
-          group: bestRescue.group,
-          start: bestRescue.match.start,
-          end: bestRescue.match.end,
-          confidence,
-          score: bestRescue.match.score,
-        });
+      if (forgedNewBp) {
+        // Back-check any other unmatched episodes against this newly discovered OP!
+        for (let u = unmatchedPool.length - 1; u >= 0; u--) {
+          if (cancelToken?.cancelled) throw new CancelledError();
+          const candidate = unmatchedPool[u];
+          const backHit = await matchAgainstBlueprints(candidate.fp, [forgedNewBp], cancelToken);
+          if (backHit) {
+            recordBlueprintMatch(
+              forgedNewBp,
+              candidate.ep,
+              candidate.fp,
+              backHit.match.start,
+              backHit.match.end,
+              backHit.match.avgSim,
+              'blueprint'
+            );
+            unmatchedPool.splice(u, 1);
+          }
+        }
+        completedEpisodes++;
+        const pct = Math.min(93, Math.round((completedEpisodes / toScan.length) * 88));
+        emitUpdate(
+          'blueprint-matching',
+          pct,
+          `${prefix}Discovered new blueprint ${forgedNewBp.label} at Ep ${ep.episodeNumber}!`
+        );
+        continue;
+      }
+
+      // 3) Still unmatched -> keep in rolling unmatched pool
+      unmatchedPool.push(item);
+      completedEpisodes++;
+      const pct = Math.min(93, Math.round((completedEpisodes / toScan.length) * 88));
+      emitUpdate(
+        seasonBlueprints.length > 0 ? 'blueprint-matching' : 'discovering',
+        pct,
+        `${prefix}Checked Ep ${ep.episodeNumber} (${completedEpisodes}/${toScan.length})...`
+      );
+
+      // Evict oldest unmatched item if pool grows large (check chapter before releasing RAM)
+      if (unmatchedPool.length > MAX_UNMATCHED_POOL) {
+        const evicted = unmatchedPool.shift()!;
+        const ch = await probeIntroChapter(evicted.ep.filePath, maxSeconds, cancelToken);
+        const st = epStatusMap.get(evicted.ep.id);
+        if (ch) {
+          intros[evicted.ep.id] = ch;
+          partialIntros[evicted.ep.id] = ch;
+          if (st) {
+            st.status = 'matched';
+            st.intro = ch;
+            st.method = 'chapter';
+            st.blueprintLabel = 'Chapter';
+          }
+        } else if (st) {
+          st.status = 'no-intro';
+          st.note = 'No matching intro found';
+        }
       }
     }
   }
 
-  // Assign chronological OP labels ("OP 1", "OP 2", ...) when multiple distinct intros exist in this season
-  const multiIntroSeason = finalGroups.length >= 2;
-  finalGroups.forEach((group, idx) => {
-    group.label = multiIntroSeason ? `OP ${idx + 1}` : undefined;
+  // =========================================================================
+  // PHASE 3: Final Rescue Pass + Chapter Fallback for remaining unmatched episodes
+  // =========================================================================
+  if (unmatchedPool.length > 0) {
+    emitUpdate(
+      'chapters',
+      94,
+      `${prefix}Verifying ${unmatchedPool.length} remaining episode${unmatchedPool.length > 1 ? 's' : ''}...`
+    );
+    for (const item of unmatchedPool) {
+      if (cancelToken?.cancelled) throw new CancelledError();
+      // Final rescue against ALL discovered blueprints (e.g., if Ep 1 missed before Blueprint #1 gained full medoids)
+      if (seasonBlueprints.length > 0) {
+        const rescue = await matchAgainstBlueprints(item.fp, seasonBlueprints, cancelToken);
+        if (rescue) {
+          recordBlueprintMatch(
+            rescue.bp,
+            item.ep,
+            null,
+            rescue.match.start,
+            rescue.match.end,
+            rescue.match.avgSim,
+            'blueprint'
+          );
+          continue;
+        }
+      }
+      // Fallback: embedded MKV/MP4 chapter markers
+      const ch = await probeIntroChapter(item.ep.filePath, maxSeconds, cancelToken);
+      const st = epStatusMap.get(item.ep.id);
+      if (ch) {
+        intros[item.ep.id] = ch;
+        partialIntros[item.ep.id] = ch;
+        if (st) {
+          st.status = 'matched';
+          st.intro = ch;
+          st.method = 'chapter';
+          st.blueprintLabel = 'Chapter';
+        }
+      } else if (st) {
+        st.status = 'no-intro';
+        st.note = 'No repeated intro detected';
+      }
+    }
+  }
+
+  // Chronologically order this season's blueprints (`OP 1`, `OP 2`, ...)
+  seasonBlueprints.sort((a, b) => a.earliestOrderIndex - b.earliestOrderIndex);
+  const multiIntroSeason = seasonBlueprints.length >= 2;
+  seasonBlueprints.forEach((bp, idx) => {
+    bp.label = `OP ${idx + 1}`;
+    for (const epId of bp.matchedEpIds) {
+      const seg = intros[epId];
+      if (seg && seg.source === 'auto') {
+        if (multiIntroSeason) {
+          seg.label = bp.label;
+        } else {
+          delete seg.label;
+        }
+        partialIntros[epId] = seg;
+      }
+      const st = epStatusMap.get(epId);
+      if (st) {
+        st.blueprintLabel = bp.label;
+        st.intro = intros[epId];
+      }
+    }
   });
 
-  // Write audio-detected intros into result map
-  for (const [epIdx, assignment] of assignedEpToGroup.entries()) {
-    const ep = valid[epIdx].ep;
-    const start = Math.round(assignment.start * 10) / 10;
-    const end = Math.round(assignment.end * 10) / 10;
-    if (end - start >= MIN_RESCUE_SECONDS) {
-      intros[ep.id] = {
-        start,
-        end,
-        confidence: Math.round(assignment.confidence * 100) / 100,
-        source: 'auto',
-        ...(assignment.group.label ? { label: assignment.group.label } : {}),
-      };
-    }
-  }
-
-  // Step 5: Smart embedded chapter fallback for any episode still without an intro
-  // (e.g., an episode with a unique one-off special OP that has an MKV "Opening" / "OP" chapter)
-  const stillMissing = episodes.filter((ep) => !intros[ep.id]);
-  if (stillMissing.length > 0) {
-    onProgress(95, `${prefix}Checking chapter markers for remaining episodes...`);
-    for (const ep of stillMissing) {
-      if (cancelToken?.cancelled) throw new CancelledError();
-      const ch = await probeIntroChapter(ep.filePath, maxSeconds, cancelToken);
-      if (ch) {
-        intros[ep.id] = ch;
-      }
-    }
-  }
-
-  onProgress(100, `${prefix}Season scan complete`);
+  emitUpdate('done', 100, `${prefix}Season scan complete`);
   return {
     intros,
-    distinctGroups: finalGroups.length,
+    distinctGroups: seasonBlueprints.length,
   };
 }
 
-/**
- * Smart multi-season & multi-OP intro scanner.
- * - Automatically partitions multi-season series so each season gets its own independent scan.
- * - Within each season, discovers multiple distinct intros (OP 1, OP 2, OP 3...) if the intro
- *   changes between episodes, rescues edge-case/late-cold-open episodes, and falls back to
- *   embedded MKV/MP4 chapter markers for singletons or one-off special OPs.
- * - Strictly guards against false positives on no-intro shows (CMN whitening + signed empirical
- *   background SNR + adaptive silence gating + temporal spectral flux check).
- */
 export async function scanSeriesIntros(
   episodes: Episode[],
   maxMinutes = 6,
-  onProgress?: (pct: number, msg: string) => void,
-  cancelToken?: CancelToken
+  onProgress?: (pct: number, msg: string, details?: IntroScanDetails) => void,
+  cancelToken?: CancelToken,
+  options?: ScanSeriesOptions
 ): Promise<Record<string, IntroSegment | undefined>> {
-  const summary = await scanSeriesIntrosDetailed(episodes, maxMinutes, onProgress, cancelToken);
+  const summary = await scanSeriesIntrosDetailed(
+    episodes,
+    maxMinutes,
+    onProgress,
+    cancelToken,
+    options
+  );
   return summary.intros;
 }
 
 export async function scanSeriesIntrosDetailed(
   episodes: Episode[],
   maxMinutes = 6,
-  onProgress?: (pct: number, msg: string) => void,
-  cancelToken?: CancelToken
+  onProgress?: (pct: number, msg: string, details?: IntroScanDetails) => void,
+  cancelToken?: CancelToken,
+  options: ScanSeriesOptions = {}
 ): Promise<IntroScanSummary> {
+  const startedAt = Date.now();
+  const partialIntros = options.partialIntros || {};
   const intros: Record<string, IntroSegment | undefined> = {};
-  for (const ep of episodes) {
+  const epStatusList: IntroEpisodeScanStatus[] = [];
+  const epStatusMap = new Map<string, IntroEpisodeScanStatus>();
+  const globalOrderByEpId = new Map<string, number>();
+
+  for (let i = 0; i < episodes.length; i++) {
+    const ep = episodes[i];
     intros[ep.id] = undefined;
+    globalOrderByEpId.set(ep.id, i);
+    const entry: IntroEpisodeScanStatus = {
+      episodeId: ep.id,
+      episodeNumber: ep.episodeNumber,
+      title: ep.title,
+      season: ep.season,
+      status: 'queued',
+    };
+    epStatusList.push(entry);
+    epStatusMap.set(ep.id, entry);
   }
 
+  const buckets = partitionEpisodesBySeason(episodes);
+  const allBlueprints: SeasonBlueprint[] = [];
+  const nextBlueprintIdRef = { current: 1 };
+
+  const buildDetails = (
+    phase: IntroScanDetails['phase'],
+    activeSeason: string | undefined,
+    seasonIndex: number
+  ): IntroScanDetails => {
+    let scannedCount = 0;
+    let detectedCount = 0;
+    let noIntroCount = 0;
+    let errorCount = 0;
+    for (const s of epStatusList) {
+      if (s.status === 'matched' || s.status === 'manual') {
+        scannedCount++;
+        detectedCount++;
+      } else if (s.status === 'no-intro') {
+        scannedCount++;
+        noIntroCount++;
+      } else if (s.status === 'error') {
+        scannedCount++;
+        errorCount++;
+      }
+    }
+    return {
+      seriesId: options.seriesId || '',
+      seriesTitle: options.seriesTitle || 'Series',
+      scopeSeason: options.scopeSeason,
+      activeSeason,
+      seasonIndex,
+      totalSeasons: buckets.length,
+      phase,
+      startedAt,
+      scannedCount,
+      totalCount: episodes.length,
+      detectedCount,
+      noIntroCount,
+      errorCount,
+      blueprints: allBlueprints.map(toBlueprintInfo),
+      episodes: epStatusList.map((e) => ({ ...e })),
+    };
+  };
+
   if (episodes.length === 0) {
-    onProgress?.(100, 'No episodes to scan');
+    const emptyDetails = buildDetails('done', undefined, 0);
+    onProgress?.(100, 'No episodes to scan', emptyDetails);
     return {
       intros,
       seasonsScanned: 0,
       distinctIntrosFound: 0,
       episodesDetected: 0,
       totalEpisodes: 0,
+      details: emptyDetails,
     };
   }
 
   const maxSeconds = Math.max(180, Math.min(900, maxMinutes * 60));
-  const buckets = partitionEpisodesBySeason(episodes);
   const totalEpisodes = episodes.length;
   let processedEpisodes = 0;
   let totalDistinctGroups = 0;
+  let lastEmitTs = 0;
 
   for (let bIdx = 0; bIdx < buckets.length; bIdx++) {
     if (cancelToken?.cancelled) throw new CancelledError();
@@ -1793,16 +2159,26 @@ export async function scanSeriesIntrosDetailed(
     const sliceStart = (processedEpisodes / totalEpisodes) * 100;
     const sliceSpan = (bucket.episodes.length / totalEpisodes) * 100;
 
-    const seasonResult = await scanSingleSeason(
-      bucket.episodes,
-      seasonLabel,
+    const seasonResult = await scanSingleSeasonStreaming({
+      episodes: bucket.episodes,
+      seasonName: bucket.name,
+      seasonBadge: seasonLabel,
       maxSeconds,
-      (seasonPct, msg) => {
+      globalOrderByEpId,
+      epStatusMap,
+      allBlueprints,
+      nextBlueprintIdRef,
+      partialIntros,
+      emitUpdate: (phase, seasonPct, msg) => {
+        const now = Date.now();
+        // Throttle super-rapid identical updates lightly while always emitting phase/completion events
+        if (seasonPct < 100 && phase !== 'discovering' && now - lastEmitTs < 80) return;
+        lastEmitTs = now;
         const overall = Math.min(99, Math.round(sliceStart + (seasonPct / 100) * sliceSpan));
-        onProgress?.(overall, msg);
+        onProgress?.(overall, msg, buildDetails(phase, bucket.name || undefined, bIdx + 1));
       },
-      cancelToken
-    );
+      cancelToken,
+    });
 
     Object.assign(intros, seasonResult.intros);
     totalDistinctGroups += seasonResult.distinctGroups;
@@ -1814,7 +2190,7 @@ export async function scanSeriesIntrosDetailed(
   if (foundCount > 0) {
     if (buckets.length > 1) {
       finalMsg = `Detected intros in ${foundCount}/${totalEpisodes} episodes across ${buckets.length} seasons${
-        totalDistinctGroups > 1 ? ` (${totalDistinctGroups} unique OPs)` : ''
+        totalDistinctGroups > 1 ? ` (${totalDistinctGroups} blueprints)` : ''
       }`;
     } else if (totalDistinctGroups >= 2) {
       finalMsg = `Detected ${totalDistinctGroups} distinct intros across ${foundCount} of ${totalEpisodes} episodes`;
@@ -1828,7 +2204,8 @@ export async function scanSeriesIntrosDetailed(
         : 'No repeated intro detected (skipping disabled to protect episodes)';
   }
 
-  onProgress?.(100, finalMsg);
+  const finalDetails = buildDetails('done', undefined, buckets.length);
+  onProgress?.(100, finalMsg, finalDetails);
 
   return {
     intros,
@@ -1836,5 +2213,6 @@ export async function scanSeriesIntrosDetailed(
     distinctIntrosFound: totalDistinctGroups,
     episodesDetected: foundCount,
     totalEpisodes,
+    details: finalDetails,
   };
 }

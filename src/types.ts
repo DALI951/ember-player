@@ -201,12 +201,68 @@ export interface UpdateInfo {
   releaseNotes?: string;
 }
 
+export interface IntroBlueprintInfo {
+  id: number;
+  label: string;
+  season?: string;
+  duration: number;
+  matchCount: number;
+  avgConfidence: number;
+  locked: boolean;
+  sourceEpisodeNumber: number;
+}
+
+export interface IntroEpisodeScanStatus {
+  episodeId: string;
+  episodeNumber: number;
+  title: string;
+  season?: string;
+  status: 'queued' | 'fingerprinting' | 'matching' | 'matched' | 'no-intro' | 'manual' | 'error';
+  intro?: IntroSegment;
+  method?: 'blueprint' | 'discovery' | 'chapter' | 'manual';
+  blueprintLabel?: string;
+  note?: string;
+}
+
+export interface IntroScanDetails {
+  seriesId: string;
+  seriesTitle: string;
+  scopeSeason?: string;
+  activeSeason?: string;
+  seasonIndex: number;
+  totalSeasons: number;
+  phase: 'fingerprinting' | 'discovering' | 'blueprint-matching' | 'chapters' | 'done' | 'cancelled';
+  startedAt: number;
+  scannedCount: number;
+  totalCount: number;
+  detectedCount: number;
+  noIntroCount: number;
+  errorCount: number;
+  blueprints: IntroBlueprintInfo[];
+  episodes: IntroEpisodeScanStatus[];
+}
+
+export interface UpdateDownloadDetails {
+  currentVersion: string;
+  latestVersion: string;
+  assetName: string;
+  bytesDone: number;
+  totalBytes: number;
+  speedBytesPerSec: number;
+  etaSeconds: number | null;
+  stage: 'connecting' | 'downloading' | 'verifying' | 'launching' | 'cancelled' | 'error';
+  releaseNotes?: string;
+  startedAt: number;
+}
+
 export interface TaskProgress {
   taskId: string;
   type: 'watermark-detect' | 'intro-scan' | 'export' | 'update-download' | 'batch-clean';
   status: 'running' | 'done' | 'error';
   progress: number;
   message: string;
+  introDetails?: IntroScanDetails;
+  updateDetails?: UpdateDownloadDetails;
 }
 
 export interface EmberAPI {
@@ -369,7 +425,13 @@ export interface EmberAPI {
   ) => Promise<Series | null>;
   updateSettings: (partial: Partial<AppSettings>) => Promise<AppSettings>;
   checkForUpdates: () => Promise<UpdateInfo>;
-  downloadAndInstallUpdate: (downloadUrl: string, assetName?: string) => Promise<void>;
+  downloadAndInstallUpdate: (
+    downloadUrl: string,
+    assetName?: string,
+    latestVersion?: string,
+    releaseNotes?: string
+  ) => Promise<void>;
+  cancelUpdateDownload: () => Promise<boolean>;
   onTaskProgress: (cb: (progress: TaskProgress) => void) => () => void;
   onFullscreenChange: (cb: (isFullscreen: boolean) => void) => () => void;
   windowMinimize: () => void;

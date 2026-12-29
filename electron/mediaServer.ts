@@ -183,7 +183,7 @@ export class MediaServer {
       'pipe:1',
     ];
 
-    const proc = spawn(ffmpeg, args, { windowsHide: true });
+    const proc = spawn(ffmpeg, args, { windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] });
     this.activeFrameProcs.add(proc);
     const chunks: Buffer[] = [];
 
@@ -344,7 +344,7 @@ export class MediaServer {
       'Cache-Control': 'no-cache',
     });
 
-    const proc = spawn(ffmpeg, args, { windowsHide: true });
+    const proc = spawn(ffmpeg, args, { windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] });
     this.activeStreams.add(proc);
 
     proc.stdout.pipe(res);
@@ -393,7 +393,7 @@ export class MediaServer {
     }
     args.push('-i', filePath, '-map', `0:s:${track}`, '-f', 'webvtt', 'pipe:1');
 
-    const proc = spawn(ffmpeg, args, { windowsHide: true });
+    const proc = spawn(ffmpeg, args, { windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] });
     let vtt = '';
     proc.stdout.on('data', (chunk) => {
       vtt += chunk.toString('utf-8');
@@ -438,7 +438,7 @@ export class MediaServer {
     const proc = spawn(
       ffmpeg,
       ['-hide_banner', '-loglevel', 'error', '-i', filePath, '-f', 'webvtt', 'pipe:1'],
-      { windowsHide: true }
+      { windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] }
     );
     let vtt = '';
     proc.stdout.on('data', (c) => (vtt += c.toString('utf-8')));
