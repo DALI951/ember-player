@@ -1,0 +1,2895 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="ember">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="color-scheme" content="dark" />
+  <title>Ember Player — Future Vision &amp; Interactive Before / After Showcase</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600;700&family=Outfit:wght@500;600;700;800&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <style>
+    /* =========================================================================
+       EMBER PLAYER TOKEN SYSTEM (Matched to v2.5.0 OKLCH Cinema Themes)
+       ========================================================================= */
+    :root,
+    [data-theme="ember"] {
+      color-scheme: dark;
+      --s950: #09080a;
+      --s900: #110f13;
+      --s850: #18151b;
+      --s800: #211d25;
+      --s700: #2d2832;
+      --accent-200: #fecdaa;
+      --accent-300: #fdab74;
+      --accent-400: #fb803c;
+      --accent-500: #f95d16;
+      --accent-600: #e5420c;
+      --accent-rgb: 249, 93, 22;
+      --ink-1: #f5f3f0;
+      --ink-2: #a8a2b0;
+      --ink-3: #716b7a;
+      --green: #34d399;
+      --violet: #a78bfa;
+      --cyan: #22d3ee;
+      --amber: #fbbf24;
+      --rose: #fb7185;
+      --border: rgba(255, 255, 255, 0.08);
+      --border-strong: rgba(255, 255, 255, 0.14);
+      --ease-expo: cubic-bezier(0.16, 1, 0.3, 1);
+      --ease-spring: cubic-bezier(0.34, 1.56, 0.64, 1);
+      --font-display: 'Outfit', 'Segoe UI Variable Display', 'Segoe UI', system-ui, sans-serif;
+      --font-sans: 'Plus Jakarta Sans', 'Segoe UI Variable', 'Segoe UI', system-ui, sans-serif;
+      --font-mono: 'JetBrains Mono', 'Cascadia Code', Consolas, monospace;
+    }
+
+    [data-theme="gold"] {
+      --s950: #0a0908; --s900: #12100e; --s850: #1a1713; --s800: #24201a; --s700: #322c24;
+      --accent-200: #fde68a; --accent-300: #fcd34d; --accent-400: #f5b934; --accent-500: #e29c18; --accent-600: #c47d0e;
+      --accent-rgb: 226, 156, 24;
+    }
+    [data-theme="crimson"] {
+      --s950: #0a080b; --s900: #120e14; --s850: #1a141d; --s800: #241c28; --s700: #312636;
+      --accent-200: #fec0d0; --accent-300: #fd91ae; --accent-400: #f85c87; --accent-500: #e82d63; --accent-600: #cc1a50;
+      --accent-rgb: 232, 45, 99;
+    }
+    [data-theme="cyan"] {
+      --s950: #070a0d; --s900: #0c1116; --s850: #121820; --s800: #19222d; --s700: #232f3d;
+      --accent-200: #a5f3fc; --accent-300: #67e8f9; --accent-400: #22d3ee; --accent-500: #06b6d4; --accent-600: #0891b2;
+      --accent-rgb: 6, 182, 212;
+    }
+    [data-theme="oled"] {
+      --s950: #000000; --s900: #08080a; --s850: #0f0f12; --s800: #17171c; --s700: #23232a;
+      --accent-200: #fecdaa; --accent-300: #fdab74; --accent-400: #fb803c; --accent-500: #f95d16; --accent-600: #e5420c;
+      --accent-rgb: 249, 93, 22;
+    }
+
+    *, *::before, *::after { box-sizing: border-box; }
+    html { scroll-behavior: smooth; background: var(--s950); }
+    body {
+      margin: 0;
+      font-family: var(--font-sans);
+      background:
+        radial-gradient(ellipse 80% 45% at 50% -12%, rgba(var(--accent-rgb), 0.16), transparent 62%),
+        radial-gradient(ellipse 50% 40% at 92% 18%, rgba(167, 139, 250, 0.08), transparent 60%),
+        var(--s950);
+      color: var(--ink-1);
+      line-height: 1.55;
+      -webkit-font-smoothing: antialiased;
+      min-height: 100dvh;
+    }
+
+    :focus-visible {
+      outline: 2px solid var(--accent-400);
+      outline-offset: 2px;
+    }
+
+    .mono { font-family: var(--font-mono); font-variant-numeric: tabular-nums; }
+    .display { font-family: var(--font-display); }
+
+    /* Subtle scrollbar */
+    ::-webkit-scrollbar { width: 8px; height: 8px; }
+    ::-webkit-scrollbar-track { background: transparent; }
+    ::-webkit-scrollbar-thumb { background: rgba(255,255,255,0.14); border-radius: 99px; }
+    ::-webkit-scrollbar-thumb:hover { background: rgba(var(--accent-rgb), 0.7); }
+
+    /* =========================================================================
+       TOP STICKY GLASS COMMAND HEADER
+       ========================================================================= */
+    .topbar {
+      position: sticky;
+      top: 0;
+      z-index: 60;
+      background: rgba(11, 9, 13, 0.82);
+      backdrop-filter: blur(22px) saturate(160%);
+      -webkit-backdrop-filter: blur(22px) saturate(160%);
+      border-bottom: 1px solid var(--border);
+    }
+    .topbar-inner {
+      max-width: 1400px;
+      margin: 0 auto;
+      padding: 12px 24px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      flex-wrap: wrap;
+    }
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      text-decoration: none;
+      color: inherit;
+    }
+    .brand-mark {
+      width: 36px;
+      height: 36px;
+      border-radius: 11px;
+      background: linear-gradient(135deg, var(--accent-400), var(--accent-600));
+      display: grid;
+      place-items: center;
+      box-shadow: 0 8px 24px -6px rgba(var(--accent-rgb), 0.7), inset 0 1px 0 rgba(255,255,255,0.35);
+      flex-shrink: 0;
+    }
+    .brand-title {
+      font-family: var(--font-display);
+      font-weight: 800;
+      font-size: 16px;
+      letter-spacing: -0.02em;
+      line-height: 1.1;
+    }
+    .brand-sub {
+      font-size: 11px;
+      color: var(--ink-3);
+      font-family: var(--font-mono);
+    }
+
+    .topbar-actions {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+
+    /* Mode Segmented Switch */
+    .seg-group {
+      display: inline-flex;
+      background: var(--s900);
+      border: 1px solid var(--border);
+      padding: 3px;
+      border-radius: 12px;
+      gap: 2px;
+    }
+    .seg-btn {
+      appearance: none;
+      border: 0;
+      background: transparent;
+      color: var(--ink-2);
+      font: 600 12px/1 var(--font-sans);
+      padding: 7px 11px;
+      border-radius: 9px;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      transition: background 180ms ease, color 180ms ease, transform 120ms ease;
+    }
+    .seg-btn:hover { color: var(--ink-1); }
+    .seg-btn:active { transform: scale(0.97); }
+    .seg-btn[aria-pressed="true"] {
+      background: rgba(var(--accent-rgb), 0.22);
+      color: var(--accent-200);
+      box-shadow: inset 0 1px 0 rgba(255,255,255,0.12);
+    }
+
+    /* Theme Swatches */
+    .theme-dots {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      background: var(--s900);
+      border: 1px solid var(--border);
+      padding: 6px 10px;
+      border-radius: 12px;
+    }
+    .theme-dot {
+      width: 14px;
+      height: 14px;
+      border-radius: 50%;
+      border: 2px solid transparent;
+      cursor: pointer;
+      transition: transform 160ms var(--ease-spring), border-color 160ms ease;
+      padding: 0;
+    }
+    .theme-dot:hover { transform: scale(1.18); }
+    .theme-dot[aria-pressed="true"] {
+      border-color: #fff;
+      transform: scale(1.15);
+    }
+
+    .plan-btn {
+      appearance: none;
+      border: 1px solid rgba(var(--accent-rgb), 0.45);
+      background: linear-gradient(180deg, var(--accent-500), var(--accent-600));
+      color: #fff;
+      font: 700 12.5px/1 var(--font-sans);
+      padding: 9px 14px;
+      border-radius: 11px;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      box-shadow: 0 8px 22px -6px rgba(var(--accent-rgb), 0.65), inset 0 1px 0 rgba(255,255,255,0.28);
+      transition: transform 160ms var(--ease-expo), filter 160ms ease;
+    }
+    .plan-btn:hover { filter: brightness(1.08); transform: translateY(-1px); }
+    .plan-btn:active { transform: scale(0.97); }
+    .plan-count {
+      background: rgba(0,0,0,0.32);
+      padding: 2px 7px;
+      border-radius: 99px;
+      font-family: var(--font-mono);
+      font-size: 11px;
+    }
+
+    /* =========================================================================
+       CINEMA KEYNOTE HERO
+       ========================================================================= */
+    .hero {
+      max-width: 1400px;
+      margin: 0 auto;
+      padding: 52px 24px 32px;
+      display: grid;
+      grid-template-columns: 1.25fr 0.75fr;
+      gap: 32px;
+      align-items: end;
+    }
+    @media (max-width: 960px) {
+      .hero { grid-template-columns: 1fr; padding-top: 32px; }
+    }
+    .eyebrow {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      font-family: var(--font-mono);
+      font-size: 11px;
+      font-weight: 600;
+      letter-spacing: 0.14em;
+      text-transform: uppercase;
+      color: var(--accent-300);
+      background: rgba(var(--accent-rgb), 0.12);
+      border: 1px solid rgba(var(--accent-rgb), 0.28);
+      padding: 6px 12px;
+      border-radius: 99px;
+      margin-bottom: 18px;
+    }
+    .eyebrow-dot {
+      width: 6px; height: 6px; border-radius: 50%;
+      background: var(--accent-400);
+      box-shadow: 0 0 10px var(--accent-400);
+    }
+    .hero h1 {
+      font-family: var(--font-display);
+      font-size: clamp(34px, 4.8vw, 56px);
+      font-weight: 800;
+      letter-spacing: -0.03em;
+      line-height: 1.04;
+      margin: 0 0 16px;
+    }
+    .hero h1 span {
+      background: linear-gradient(110deg, var(--accent-200), var(--accent-400) 55%, var(--accent-500));
+      -webkit-background-clip: text;
+      background-clip: text;
+      color: transparent;
+    }
+    .hero p {
+      color: var(--ink-2);
+      font-size: 15.5px;
+      max-width: 640px;
+      margin: 0;
+    }
+
+    .hero-telemetry {
+      display: grid;
+      grid-template-columns: repeat(2, 1fr);
+      gap: 12px;
+    }
+    .stat-tile {
+      background: linear-gradient(180deg, rgba(255,255,255,0.035), rgba(255,255,255,0.01));
+      border: 1px solid var(--border);
+      border-radius: 18px;
+      padding: 16px 18px;
+      box-shadow: inset 0 1px 0 rgba(255,255,255,0.06);
+    }
+    .stat-num {
+      font-family: var(--font-display);
+      font-size: 28px;
+      font-weight: 800;
+      letter-spacing: -0.03em;
+      font-variant-numeric: tabular-nums;
+      line-height: 1.05;
+    }
+    .stat-num.accent { color: var(--accent-400); }
+    .stat-lbl {
+      font-size: 11.5px;
+      color: var(--ink-3);
+      margin-top: 4px;
+    }
+
+    /* =========================================================================
+       FILTER RAIL & ACCESSIBLE TABLIST (Per Modern Web Guidance)
+       ========================================================================= */
+    .filter-bar {
+      max-width: 1400px;
+      margin: 0 auto 28px;
+      padding: 0 24px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      flex-wrap: wrap;
+    }
+    .pillar-tabs {
+      display: flex;
+      align-items: center;
+      gap: 4px;
+      overflow-x: auto;
+      scrollbar-width: none;
+      border-bottom: 1px solid var(--border);
+      padding-bottom: 2px;
+      max-width: 100%;
+    }
+    .pillar-tabs::-webkit-scrollbar { display: none; }
+    .pillar-tab {
+      position: relative;
+      flex: none;
+      appearance: none;
+      border: 0;
+      background: transparent;
+      color: var(--ink-2);
+      font: 600 13px/1 var(--font-sans);
+      padding: 11px 14px 13px;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      transition: color 160ms ease;
+    }
+    .pillar-tab:hover { color: var(--ink-1); }
+    .pillar-tab[aria-selected="true"] {
+      color: var(--accent-300);
+    }
+    .pillar-tab[aria-selected="true"]::after {
+      content: "";
+      position: absolute;
+      inset: auto 10px 0 10px;
+      border-block-end: 2.5px solid var(--accent-500);
+      border-radius: 99px;
+    }
+    .tab-badge {
+      font-family: var(--font-mono);
+      font-size: 10.5px;
+      padding: 2px 6px;
+      border-radius: 6px;
+      background: rgba(255,255,255,0.06);
+      color: var(--ink-3);
+    }
+    .pillar-tab[aria-selected="true"] .tab-badge {
+      background: rgba(var(--accent-rgb), 0.2);
+      color: var(--accent-200);
+    }
+
+    .filter-right {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+    .search-box {
+      position: relative;
+      display: flex;
+      align-items: center;
+    }
+    .search-box svg {
+      position: absolute;
+      left: 11px;
+      width: 14px;
+      height: 14px;
+      color: var(--ink-3);
+      pointer-events: none;
+    }
+    .search-box input {
+      background: var(--s900);
+      border: 1px solid var(--border);
+      color: var(--ink-1);
+      font: 500 12.5px var(--font-sans);
+      padding: 8px 12px 8px 32px;
+      border-radius: 11px;
+      width: 220px;
+      transition: border-color 160ms ease;
+    }
+    .search-box input:focus { outline: none; border-color: var(--accent-500); }
+
+    .chip-btn {
+      appearance: none;
+      border: 1px solid var(--border);
+      background: var(--s900);
+      color: var(--ink-2);
+      font: 600 12px var(--font-sans);
+      padding: 7px 11px;
+      border-radius: 10px;
+      cursor: pointer;
+      transition: border-color 160ms ease, background 160ms ease, color 160ms ease;
+    }
+    .chip-btn:hover { border-color: var(--border-strong); color: var(--ink-1); }
+    .chip-btn[aria-pressed="true"] {
+      background: rgba(var(--accent-rgb), 0.16);
+      border-color: rgba(var(--accent-rgb), 0.45);
+      color: var(--accent-200);
+    }
+
+    /* Quick Pick Banner */
+    .quick-strip {
+      max-width: 1400px;
+      margin: 0 auto 28px;
+      padding: 0 24px;
+    }
+    .quick-strip-inner {
+      background: linear-gradient(90deg, rgba(var(--accent-rgb), 0.1), rgba(167,139,250,0.06) 55%, rgba(255,255,255,0.02));
+      border: 1px solid rgba(var(--accent-rgb), 0.22);
+      border-radius: 16px;
+      padding: 12px 16px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+      font-size: 12.5px;
+      color: var(--ink-2);
+    }
+    .quick-strip-inner strong { color: var(--ink-1); }
+    .quick-presets {
+      display: flex;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    .preset-pill {
+      appearance: none;
+      border: 1px solid var(--border-strong);
+      background: rgba(17,15,19,0.75);
+      color: var(--ink-1);
+      font: 600 11.5px var(--font-sans);
+      padding: 6px 11px;
+      border-radius: 9px;
+      cursor: pointer;
+      transition: border-color 150ms ease, background 150ms ease, transform 120ms ease;
+    }
+    .preset-pill:hover { border-color: var(--accent-400); background: rgba(var(--accent-rgb), 0.16); }
+    .preset-pill:active { transform: scale(0.97); }
+
+    /* =========================================================================
+       FEATURE SHOWCASE GRID & BEFORE/AFTER STAGE
+       ========================================================================= */
+    .showcase-grid {
+      max-width: 1400px;
+      margin: 0 auto;
+      padding: 0 24px 96px;
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 28px;
+    }
+    @media (max-width: 1100px) {
+      .showcase-grid { grid-template-columns: 1fr; }
+    }
+    .showcase-grid.mode-split {
+      grid-template-columns: 1fr;
+    }
+
+    .feature-card {
+      background: linear-gradient(180deg, rgba(24, 21, 27, 0.92), rgba(17, 15, 19, 0.96));
+      border: 1px solid var(--border);
+      border-radius: 24px;
+      overflow: hidden;
+      display: flex;
+      flex-direction: column;
+      box-shadow: 0 24px 50px -24px rgba(0, 0, 0, 0.85), inset 0 1px 0 rgba(255, 255, 255, 0.07);
+      transition: border-color 240ms ease, transform 280ms var(--ease-expo);
+    }
+    .feature-card:hover {
+      border-color: rgba(var(--accent-rgb), 0.34);
+    }
+    .feature-card.selected {
+      border-color: rgba(var(--accent-rgb), 0.65);
+      box-shadow: 0 26px 56px -20px rgba(var(--accent-rgb), 0.25), inset 0 1px 0 rgba(var(--accent-rgb), 0.35);
+    }
+
+    /* Compositor-only scroll entry (Progressive Enhancement per Modern Web Guidance) */
+    @media (prefers-reduced-motion: no-preference) {
+      @supports ((animation-timeline: view()) and (animation-range: entry)) {
+        @keyframes card-reveal {
+          from { opacity: 0.35; transform: translateY(20px) scale(0.985); }
+          to { opacity: 1; transform: translateY(0) scale(1); }
+        }
+        .feature-card {
+          animation: card-reveal linear both;
+          animation-timeline: view();
+          animation-range: entry 0% entry 28%;
+        }
+      }
+    }
+
+    .card-head {
+      padding: 20px 22px 14px;
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 14px;
+    }
+    .card-meta {
+      display: flex;
+      align-items: center;
+      gap: 7px;
+      flex-wrap: wrap;
+      margin-bottom: 8px;
+    }
+    .num-pill {
+      font-family: var(--font-mono);
+      font-size: 11px;
+      font-weight: 700;
+      padding: 2px 7px;
+      border-radius: 7px;
+      background: rgba(var(--accent-rgb), 0.16);
+      color: var(--accent-300);
+      border: 1px solid rgba(var(--accent-rgb), 0.3);
+    }
+    .tag-pill {
+      font-size: 10.5px;
+      font-weight: 600;
+      padding: 2px 8px;
+      border-radius: 7px;
+      border: 1px solid var(--border);
+      background: rgba(255,255,255,0.035);
+      color: var(--ink-2);
+    }
+    .tag-pill.impact-game {
+      background: rgba(52, 211, 153, 0.12);
+      border-color: rgba(52, 211, 153, 0.32);
+      color: #6ee7b7;
+    }
+    .tag-pill.impact-high {
+      background: rgba(34, 211, 238, 0.12);
+      border-color: rgba(34, 211, 238, 0.32);
+      color: #67e8f9;
+    }
+    .tag-pill.effort-quick {
+      background: rgba(251, 191, 36, 0.12);
+      border-color: rgba(251, 191, 36, 0.3);
+      color: #fde68a;
+    }
+    .card-title {
+      font-family: var(--font-display);
+      font-size: 20px;
+      font-weight: 700;
+      letter-spacing: -0.02em;
+      margin: 0 0 4px;
+      line-height: 1.2;
+    }
+    .card-sub {
+      font-size: 13px;
+      color: var(--ink-2);
+      margin: 0;
+    }
+
+    .card-head-actions {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-shrink: 0;
+    }
+    .pick-btn {
+      appearance: none;
+      border: 1px solid var(--border-strong);
+      background: var(--s850);
+      color: var(--ink-1);
+      font: 600 12px/1 var(--font-sans);
+      padding: 8px 12px;
+      border-radius: 11px;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      white-space: nowrap;
+      transition: background 160ms ease, border-color 160ms ease, transform 120ms ease;
+    }
+    .pick-btn:hover { border-color: var(--accent-400); }
+    .pick-btn:active { transform: scale(0.96); }
+    .pick-btn[aria-pressed="true"] {
+      background: rgba(var(--accent-rgb), 0.22);
+      border-color: var(--accent-500);
+      color: var(--accent-200);
+    }
+    .icon-btn {
+      appearance: none;
+      border: 1px solid var(--border);
+      background: var(--s850);
+      color: var(--ink-2);
+      width: 32px;
+      height: 32px;
+      border-radius: 10px;
+      display: grid;
+      place-items: center;
+      cursor: pointer;
+      transition: color 150ms ease, border-color 150ms ease;
+    }
+    .icon-btn:hover { color: var(--ink-1); border-color: var(--border-strong); }
+
+    /* =========================================================================
+       INTERACTIVE BEFORE / AFTER COMPARISON STAGE
+       ========================================================================= */
+    .stage-wrap {
+      padding: 0 18px;
+    }
+    .stage-toolbar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      margin-bottom: 8px;
+      font-size: 11px;
+      color: var(--ink-3);
+    }
+    .stage-hint {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      font-family: var(--font-mono);
+    }
+    .stage-mini-modes {
+      display: inline-flex;
+      gap: 3px;
+      background: var(--s950);
+      border: 1px solid var(--border);
+      padding: 2px;
+      border-radius: 9px;
+    }
+    .mini-mode-btn {
+      appearance: none;
+      border: 0;
+      background: transparent;
+      color: var(--ink-3);
+      font: 600 10.5px/1 var(--font-sans);
+      padding: 5px 8px;
+      border-radius: 7px;
+      cursor: pointer;
+    }
+    .mini-mode-btn[aria-pressed="true"] {
+      background: rgba(var(--accent-rgb), 0.22);
+      color: var(--accent-200);
+    }
+
+    .compare-stage {
+      --split: 46%;
+      position: relative;
+      width: 100%;
+      aspect-ratio: 16 / 10;
+      border-radius: 16px;
+      overflow: hidden;
+      background: #060508;
+      border: 1px solid rgba(255,255,255,0.1);
+      box-shadow: inset 0 0 0 1px rgba(0,0,0,0.6), 0 16px 32px -16px rgba(0,0,0,0.85);
+      user-select: none;
+      touch-action: pan-y;
+    }
+
+    .compare-stage[data-mode="split"] {
+      aspect-ratio: auto;
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 10px;
+      background: transparent;
+      border: 0;
+      box-shadow: none;
+      overflow: visible;
+    }
+    @media (max-width: 760px) {
+      .compare-stage[data-mode="split"] { grid-template-columns: 1fr; }
+    }
+    .compare-stage[data-mode="split"] .layer-before,
+    .compare-stage[data-mode="split"] .layer-after {
+      position: relative;
+      aspect-ratio: 16 / 10;
+      clip-path: none !important;
+      opacity: 1 !important;
+      pointer-events: auto !important;
+      border-radius: 14px;
+      overflow: hidden;
+      border: 1px solid rgba(255,255,255,0.1);
+    }
+    .compare-stage[data-mode="split"] .wipe-handle,
+    .compare-stage[data-mode="split"] .toggle-switch {
+      display: none !important;
+    }
+
+    .layer-after,
+    .layer-before {
+      position: absolute;
+      inset: 0;
+      overflow: hidden;
+    }
+    .layer-after { z-index: 1; }
+    .layer-before {
+      z-index: 2;
+      clip-path: inset(0 calc(100% - var(--split)) 0 0);
+      pointer-events: none;
+    }
+
+    /* Toggle Mode */
+    .compare-stage[data-mode="toggle"] .layer-before {
+      clip-path: none;
+      opacity: 1;
+      transition: opacity 220ms var(--ease-expo);
+      pointer-events: auto;
+    }
+    .compare-stage[data-mode="toggle"][data-showing="after"] .layer-before {
+      opacity: 0;
+      pointer-events: none;
+    }
+    .compare-stage[data-mode="toggle"] .wipe-handle { display: none; }
+
+    .toggle-switch {
+      display: none;
+      position: absolute;
+      top: 10px;
+      left: 50%;
+      transform: translateX(-50%);
+      z-index: 20;
+      background: rgba(9, 8, 10, 0.88);
+      backdrop-filter: blur(12px);
+      border: 1px solid rgba(255,255,255,0.16);
+      padding: 3px;
+      border-radius: 99px;
+      gap: 3px;
+      box-shadow: 0 10px 24px rgba(0,0,0,0.65);
+    }
+    .compare-stage[data-mode="toggle"] .toggle-switch { display: inline-flex; }
+    .toggle-switch button {
+      appearance: none;
+      border: 0;
+      background: transparent;
+      color: var(--ink-2);
+      font: 700 10.5px/1 var(--font-sans);
+      padding: 6px 12px;
+      border-radius: 99px;
+      cursor: pointer;
+    }
+    .toggle-switch button.active-before { background: rgba(255,255,255,0.14); color: #fff; }
+    .toggle-switch button.active-after { background: var(--accent-500); color: #fff; }
+
+    /* Wipe Handle */
+    .wipe-handle {
+      position: absolute;
+      top: 0;
+      bottom: 0;
+      left: var(--split);
+      z-index: 15;
+      width: 2px;
+      background: rgba(255, 255, 255, 0.88);
+      box-shadow: 0 0 18px rgba(var(--accent-rgb), 0.9), 0 0 6px rgba(0,0,0,0.9);
+      transform: translateX(-50%);
+      cursor: ew-resize;
+    }
+    .wipe-knob {
+      position: absolute;
+      top: 50%;
+      left: 50%;
+      transform: translate(-50%, -50%);
+      width: 34px;
+      height: 34px;
+      border-radius: 50%;
+      background: linear-gradient(180deg, var(--accent-400), var(--accent-600));
+      border: 2px solid #fff;
+      color: #fff;
+      display: grid;
+      place-items: center;
+      box-shadow: 0 6px 20px rgba(0,0,0,0.75), 0 0 16px rgba(var(--accent-rgb), 0.7);
+      font-size: 11px;
+      font-weight: 800;
+      letter-spacing: -1px;
+      transition: transform 140ms var(--ease-spring);
+    }
+    .wipe-handle:hover .wipe-knob,
+    .compare-stage.dragging .wipe-knob {
+      transform: translate(-50%, -50%) scale(1.12);
+    }
+    .wipe-hit {
+      position: absolute;
+      inset: 0 -18px;
+      cursor: ew-resize;
+    }
+
+    /* Corner Labels inside layers */
+    .state-tag {
+      position: absolute;
+      top: 10px;
+      z-index: 12;
+      font-family: var(--font-mono);
+      font-size: 9.5px;
+      font-weight: 700;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      padding: 4px 8px;
+      border-radius: 7px;
+      backdrop-filter: blur(10px);
+      pointer-events: none;
+    }
+    .state-tag.before {
+      left: 10px;
+      background: rgba(15, 13, 18, 0.82);
+      border: 1px solid rgba(255,255,255,0.16);
+      color: #d4d0db;
+    }
+    .state-tag.after {
+      right: 10px;
+      background: rgba(var(--accent-rgb), 0.88);
+      border: 1px solid rgba(255,255,255,0.3);
+      color: #fff;
+      box-shadow: 0 4px 14px rgba(var(--accent-rgb), 0.45);
+    }
+    .compare-stage[data-mode="toggle"] .state-tag { top: 44px; }
+
+    /* Before vs After Bullet Summary below Stage */
+    .ba-summary {
+      padding: 16px 22px 20px;
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 12px;
+      margin-top: auto;
+    }
+    @media (max-width: 600px) {
+      .ba-summary { grid-template-columns: 1fr; }
+    }
+    .ba-box {
+      padding: 11px 13px;
+      border-radius: 13px;
+      font-size: 12px;
+      line-height: 1.45;
+    }
+    .ba-box.before-box {
+      background: rgba(255,255,255,0.025);
+      border: 1px solid rgba(255,255,255,0.06);
+      color: var(--ink-2);
+    }
+    .ba-box.after-box {
+      background: rgba(var(--accent-rgb), 0.08);
+      border: 1px solid rgba(var(--accent-rgb), 0.24);
+      color: #f3ece8;
+    }
+    .ba-box-lbl {
+      font-family: var(--font-mono);
+      font-size: 9.5px;
+      font-weight: 700;
+      letter-spacing: 0.1em;
+      text-transform: uppercase;
+      margin-bottom: 4px;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+    .ba-box.before-box .ba-box-lbl { color: var(--ink-3); }
+    .ba-box.after-box .ba-box-lbl { color: var(--accent-300); }
+
+    .tech-foot {
+      padding: 0 22px 16px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      font-size: 11px;
+      color: var(--ink-3);
+      font-family: var(--font-mono);
+    }
+
+    /* =========================================================================
+       AUTHENTIC MINI EMBER PLAYER UI PRIMITIVES (Used Inside Before/After Stages)
+       ========================================================================= */
+    .ep-frame {
+      position: relative;
+      width: 100%;
+      height: 100%;
+      background: #09080a;
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+      font-family: var(--font-sans);
+      color: #f4f2f0;
+    }
+    .ep-stage {
+      position: relative;
+      flex: 1;
+      overflow: hidden;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      background: radial-gradient(circle at 55% 42%, #1e162a, #0a080f 75%);
+    }
+    .ep-dock {
+      position: absolute;
+      inset: auto 0 0 0;
+      padding: 22px 14px 10px;
+      background: linear-gradient(to top, rgba(0,0,0,0.94), rgba(0,0,0,0.55) 60%, transparent);
+      z-index: 6;
+    }
+    .ep-bar {
+      position: relative;
+      height: 5px;
+      border-radius: 99px;
+      background: rgba(255,255,255,0.2);
+      margin-bottom: 8px;
+    }
+    .ep-bar-fill {
+      position: absolute;
+      inset: 0 auto 0 0;
+      border-radius: 99px;
+      background: linear-gradient(90deg, var(--accent-600), var(--accent-400));
+    }
+    .ep-bar-op {
+      position: absolute; inset: 0 auto 0 12%; width: 14%;
+      background: rgba(251, 191, 36, 0.85); border-radius: 99px;
+    }
+    .ep-bar-ed {
+      position: absolute; inset: 0 auto 0 82%; width: 11%;
+      background: rgba(167, 139, 250, 0.8); border-radius: 99px;
+    }
+    .ep-controls {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 10px;
+      color: #d4d0db;
+    }
+    .ep-glass {
+      background: rgba(17, 15, 19, 0.88);
+      backdrop-filter: blur(14px);
+      border: 1px solid rgba(255,255,255,0.13);
+      border-radius: 12px;
+      box-shadow: 0 14px 32px rgba(0,0,0,0.75);
+    }
+    .ep-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      padding: 3px 7px;
+      border-radius: 6px;
+      font-size: 9.5px;
+      font-weight: 700;
+      line-height: 1.1;
+    }
+    .ep-pill.ember { background: rgba(var(--accent-rgb), 0.22); color: var(--accent-200); border: 1px solid rgba(var(--accent-rgb), 0.45); }
+    .ep-pill.green { background: rgba(52,211,153,0.18); color: #6ee7b7; border: 1px solid rgba(52,211,153,0.38); }
+    .ep-pill.amber { background: rgba(251,191,36,0.18); color: #fde68a; border: 1px solid rgba(251,191,36,0.38); }
+    .ep-pill.rose { background: rgba(251,113,133,0.18); color: #fda4af; border: 1px solid rgba(251,113,133,0.38); }
+    .ep-pill.violet { background: rgba(167,139,250,0.2); color: #ddd6fe; border: 1px solid rgba(167,139,250,0.4); }
+    .ep-pill.cyan { background: rgba(34,211,238,0.18); color: #a5f3fc; border: 1px solid rgba(34,211,238,0.38); }
+    .ep-pill.muted { background: rgba(255,255,255,0.08); color: #b7b1c2; border: 1px solid rgba(255,255,255,0.12); }
+
+    /* Interactive Demo Controls inside After Stages */
+    .demo-btn {
+      appearance: none;
+      border: 1px solid rgba(255,255,255,0.18);
+      background: rgba(24,21,27,0.9);
+      color: #fff;
+      font: 600 9.5px/1 var(--font-sans);
+      padding: 4px 8px;
+      border-radius: 7px;
+      cursor: pointer;
+      transition: background 140ms ease, border-color 140ms ease, transform 100ms ease;
+    }
+    .demo-btn:hover { border-color: var(--accent-400); background: rgba(var(--accent-rgb), 0.25); }
+    .demo-btn:active { transform: scale(0.95); }
+    .demo-btn.on { background: var(--accent-500); border-color: var(--accent-300); color: #fff; }
+
+    /* Anime SVG Scene Art */
+    .anime-scene-svg {
+      width: 100%;
+      height: 100%;
+      display: block;
+    }
+    .blur-lowres {
+      filter: blur(2.1px) contrast(0.92) saturate(0.86);
+      transform: scale(1.02);
+    }
+    .crisp-4k {
+      filter: contrast(1.09) saturate(1.14) drop-shadow(0 0 1px rgba(255,255,255,0.15));
+    }
+
+    /* Interactive Dictionary Words */
+    .dict-word {
+      display: inline-block;
+      padding: 1px 4px;
+      border-radius: 5px;
+      cursor: pointer;
+      border-bottom: 1.5px dotted var(--accent-400);
+      transition: background 140ms ease;
+    }
+    .dict-word:hover,
+    .dict-word.active {
+      background: rgba(var(--accent-rgb), 0.35);
+    }
+
+    /* Floating Reactions */
+    @keyframes float-emoji {
+      0% { opacity: 0; transform: translateY(10px) scale(0.6); }
+      20% { opacity: 1; transform: translateY(-4px) scale(1.1); }
+      100% { opacity: 0; transform: translateY(-64px) scale(0.9); }
+    }
+    .rx-float {
+      position: absolute;
+      font-size: 18px;
+      pointer-events: none;
+      animation: float-emoji 1.2s var(--ease-expo) forwards;
+    }
+
+    /* Heatmap grid */
+    .hm-grid {
+      display: grid;
+      grid-template-columns: repeat(22, 1fr);
+      gap: 2.5px;
+    }
+    .hm-cell {
+      aspect-ratio: 1;
+      border-radius: 2px;
+      background: rgba(255,255,255,0.06);
+    }
+    .hm-1 { background: rgba(var(--accent-rgb), 0.28); }
+    .hm-2 { background: rgba(var(--accent-rgb), 0.52); }
+    .hm-3 { background: rgba(var(--accent-rgb), 0.78); }
+    .hm-4 { background: var(--accent-400); box-shadow: 0 0 6px rgba(var(--accent-rgb), 0.6); }
+
+    /* =========================================================================
+       NATIVE <dialog> MODALS (Shortlist Plan & Theater Zoom Inspector)
+       ========================================================================= */
+    dialog.cinema-dialog {
+      margin: auto;
+      padding: 0;
+      border: 1px solid rgba(255,255,255,0.14);
+      border-radius: 24px;
+      background: var(--s900);
+      color: var(--ink-1);
+      max-width: min(920px, calc(100vw - 32px));
+      width: 100%;
+      max-height: calc(100dvh - 40px);
+      overflow: hidden;
+      box-shadow: 0 36px 90px rgba(0,0,0,0.9);
+    }
+    dialog.cinema-dialog::backdrop {
+      background: rgba(5, 4, 7, 0.78);
+      backdrop-filter: blur(10px);
+    }
+    dialog.cinema-dialog[open] {
+      display: flex;
+      flex-direction: column;
+    }
+    .dlg-head {
+      padding: 18px 24px;
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+    }
+    .dlg-body {
+      padding: 20px 24px;
+      overflow-y: auto;
+      flex: 1;
+    }
+    .dlg-foot {
+      padding: 14px 24px;
+      border-top: 1px solid var(--border);
+      background: rgba(0,0,0,0.28);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+    .prompt-pre {
+      background: var(--s950);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 14px 16px;
+      font-family: var(--font-mono);
+      font-size: 12px;
+      color: var(--accent-200);
+      white-space: pre-wrap;
+      line-height: 1.55;
+      margin: 12px 0 0;
+    }
+
+    .toast {
+      position: fixed;
+      bottom: 24px;
+      left: 50%;
+      transform: translateX(-50%) translateY(18px);
+      opacity: 0;
+      pointer-events: none;
+      z-index: 120;
+      background: rgba(17, 15, 19, 0.94);
+      border: 1px solid rgba(var(--accent-rgb), 0.5);
+      color: var(--accent-200);
+      padding: 10px 18px;
+      border-radius: 12px;
+      font-size: 12.5px;
+      font-weight: 600;
+      box-shadow: 0 18px 40px rgba(0,0,0,0.75);
+      transition: opacity 180ms ease, transform 200ms var(--ease-expo);
+    }
+    .toast.show {
+      opacity: 1;
+      transform: translateX(-50%) translateY(0);
+    }
+
+    .empty-msg {
+      grid-column: 1 / -1;
+      text-align: center;
+      padding: 56px 24px;
+      color: var(--ink-3);
+      border: 1px dashed var(--border);
+      border-radius: 20px;
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      *, *::before, *::after {
+        animation-duration: 0.01ms !important;
+        transition-duration: 0.01ms !important;
+        scroll-behavior: auto !important;
+      }
+    }
+  </style>
+</head>
+<body>
+  <!-- =======================================================================
+       STICKY GLASS COMMAND HEADER
+       ======================================================================= -->
+  <header class="topbar">
+    <div class="topbar-inner">
+      <a class="brand" href="#top">
+        <div class="brand-mark" aria-hidden="true">
+          <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M8.5 14.5A2.5 2.5 0 0 0 11 12c0-1.38-.5-2-1-3-1.072-2.143-.224-4.054 2-6 .5 2.5 2 4.9 4 6.5 2 1.6 3 3.5 3 5.5a7 7 0 1 1-14 0c0-1.153.433-2.294 1-3a2.5 2.5 0 0 0 2.5 2.5z"/>
+          </svg>
+        </div>
+        <div>
+          <div class="brand-title">Ember Player — Next-Gen Roadmap</div>
+          <div class="brand-sub">v2.5.0 Baseline &rarr; 16 Interactive Before / After Concepts</div>
+        </div>
+      </a>
+
+      <div class="topbar-actions">
+        <!-- Global Comparison Mode -->
+        <div class="seg-group" role="group" aria-label="Comparison view mode">
+          <button type="button" class="seg-btn" data-global-mode="wipe" aria-pressed="true" title="Drag a split handle to wipe between Before and After">
+            <span>&#8596;</span> Wipe
+          </button>
+          <button type="button" class="seg-btn" data-global-mode="toggle" aria-pressed="false" title="Flip instantly between Before and After">
+            <span>&#8644;</span> Toggle
+          </button>
+          <button type="button" class="seg-btn" data-global-mode="split" aria-pressed="false" title="View Before and After side by side">
+            <span>&#9703;</span> Split
+          </button>
+        </div>
+
+        <!-- Live Ember Theme Switcher -->
+        <div class="theme-dots" role="group" aria-label="Preview Ember theme">
+          <button type="button" class="theme-dot" data-set-theme="ember" aria-pressed="true" title="Warm Obsidian (Ember)" style="background:#f95d16"></button>
+          <button type="button" class="theme-dot" data-set-theme="gold" aria-pressed="false" title="Cinema Gold" style="background:#e29c18"></button>
+          <button type="button" class="theme-dot" data-set-theme="crimson" aria-pressed="false" title="Sakura Crimson" style="background:#e82d63"></button>
+          <button type="button" class="theme-dot" data-set-theme="cyan" aria-pressed="false" title="Cyber Cyan" style="background:#06b6d4"></button>
+          <button type="button" class="theme-dot" data-set-theme="oled" aria-pressed="false" title="Pure OLED" style="background:#27272a; box-shadow: inset 0 0 0 3px #f95d16"></button>
+        </div>
+
+        <!-- Shortlist Plan Modal Button -->
+        <button type="button" class="plan-btn" id="openPlanBtn">
+          <span>Build Shortlist</span>
+          <span class="plan-count" id="planCount">0</span>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <!-- =======================================================================
+       HERO SECTION
+       ======================================================================= -->
+  <section class="hero" id="top">
+    <div>
+      <div class="eyebrow">
+        <span class="eyebrow-dot"></span>
+        <span>Post-v2.5.0 Deep Product Architecture</span>
+      </div>
+      <h1>See how Ember Player evolves into the <span>ultimate anime cinema</span>.</h1>
+      <p>
+        Every concept below starts from your exact <strong>v2.5.0</strong> app on the left and shows what it becomes on the right.
+        Drag the wipe sliders, click the live mini-controls inside the <em>After</em> previews, and star the features you want built next.
+      </p>
+    </div>
+
+    <div class="hero-telemetry">
+      <div class="stat-tile">
+        <div class="stat-num accent">16</div>
+        <div class="stat-lbl">Zero-fluff ideas across 4 pillars</div>
+      </div>
+      <div class="stat-tile">
+        <div class="stat-num">100%</div>
+        <div class="stat-lbl">Buildable on your Electron + WebGL stack</div>
+      </div>
+      <div class="stat-tile">
+        <div class="stat-num" style="color:var(--green)">&lt;2s</div>
+        <div class="stat-lbl">Most ship via Hot-Delta patch (no reinstall)</div>
+      </div>
+      <div class="stat-tile">
+        <div class="stat-num" id="heroSelectedStat">0</div>
+        <div class="stat-lbl">Features picked for your next release</div>
+      </div>
+    </div>
+  </section>
+
+  <!-- =======================================================================
+       ACCESSIBLE PILLAR FILTER BAR + SEARCH
+       ======================================================================= -->
+  <div class="filter-bar">
+    <div class="pillar-tabs" role="tablist" aria-label="Feature categories">
+      <button type="button" role="tab" class="pillar-tab" data-pillar="all" aria-selected="true">
+        All Concepts <span class="tab-badge">16</span>
+      </button>
+      <button type="button" role="tab" class="pillar-tab" data-pillar="visual" aria-selected="false">
+        Visual &amp; Shaders <span class="tab-badge">4</span>
+      </button>
+      <button type="button" role="tab" class="pillar-tab" data-pillar="subtitles" aria-selected="false">
+        Subtitles &amp; Learning <span class="tab-badge">4</span>
+      </button>
+      <button type="button" role="tab" class="pillar-tab" data-pillar="library" aria-selected="false">
+        Smart Library &amp; Sync <span class="tab-badge">4</span>
+      </button>
+      <button type="button" role="tab" class="pillar-tab" data-pillar="social" aria-selected="false">
+        Social, Mobile &amp; TV <span class="tab-badge">4</span>
+      </button>
+    </div>
+
+    <div class="filter-right">
+      <button type="button" class="chip-btn" id="filterGameChangers" aria-pressed="false">&#9733; Game Changers</button>
+      <button type="button" class="chip-btn" id="filterPicked" aria-pressed="false">&#10003; My Picks Only</button>
+      <div class="search-box">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
+        <input type="search" id="searchInput" placeholder="Filter ideas (e.g. Anime4K, filler)..." aria-label="Filter feature concepts" />
+      </div>
+    </div>
+  </div>
+
+  <!-- Quick Selection Helper Strip -->
+  <div class="quick-strip">
+    <div class="quick-strip-inner">
+      <div>
+        <strong>Tip:</strong> Drag any orange handle left/right — or switch to <strong>Split</strong> mode at the top. Many <em>After</em> views are interactive (click words, toggle filler skip, send reactions, test phone remote!).
+      </div>
+      <div class="quick-presets">
+        <button type="button" class="preset-pill" data-preset="anime-god">Pick Anime God-Tier (5)</button>
+        <button type="button" class="preset-pill" data-preset="quick-wins">Pick Fast Hot-Patch Wins (5)</button>
+        <button type="button" class="preset-pill" data-preset="clear">Clear Picks</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- =======================================================================
+       MAIN INTERACTIVE BEFORE / AFTER SHOWCASE GRID
+       ======================================================================= -->
+  <main class="showcase-grid" id="showcaseGrid" aria-live="polite"></main>
+
+  <!-- =======================================================================
+       SHORTLIST / BUILD PLAN MODAL (<dialog>)
+       ======================================================================= -->
+  <dialog class="cinema-dialog" id="planDialog" closedby="any" aria-labelledby="planDialogTitle">
+    <div class="dlg-head">
+      <div>
+        <h2 class="display" id="planDialogTitle" style="margin:0; font-size:20px;">Your Next Release Shortlist</h2>
+        <div style="font-size:12px; color:var(--ink-2); margin-top:2px;">Copy this list directly back to chat and I will build &amp; ship it via Hot-Delta!</div>
+      </div>
+      <button type="button" class="icon-btn" id="closePlanBtn" aria-label="Close shortlist dialog">&#10005;</button>
+    </div>
+    <div class="dlg-body" id="planDialogBody"></div>
+    <div class="dlg-foot">
+      <button type="button" class="chip-btn" id="clearPlanModalBtn">Clear All</button>
+      <div style="display:flex; gap:10px; align-items:center;">
+        <button type="button" class="chip-btn" id="closePlanFootBtn">Keep Browsing</button>
+        <button type="button" class="plan-btn" id="copyPromptBtn">Copy Build Prompt</button>
+      </div>
+    </div>
+  </dialog>
+
+  <!-- =======================================================================
+       THEATER FULLSCREEN INSPECTOR MODAL (<dialog>)
+       ======================================================================= -->
+  <dialog class="cinema-dialog" id="zoomDialog" closedby="any" style="max-width:min(1180px, calc(100vw - 32px));" aria-labelledby="zoomDialogTitle">
+    <div class="dlg-head">
+      <div>
+        <h2 class="display" id="zoomDialogTitle" style="margin:0; font-size:20px;"></h2>
+        <div id="zoomDialogSub" style="font-size:12px; color:var(--ink-2); margin-top:2px;"></div>
+      </div>
+      <div style="display:flex; align-items:center; gap:8px;">
+        <button type="button" class="pick-btn" id="zoomPickBtn">+ Add to Next Update</button>
+        <button type="button" class="icon-btn" id="closeZoomBtn" aria-label="Close theater preview">&#10005;</button>
+      </div>
+    </div>
+    <div class="dlg-body" id="zoomDialogBody"></div>
+  </dialog>
+
+  <div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+  <script>
+    /* =========================================================================
+       SHARED ANIME SVG SCENE GENERATOR (Authentic Crisp Vector Frame)
+       ========================================================================= */
+    function animeSceneSvg(opts = {}) {
+      const { blur = false, letterbox = false, watermark = false, clean = false, zoom = false } = opts;
+      const cls = blur ? 'anime-scene-svg blur-lowres' : 'anime-scene-svg crisp-4k';
+      const innerTransform = zoom ? 'transform: scale(1.24); transform-origin: center;' : '';
+      return `
+        <svg class="${cls}" style="${innerTransform}" viewBox="0 0 640 400" preserveAspectRatio="xMidYMid slice" aria-hidden="true">
+          <defs>
+            <linearGradient id="sky" x1="0" y1="0" x2="0" y2="1">
+              <stop offset="0%" stop-color="#140d26"/>
+              <stop offset="52%" stop-color="#35193d"/>
+              <stop offset="82%" stop-color="#9e3528"/>
+              <stop offset="100%" stop-color="#f97316"/>
+            </linearGradient>
+            <radialGradient id="sun" cx="68%" cy="62%" r="34%">
+              <stop offset="0%" stop-color="#fff4cc" stop-opacity="0.95"/>
+              <stop offset="40%" stop-color="#fb923c" stop-opacity="0.55"/>
+              <stop offset="100%" stop-color="#fb923c" stop-opacity="0"/>
+            </radialGradient>
+            <linearGradient id="glowBlade" x1="0" y1="0" x2="1" y2="0">
+              <stop offset="0%" stop-color="#38bdf8" stop-opacity="0.1"/>
+              <stop offset="50%" stop-color="#e0f2fe" stop-opacity="0.95"/>
+              <stop offset="100%" stop-color="#f97316" stop-opacity="0.85"/>
+            </linearGradient>
+          </defs>
+          <rect width="640" height="400" fill="url(#sky)"/>
+          <circle cx="435" cy="240" r="145" fill="url(#sun)"/>
+          <!-- Distant Tokyo Skyline -->
+          <path d="M0 305 L38 305 L38 242 L68 242 L68 272 L104 272 L104 218 L142 218 L142 260 L190 260 L190 198 L218 198 L228 175 L238 198 L266 198 L266 258 L312 258 L312 232 L365 232 L365 270 L415 270 L415 224 L468 224 L468 265 L525 265 L525 204 L574 204 L574 252 L640 252 L640 400 L0 400 Z" fill="#120c1d"/>
+          <!-- Crisp City Windows -->
+          <g fill="#fdba74" opacity="0.55">
+            <rect x="46" y="252" width="4" height="7"/><rect x="55" y="252" width="4" height="7"/>
+            <rect x="112" y="228" width="5" height="6"/><rect x="124" y="228" width="5" height="6"/>
+            <rect x="112" y="242" width="5" height="6"/><rect x="124" y="242" width="5" height="6"/>
+            <rect x="534" y="216" width="5" height="8"/><rect x="546" y="216" width="5" height="8"/>
+            <rect x="534" y="232" width="5" height="8"/><rect x="558" y="232" width="5" height="8"/>
+          </g>
+          <!-- Rooftop & Anime Silhouette Hero -->
+          <path d="M0 325 L255 312 L345 340 L640 330 L640 400 L0 400 Z" fill="#09070d"/>
+          <!-- Dramatic Scarf & Hair Lines (shows sharpness difference massively!) -->
+          <g stroke="#060409" stroke-width="2.5" stroke-linejoin="round">
+            <path d="M270 326 L284 252 L314 250 L324 328 Z" fill="#1b1429"/>
+            <!-- Flowing ember scarf -->
+            <path d="M286 254 C248 242 215 262 178 246 C206 235 236 226 286 244 Z" fill="#ea580c"/>
+            <path d="M285 258 C242 262 212 280 184 274 C216 258 245 250 286 250 Z" fill="#f97316"/>
+            <!-- Head & spiky anime hair -->
+            <path d="M286 246 L278 228 L292 222 L286 210 L303 215 L311 202 L317 217 L332 214 L322 228 L330 238 L314 246 Z" fill="#181225"/>
+            <!-- Glowing katana slash arc -->
+            <path d="M225 292 Q335 215 478 244" fill="none" stroke="url(#glowBlade)" stroke-width="5" stroke-linecap="round"/>
+            <path d="M238 286 Q340 222 465 245" fill="none" stroke="#ffffff" stroke-width="1.6" stroke-linecap="round" opacity="0.9"/>
+          </g>
+          <!-- Flying Embers / Sparks -->
+          <g fill="#fed7aa">
+            <circle cx="380" cy="195" r="2.2"/><circle cx="422" cy="168" r="1.8"/>
+            <circle cx="240" cy="182" r="2.5"/><circle cx="496" cy="212" r="2"/>
+            <circle cx="164" cy="216" r="1.6"/><circle cx="352" cy="144" r="1.4"/>
+          </g>
+          ${letterbox ? `
+            <rect x="0" y="0" width="640" height="58" fill="#000"/>
+            <rect x="0" y="342" width="640" height="58" fill="#000"/>
+          ` : ''}
+          ${watermark ? `
+            <g transform="translate(515, 22)">
+              <rect width="104" height="28" rx="5" fill="rgba(255,255,255,0.18)" stroke="rgba(255,255,255,0.35)"/>
+              <text x="52" y="18" text-anchor="middle" fill="rgba(255,255,255,0.82)" font-family="Outfit,sans-serif" font-size="11" font-weight="800" letter-spacing="1">ANI-TV HD</text>
+            </g>
+          ` : ''}
+          ${clean ? `
+            <g transform="translate(515, 22)">
+              <rect width="104" height="28" rx="5" fill="none" stroke="#34d399" stroke-width="1.5" stroke-dasharray="4 3" opacity="0.75"/>
+            </g>
+          ` : ''}
+        </svg>
+      `;
+    }
+
+    /* =========================================================================
+       ALL 16 DEEPLY-ENGINEERED EMBER PLAYER CONCEPTS
+       ========================================================================= */
+    const FEATURES = [
+      // ==================== PILLAR 1: VISUAL & SHADERS ====================
+      {
+        id: 'anime4k',
+        num: '01',
+        pillar: 'visual',
+        pillarLabel: 'Visual & Shaders',
+        title: 'Real-Time WebGL Anime4K Upscaler',
+        subtitle: 'Turn soft 720p/1080p anime into razor-sharp 4K ink lines live on your GPU.',
+        impact: 'Game Changer',
+        impactKey: 'game',
+        effort: 'Medium',
+        effortKey: 'med',
+        tech: 'WebGL2 GLSL Shaders • Zero Re-encode • Hot-Delta Ready',
+        beforeText: 'Classic 720p/1080p episodes scale with basic browser bilinear blur — soft outlines, haloing, and only CSS contrast/sharpen sliders exist.',
+        afterText: 'Multi-pass WebGL Anime4K shader (Fast / HQ / De-halo) reconstructs crisp ink edges at 60 FPS with a live Split-Compare preview right in Picture Studio.',
+        beforeHtml: () => `
+          <div class="ep-frame">
+            <div class="ep-stage">
+              ${animeSceneSvg({ blur: true })}
+              <div class="ep-glass" style="position:absolute; bottom:56px; left:12px; padding:7px 10px; font-size:10px;">
+                <div style="color:#a1a1aa; font-weight:700; margin-bottom:2px;">Bilinear Upscale (720p &rarr; 1440p)</div>
+                <div class="mono" style="color:#fda4af; font-size:9.5px;">Soft lines &bull; Compression ringing &bull; CSS filter only</div>
+              </div>
+            </div>
+            <div class="ep-dock">
+              <div class="ep-bar"><div class="ep-bar-op"></div><div class="ep-bar-fill" style="width:42%"></div></div>
+              <div class="ep-controls"><span class="mono">09:42 / 23:40</span><span>Picture: Original</span></div>
+            </div>
+          </div>
+        `,
+        afterHtml: () => `
+          <div class="ep-frame">
+            <div class="ep-stage">
+              ${animeSceneSvg({ blur: false })}
+              <div class="ep-glass" style="position:absolute; top:42px; right:12px; padding:10px 12px; width:196px; z-index:9;">
+                <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:7px;">
+                  <span style="font-size:10.5px; font-weight:700;">Anime4K GPU Shader</span>
+                  <span class="ep-pill green">60 FPS</span>
+                </div>
+                <div style="display:grid; grid-template-columns:1fr 1fr; gap:4px; margin-bottom:7px;">
+                  <button type="button" class="demo-btn" data-demo="a4k" data-val="fast">Fast Restore</button>
+                  <button type="button" class="demo-btn on" data-demo="a4k" data-val="hq">HQ 4K Line</button>
+                </div>
+                <div class="mono" data-a4k-readout style="font-size:9px; color:#6ee7b7;">Mode: HQ 4K &bull; Edge Gain +1.8 &bull; GPU 1.4ms</div>
+              </div>
+            </div>
+            <div class="ep-dock">
+              <div class="ep-bar"><div class="ep-bar-op"></div><div class="ep-bar-fill" style="width:42%"></div></div>
+              <div class="ep-controls"><span class="mono">09:42 / 23:40</span><span class="ep-pill ember">Anime4K HQ ON</span></div>
+            </div>
+          </div>
+        `,
+      },
+      {
+        id: 'libass',
+        num: '02',
+        pillar: 'visual',
+        pillarLabel: 'Visual & Shaders',
+        title: 'True Native .ASS / .SSA Typesetting (libass)',
+        subtitle: 'Render real fansub signs, karaoke OP lyrics, custom fonts & exact screen placement.',
+        impact: 'Game Changer',
+        impactKey: 'game',
+        effort: 'Medium',
+        effortKey: 'med',
+        tech: 'WASM libass (JASSUB) • MKV Font Attachments',
+        beforeText: 'FFmpeg strips .ASS styling into plain white WebVTT text at the bottom — translated street signs collide with dialogue and karaoke vanishes.',
+        afterText: 'Full WASM libass canvas renders signs right onto billboards in perspective, animated karaoke lyrics up top, and exact embedded MKV fonts.',
+        beforeHtml: () => `
+          <div class="ep-frame">
+            <div class="ep-stage">
+              ${animeSceneSvg({})}
+              <!-- Ugly flattened WebVTT pileup -->
+              <div style="position:absolute; bottom:56px; left:50%; transform:translateX(-50%); text-align:center; width:86%;">
+                <div style="display:inline-block; background:rgba(9,8,10,0.8); padding:4px 10px; border-radius:6px; font-size:10.5px; line-height:1.35; color:#fff;">
+                  [SIGN: SHIBUYA STATION EXIT 4]<br/>
+                  [LYRICS: Running through the crimson night...]<br/>
+                  "Hold on — don't step across that barrier!"
+                </div>
+              </div>
+            </div>
+            <div class="ep-dock">
+              <div class="ep-bar"><div class="ep-bar-op"></div><div class="ep-bar-fill" style="width:28%"></div></div>
+              <div class="ep-controls"><span class="mono">06:15 / 23:40</span><span class="ep-pill muted">WebVTT (Flattened)</span></div>
+            </div>
+          </div>
+        `,
+        afterHtml: () => `
+          <div class="ep-frame">
+            <div class="ep-stage">
+              ${animeSceneSvg({})}
+              <!-- Top Karaoke Lyric Bar -->
+              <div style="position:absolute; top:42px; left:50%; transform:translateX(-50%); text-align:center; width:90%; pointer-events:none;">
+                <div style="font-family:var(--font-display); font-size:11.5px; font-weight:700; letter-spacing:0.03em; text-shadow:0 2px 6px #000, 0 0 2px #000;">
+                  <span style="color:#fb923c;">Running through the </span><span style="color:#fde68a;">crimson</span><span style="color:rgba(255,255,255,0.65);"> night...</span>
+                </div>
+              </div>
+              <!-- Perspective Typeset Street Sign -->
+              <div style="position:absolute; left:24px; top:118px; transform:rotate(-7deg); background:linear-gradient(135deg,#0f172a,#1e293b); border:2px solid #38bdf8; color:#e0f2fe; padding:3px 9px; border-radius:5px; font-size:9.5px; font-weight:800; letter-spacing:0.05em; box-shadow:0 6px 14px rgba(0,0,0,0.75);">
+                SHIBUYA EXIT 4 &rarr;
+              </div>
+              <!-- Styled Dialogue with Thick Anime Outline -->
+              <div style="position:absolute; bottom:56px; left:50%; transform:translateX(-50%); text-align:center; width:86%;">
+                <div style="font-family:var(--font-display); font-size:13.5px; font-weight:800; color:#fff; text-shadow: -1.5px -1.5px 0 #1e102a, 1.5px -1.5px 0 #1e102a, -1.5px 1.5px 0 #1e102a, 1.5px 1.5px 0 #1e102a, 0 3px 10px #000;">
+                  "Hold on &mdash; don't step across that barrier!"
+                </div>
+              </div>
+            </div>
+            <div class="ep-dock">
+              <div class="ep-bar"><div class="ep-bar-op"></div><div class="ep-bar-fill" style="width:28%"></div></div>
+              <div class="ep-controls"><span class="mono">06:15 / 23:40</span><span class="ep-pill green">libass Native &bull; 6 Fonts Loaded</span></div>
+            </div>
+          </div>
+        `,
+      },
+      {
+        id: 'autocrop',
+        num: '03',
+        pillar: 'visual',
+        pillarLabel: 'Visual & Shaders',
+        title: 'Smart Auto Black-Bar Crop & Ultrawide Fit',
+        subtitle: 'Instantly eliminates hardcoded letterbox bars while keeping subtitles safely framed.',
+        impact: 'High',
+        impactKey: 'high',
+        effort: 'Quick Win',
+        effortKey: 'quick',
+        tech: 'FFmpeg cropdetect + Smooth CSS Viewport • Hot-Delta Ready',
+        beforeText: 'Movies and 21:9 Blu-rays encoded with baked-in black bars sit boxed inside a tiny center strip until you fiddle with zoom manually.',
+        afterText: 'Auto-Crop samples 3 frames on load, detects exact black-bar bounds (e.g. 2.39:1), fills your screen smoothly, and lifts subtitles inside the frame.',
+        beforeHtml: () => `
+          <div class="ep-frame">
+            <div class="ep-stage" style="background:#000; padding:0 36px;">
+              <div style="width:100%; height:100%; position:relative;">
+                ${animeSceneSvg({ letterbox: true })}
+              </div>
+              <div class="ep-pill rose" style="position:absolute; top:42px; left:12px;">Windowboxed (42% wasted black area)</div>
+            </div>
+            <div class="ep-dock">
+              <div class="ep-bar"><div class="ep-bar-fill" style="width:55%"></div></div>
+              <div class="ep-controls"><span class="mono">54:12 / 1:48:00</span><span>Aspect: Fit (Manual)</span></div>
+            </div>
+          </div>
+        `,
+        afterHtml: () => `
+          <div class="ep-frame">
+            <div class="ep-stage">
+              ${animeSceneSvg({ zoom: true })}
+              <div class="ep-glass" style="position:absolute; top:42px; right:12px; padding:7px 10px; display:flex; align-items:center; gap:8px;">
+                <span class="ep-pill green">Auto-Cropped 2.39:1</span>
+                <span class="mono" style="font-size:9.5px; color:#d4d0db;">1920&times;804</span>
+              </div>
+              <div style="position:absolute; bottom:54px; left:50%; transform:translateX(-50%); background:rgba(9,8,10,0.75); padding:3px 10px; border-radius:6px; font-size:11px; font-weight:600;">
+                Subtitles automatically lifted into safe frame
+              </div>
+            </div>
+            <div class="ep-dock">
+              <div class="ep-bar"><div class="ep-bar-fill" style="width:55%"></div></div>
+              <div class="ep-controls"><span class="mono">54:12 / 1:48:00</span><span class="ep-pill ember">Smart Crop ON</span></div>
+            </div>
+          </div>
+        `,
+      },
+      {
+        id: 'smart-wm',
+        num: '04',
+        pillar: 'visual',
+        pillarLabel: 'Visual & Shaders',
+        title: 'Smart Watermark Auto-Gate & Corner Switcher',
+        subtitle: 'Auto-pauses watermark removal during clean OP/ED cuts and tracks corner shifts.',
+        impact: 'High',
+        impactKey: 'high',
+        effort: 'Medium',
+        effortKey: 'med',
+        tech: 'WebGL Luma-Edge Presence Gate • Hot-Delta Ready',
+        beforeText: 'Static watermark boxes blur the corner non-stop for the whole episode — even during clean OP/ED sequences or when a TV bug vanishes.',
+        afterText: 'Real-time pixel presence check detects when the logo disappears (switching inpaint OFF on clean scenes) and lets you bind timed corner shifts.',
+        beforeHtml: () => `
+          <div class="ep-frame">
+            <div class="ep-stage">
+              ${animeSceneSvg({ watermark: true })}
+              <!-- Static smeared blur over clean OP title card -->
+              <div style="position:absolute; top:22px; right:21px; width:104px; height:28px; backdrop-filter:blur(7px); background:rgba(249,93,22,0.16); border:1.5px solid #fb7185; border-radius:5px;"></div>
+              <div class="ep-glass" style="position:absolute; bottom:56px; left:12px; padding:7px 10px; font-size:10px;">
+                <span style="color:#fda4af; font-weight:700;">Always-On Box:</span> blurs even when logo fades out in OP/ED
+              </div>
+            </div>
+            <div class="ep-dock">
+              <div class="ep-bar"><div class="ep-bar-op"></div><div class="ep-bar-fill" style="width:18%"></div></div>
+              <div class="ep-controls"><span class="mono">01:32 (Inside OP)</span><span>Watermark: Static ON</span></div>
+            </div>
+          </div>
+        `,
+        afterHtml: () => `
+          <div class="ep-frame">
+            <div class="ep-stage">
+              ${animeSceneSvg({ clean: true })}
+              <div class="ep-glass" style="position:absolute; top:42px; right:12px; padding:9px 11px; width:202px;">
+                <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:5px;">
+                  <span style="font-size:10px; font-weight:700;">Presence Auto-Gate</span>
+                  <span class="ep-pill green">Logo Absent</span>
+                </div>
+                <div style="font-size:9.5px; color:#a8a2b0; line-height:1.35;">
+                  Shader bypassed during OP/ED &amp; dark transitions. Re-engages in <span class="mono" style="color:#6ee7b7">16ms</span> when TV bug returns.
+                </div>
+              </div>
+            </div>
+            <div class="ep-dock">
+              <div class="ep-bar">
+                <div class="ep-bar-op"></div>
+                <div class="ep-bar-fill" style="width:18%"></div>
+                <div style="position:absolute; top:-3px; left:12%; width:14%; height:11px; border:1px dashed #34d399; border-radius:4px;"></div>
+              </div>
+              <div class="ep-controls"><span class="mono">01:32 (Inside OP)</span><span class="ep-pill green">Auto-Gate: Clean Pass</span></div>
+            </div>
+          </div>
+        `,
+      },
+
+      // ==================== PILLAR 2: SUBTITLES & LEARNING ====================
+      {
+        id: 'dual-subs',
+        num: '05',
+        pillar: 'subtitles',
+        pillarLabel: 'Subtitles & Learning',
+        title: 'Dual Subtitles (Two Languages at Once)',
+        subtitle: 'Watch with English + Japanese (or Arabic + English) simultaneously with independent styling.',
+        impact: 'Game Changer',
+        impactKey: 'game',
+        effort: 'Quick Win',
+        effortKey: 'quick',
+        tech: 'Dual WebVTT/Track Engine • Hot-Delta Ready',
+        beforeText: 'Subtitle Studio only activates one subtitle track at a time — choosing Japanese turns off English, and vice versa.',
+        afterText: 'Pick a Primary track (bottom) and a Secondary track (stacked above or top-screen) with separate font sizes, colors, and instant keyboard toggle.',
+        beforeHtml: () => `
+          <div class="ep-frame">
+            <div class="ep-stage">
+              ${animeSceneSvg({})}
+              <div class="ep-glass" style="position:absolute; top:40px; right:12px; width:160px; padding:8px 10px; font-size:10px;">
+                <div style="font-weight:700; margin-bottom:5px; color:#a8a2b0;">Subtitle Track (Single)</div>
+                <div style="display:flex; justify-content:space-between; padding:3px 6px; border-radius:5px; background:rgba(var(--accent-rgb),0.2); color:#fed7aa;"><span>English</span><span>&#10003;</span></div>
+                <div style="padding:3px 6px; color:#71717a;">Japanese (locked out)</div>
+                <div style="padding:3px 6px; color:#71717a;">Arabic (locked out)</div>
+              </div>
+              <div style="position:absolute; bottom:54px; left:50%; transform:translateX(-50%); background:rgba(9,8,10,0.8); padding:4px 12px; border-radius:7px; font-size:11.5px; font-weight:600; white-space:nowrap;">
+                "Throughout heaven and earth, I alone am honored."
+              </div>
+            </div>
+            <div class="ep-dock">
+              <div class="ep-bar"><div class="ep-bar-fill" style="width:62%"></div></div>
+              <div class="ep-controls"><span class="mono">14:22 / 23:40</span><span>Sub: English</span></div>
+            </div>
+          </div>
+        `,
+        afterHtml: () => `
+          <div class="ep-frame">
+            <div class="ep-stage">
+              ${animeSceneSvg({})}
+              <!-- Secondary Japanese Track (Top or Stacked) -->
+              <div style="position:absolute; bottom:84px; left:50%; transform:translateX(-50%); background:rgba(9,8,10,0.72); border:1px solid rgba(103,232,249,0.28); padding:3px 11px; border-radius:7px; font-size:11px; color:#67e8f9; font-weight:600; white-space:nowrap;">
+                「天上天下唯我独尊」
+              </div>
+              <!-- Primary English Track -->
+              <div style="position:absolute; bottom:52px; left:50%; transform:translateX(-50%); background:rgba(9,8,10,0.86); padding:4px 12px; border-radius:7px; font-size:12px; color:#fff; font-weight:700; white-space:nowrap;">
+                "Throughout heaven and earth, I alone am honored."
+              </div>
+              <div class="ep-glass" style="position:absolute; top:40px; right:12px; padding:7px 10px; font-size:9.5px; display:flex; flex-direction:column; gap:4px;">
+                <div><span style="color:#a8a2b0">Primary:</span> <strong style="color:#fff">English</strong></div>
+                <div><span style="color:#a8a2b0">Secondary:</span> <strong style="color:#67e8f9">Japanese (JP)</strong></div>
+              </div>
+            </div>
+            <div class="ep-dock">
+              <div class="ep-bar"><div class="ep-bar-fill" style="width:62%"></div></div>
+              <div class="ep-controls"><span class="mono">14:22 / 23:40</span><span class="ep-pill cyan">Dual Sub: EN + JP</span></div>
+            </div>
+          </div>
+        `,
+      },
+      {
+        id: 'dict-study',
+        num: '06',
+        pillar: 'subtitles',
+        pillarLabel: 'Subtitles & Learning',
+        title: 'Click-to-Lookup Dictionary & Auto-Pause Study Mode',
+        subtitle: 'Click any subtitle word for instant definitions, furigana & 1-click Anki flashcard export.',
+        impact: 'High',
+        impactKey: 'high',
+        effort: 'Medium',
+        effortKey: 'med',
+        tech: 'Custom Interactive Caption Layer + Anki TSV • Hot-Delta Ready',
+        beforeText: 'Subtitles are unclickable native video captions. Looking up a Japanese phrase or unfamiliar word forces you to pause and Alt-Tab to a browser.',
+        afterText: 'Click any word right on the video (try clicking the highlighted words in the preview!) to inspect readings/meanings, press R to replay line, or save to Anki.',
+        beforeHtml: () => `
+          <div class="ep-frame">
+            <div class="ep-stage">
+              ${animeSceneSvg({})}
+              <div style="position:absolute; bottom:56px; left:50%; transform:translateX(-50%); background:rgba(9,8,10,0.82); padding:5px 12px; border-radius:7px; font-size:12px; color:#e4e4e7;">
+                領域展開 — 伏魔御廚子
+              </div>
+              <div class="ep-pill muted" style="position:absolute; top:42px; left:12px;">Non-interactive text track</div>
+            </div>
+            <div class="ep-dock">
+              <div class="ep-bar"><div class="ep-bar-fill" style="width:71%"></div></div>
+              <div class="ep-controls"><span class="mono">16:50 / 23:40</span><span>Plain Captions</span></div>
+            </div>
+          </div>
+        `,
+        afterHtml: () => `
+          <div class="ep-frame">
+            <div class="ep-stage">
+              ${animeSceneSvg({})}
+              <!-- Interactive Dictionary Popover -->
+              <div class="ep-glass" data-dict-card style="position:absolute; bottom:94px; left:50%; transform:translateX(-50%); width:256px; padding:10px 12px; z-index:10; border-color:rgba(var(--accent-rgb),0.45);">
+                <div style="display:flex; justify-content:space-between; align-items:center; gap:8px;">
+                  <div>
+                    <span data-dict-term style="font-size:14px; font-weight:800; color:#fff;">領域展開</span>
+                    <span data-dict-read class="mono" style="font-size:10px; color:var(--accent-300); margin-left:6px;">りょういきてんかい</span>
+                  </div>
+                  <button type="button" class="demo-btn on" data-demo="anki">+ Anki</button>
+                </div>
+                <div data-dict-def style="font-size:10.5px; color:#d4d0db; margin-top:4px;">Domain Expansion — manifesting an innate cursed domain (noun)</div>
+              </div>
+              <!-- Clickable Subtitle Line -->
+              <div style="position:absolute; bottom:52px; left:50%; transform:translateX(-50%); background:rgba(9,8,10,0.88); padding:5px 12px; border-radius:8px; font-size:12.5px; font-weight:700; white-space:nowrap; z-index:10;">
+                <span class="dict-word active" data-demo="word" data-term="領域展開" data-read="りょういきてんかい" data-def="Domain Expansion — manifesting an innate domain (noun)">領域展開</span>
+                &nbsp;&bull;&nbsp;
+                <span class="dict-word" data-demo="word" data-term="運命" data-read="うんめい" data-def="Fate, destiny, doom (JLPT N3 noun)">運命</span>
+                &nbsp;&bull;&nbsp;
+                <span class="dict-word" data-demo="word" data-term="約束" data-read="やくそく" data-def="Promise, agreement, appointment (JLPT N4 noun)">約束</span>
+              </div>
+            </div>
+            <div class="ep-dock">
+              <div class="ep-bar"><div class="ep-bar-fill" style="width:71%"></div></div>
+              <div class="ep-controls"><span class="mono">16:50 (Auto-Paused)</span><span class="ep-pill ember">Click words above! &bull; R Replay</span></div>
+            </div>
+          </div>
+        `,
+      },
+      {
+        id: 'online-subs',
+        num: '07',
+        pillar: 'subtitles',
+        pillarLabel: 'Subtitles & Learning',
+        title: '1-Click Built-In Online Subtitle Downloader',
+        subtitle: 'Search, preview & download perfectly synced subtitles without leaving the player.',
+        impact: 'Game Changer',
+        impactKey: 'game',
+        effort: 'Quick Win',
+        effortKey: 'quick',
+        tech: 'OpenSubtitles / SubDL File-Hash Lookup • Hot-Delta Ready',
+        beforeText: 'Missing English or Arabic subs? You have to minimize Ember, hunt ad-filled subtitle websites, unzip files, and drag them in manually.',
+        afterText: 'Click "Find Online" inside Subtitle Studio — matches by exact video file hash + episode number, downloads right beside the video, and activates instantly.',
+        beforeHtml: () => `
+          <div class="ep-frame">
+            <div class="ep-stage" style="background:linear-gradient(145deg,#121016,#09080a); padding:18px;">
+              <div class="ep-glass" style="width:230px; padding:12px; font-size:10.5px;">
+                <div style="font-weight:700; margin-bottom:8px;">Subtitle Studio</div>
+                <div style="padding:6px 8px; border-radius:7px; background:rgba(255,255,255,0.06); color:#a8a2b0; margin-bottom:6px;">No embedded subtitles found</div>
+                <div style="padding:6px 8px; border-radius:7px; border:1px dashed rgba(var(--accent-rgb),0.4); color:var(--accent-300); font-weight:600;">+ Browse local .srt / .ass...</div>
+                <div style="margin-top:8px; font-size:9.5px; color:#71717a;">Requires searching browser manually</div>
+              </div>
+            </div>
+            <div class="ep-dock">
+              <div class="ep-bar"><div class="ep-bar-fill" style="width:12%"></div></div>
+              <div class="ep-controls"><span class="mono">02:40 / 24:00</span><span>Subtitles: None</span></div>
+            </div>
+          </div>
+        `,
+        afterHtml: () => `
+          <div class="ep-frame">
+            <div class="ep-stage" style="background:linear-gradient(145deg,#16111c,#09080a); padding:16px;">
+              <div class="ep-glass" style="width:296px; padding:11px 12px; font-size:10px; z-index:10;">
+                <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px;">
+                  <strong style="font-size:11px;">Online Subtitles &bull; Hash Match</strong>
+                  <span class="ep-pill green">3 Exact Syncs</span>
+                </div>
+                <div style="display:flex; flex-direction:column; gap:5px;">
+                  <div style="display:flex; align-items:center; justify-content:space-between; padding:6px 8px; border-radius:8px; background:rgba(52,211,153,0.12); border:1px solid rgba(52,211,153,0.3);">
+                    <div><div style="font-weight:700; color:#fff;">English (Full .ASS)</div><div class="mono" style="font-size:9px; color:#6ee7b7;">Hash 100% Match &bull; 14.2k DLs</div></div>
+                    <button type="button" class="demo-btn on" data-demo="subdl">Applied &#10003;</button>
+                  </div>
+                  <div style="display:flex; align-items:center; justify-content:space-between; padding:6px 8px; border-radius:8px; background:rgba(255,255,255,0.04); border:1px solid rgba(255,255,255,0.08);">
+                    <div><div style="font-weight:600; color:#e4e4e7;">Arabic (العربية .SRT)</div><div class="mono" style="font-size:9px; color:#a8a2b0;">Hash Match &bull; Clean Timing</div></div>
+                    <button type="button" class="demo-btn" data-demo="subdl">Load</button>
+                  </div>
+                </div>
+              </div>
+            </div>
+            <div class="ep-dock">
+              <div class="ep-bar"><div class="ep-bar-fill" style="width:12%"></div></div>
+              <div class="ep-controls"><span class="mono">02:40 / 24:00</span><span class="ep-pill green">Saved beside video</span></div>
+            </div>
+          </div>
+        `,
+      },
+      {
+        id: 'sub-search',
+        num: '08',
+        pillar: 'subtitles',
+        pillarLabel: 'Subtitles & Learning',
+        title: 'Subtitle-Text Scene Search ("Find That Line")',
+        subtitle: 'Type any spoken quote to jump directly to the exact second it happened.',
+        impact: 'High',
+        impactKey: 'high',
+        effort: 'Quick Win',
+        effortKey: 'quick',
+        tech: 'Subtitle Indexer + Ctrl+F / Ctrl+K Jump • Hot-Delta Ready',
+        beforeText: 'Looking for a specific speech or funny line? You have to scrub back and forth across 24 minutes guessing where it was.',
+        afterText: 'Press Ctrl+F to search every spoken line across the episode or whole season — highlights matching pins on the timeline and jumps in 1 click!',
+        beforeHtml: () => `
+          <div class="ep-frame">
+            <div class="ep-stage">
+              ${animeSceneSvg({})}
+              <div class="ep-glass" style="position:absolute; bottom:62px; left:50%; transform:translateX(-50%); padding:6px 12px; font-size:10px; color:#a8a2b0;">
+                Scrubbing manually hoping to find "nah, I'd win"...
+              </div>
+            </div>
+            <div class="ep-dock">
+              <div class="ep-bar"><div class="ep-bar-fill" style="width:36%"></div></div>
+              <div class="ep-controls"><span class="mono">08:41 / 23:40</span><span>No Dialogue Search</span></div>
+            </div>
+          </div>
+        `,
+        afterHtml: () => `
+          <div class="ep-frame">
+            <div class="ep-stage">
+              ${animeSceneSvg({})}
+              <div class="ep-glass" style="position:absolute; top:40px; right:12px; width:245px; padding:10px; z-index:10;">
+                <div style="display:flex; align-items:center; gap:6px; background:rgba(0,0,0,0.55); border:1px solid rgba(var(--accent-rgb),0.5); border-radius:8px; padding:5px 8px; margin-bottom:7px;">
+                  <span style="font-size:10px; color:var(--accent-300);">&#128269;</span>
+                  <span class="mono" style="font-size:10px; color:#fff;">"win"</span>
+                  <span class="mono" style="margin-left:auto; font-size:9px; color:#a8a2b0;">3 hits</span>
+                </div>
+                <div style="display:flex; flex-direction:column; gap:4px; font-size:9.5px;">
+                  <button type="button" class="demo-btn" data-demo="jump" data-pct="24" style="text-align:left; display:flex; justify-content:space-between; gap:8px;"><span>"Would you lose? Nah, I'd <mark style="background:rgba(var(--accent-rgb),0.45);color:#fff;border-radius:3px;padding:0 2px;">win</mark>."</span><span class="mono" style="color:var(--accent-300)">05:44</span></button>
+                  <button type="button" class="demo-btn on" data-demo="jump" data-pct="67" style="text-align:left; display:flex; justify-content:space-between; gap:8px;"><span>"We have to <mark style="background:rgba(255,255,255,0.28);color:#fff;border-radius:3px;padding:0 2px;">win</mark> before midnight!"</span><span class="mono">15:52</span></button>
+                </div>
+              </div>
+            </div>
+            <div class="ep-dock">
+              <div class="ep-bar">
+                <div class="ep-bar-fill" data-jump-fill style="width:67%"></div>
+                <div style="position:absolute; top:-2px; left:24%; width:7px; height:9px; border-radius:3px; background:#fbbf24;"></div>
+                <div style="position:absolute; top:-2px; left:67%; width:7px; height:9px; border-radius:3px; background:#34d399; box-shadow:0 0 8px #34d399;"></div>
+                <div style="position:absolute; top:-2px; left:81%; width:7px; height:9px; border-radius:3px; background:#fbbf24;"></div>
+              </div>
+              <div class="ep-controls"><span class="mono" data-jump-time>15:52 / 23:40</span><span class="ep-pill ember">Ctrl+F Dialogue Pins</span></div>
+            </div>
+          </div>
+        `,
+      },
+
+      // ==================== PILLAR 3: SMART LIBRARY & SYNC ====================
+      {
+        id: 'anilist-sync',
+        num: '09',
+        pillar: 'library',
+        pillarLabel: 'Smart Library & Sync',
+        title: '2-Way AniList & MyAnimeList Auto-Scrobbling',
+        subtitle: 'Finish an episode and your online tracker updates automatically — zero manual logging.',
+        impact: 'Game Changer',
+        impactKey: 'game',
+        effort: 'Medium',
+        effortKey: 'med',
+        tech: 'AniList GraphQL OAuth + MAL v2 API • Hot-Delta Ready',
+        beforeText: 'Ember marks episodes watched locally, but you still have to open AniList or MAL in your browser after every session and click +1 manually.',
+        afterText: 'Crossing 85% of an episode auto-updates AniList/MAL with a sleek glass toast (plus Undo), syncs scores/status, and imports your existing watch progress.',
+        beforeHtml: () => `
+          <div class="ep-frame">
+            <div class="ep-stage" style="background:linear-gradient(155deg,#17131e,#09080a); padding:18px; flex-direction:column; gap:10px;">
+              <div class="ep-glass" style="width:88%; padding:12px;">
+                <div style="display:flex; justify-content:space-between; align-items:center;">
+                  <div><div style="font-size:12px; font-weight:700;">Episode 14 Finished</div><div style="font-size:10px; color:#a8a2b0;">Saved to local library.json only</div></div>
+                  <span class="ep-pill muted">Offline Only</span>
+                </div>
+              </div>
+              <div style="width:88%; padding:10px 12px; border-radius:12px; border:1px dashed rgba(255,255,255,0.12); font-size:10px; color:#71717a;">
+                AniList Profile still stuck at <strong style="color:#a8a2b0">Ep 11 / 24</strong> &mdash; update manually in browser
+              </div>
+            </div>
+          </div>
+        `,
+        afterHtml: () => `
+          <div class="ep-frame">
+            <div class="ep-stage" style="background:linear-gradient(155deg,#141b29,#09080a); padding:18px; flex-direction:column; gap:10px;">
+              <div class="ep-glass" style="width:90%; padding:12px; border-color:rgba(52,211,153,0.4);">
+                <div style="display:flex; justify-content:space-between; align-items:center; gap:8px;">
+                  <div>
+                    <div style="display:flex; align-items:center; gap:6px;">
+                      <span class="ep-pill cyan">AniList</span>
+                      <span class="ep-pill green">Synced &#10003;</span>
+                    </div>
+                    <div style="font-size:12px; font-weight:700; margin-top:5px;">Jujutsu Kaisen S2 &rarr; Ep 14 / 23</div>
+                    <div style="font-size:10px; color:#a8a2b0;">Auto-scrobbled at 85% &bull; Score synced: 9.5/10</div>
+                  </div>
+                  <button type="button" class="demo-btn" data-demo="toast" data-msg="Undid AniList sync for Ep 14">Undo</button>
+                </div>
+              </div>
+              <div style="width:90%; display:flex; gap:8px;">
+                <div class="ep-glass" style="flex:1; padding:8px 10px; font-size:10px;">
+                  <div style="color:#a8a2b0">Status</div><strong style="color:#6ee7b7">Watching (Live)</strong>
+                </div>
+                <div class="ep-glass" style="flex:1; padding:8px 10px; font-size:10px;">
+                  <div style="color:#a8a2b0">Next Airing</div><strong style="color:#fde68a">Ep 15 &bull; In 2d 6h</strong>
+                </div>
+              </div>
+            </div>
+          </div>
+        `,
+      },
+      {
+        id: 'filler-arcs',
+        num: '10',
+        pillar: 'library',
+        pillarLabel: 'Smart Library & Sync',
+        title: 'Story Arc Grouping & Filler-Skip Mode',
+        subtitle: 'Auto-label Canon / Mixed / Filler episodes and skip filler arcs with one switch.',
+        impact: 'Game Changer',
+        impactKey: 'game',
+        effort: 'Quick Win',
+        effortKey: 'quick',
+        tech: 'Arc & Filler Guide Database • Auto-Next Skip • Hot-Delta Ready',
+        beforeText: 'Long shows (Naruto, One Piece, Bleach) look like an undifferentiated wall of 200+ episodes — forcing you to check filler lists on your phone.',
+        afterText: 'Episodes group into Story Arcs with crisp CANON / MIXED / FILLER pills, and toggling "Skip Fillers" (try clicking it!) jumps straight past fillers.',
+        beforeHtml: () => `
+          <div class="ep-frame" style="padding:14px; background:#0d0b10;">
+            <div style="font-size:11px; font-weight:700; margin-bottom:8px; color:#d4d0db;">Episodes (Season 1)</div>
+            <div style="display:flex; flex-direction:column; gap:6px; font-size:10.5px;">
+              <div style="padding:8px 10px; border-radius:9px; background:#18151b; border:1px solid rgba(255,255,255,0.06); display:flex; justify-content:space-between;"><span><b>098</b> &nbsp;Episode 98</span><span class="mono" style="color:#71717a">23:40</span></div>
+              <div style="padding:8px 10px; border-radius:9px; background:#18151b; border:1px solid rgba(255,255,255,0.06); display:flex; justify-content:space-between;"><span><b>099</b> &nbsp;Episode 99</span><span class="mono" style="color:#71717a">23:40</span></div>
+              <div style="padding:8px 10px; border-radius:9px; background:#18151b; border:1px solid rgba(255,255,255,0.06); display:flex; justify-content:space-between;"><span><b>100</b> &nbsp;Episode 100</span><span class="mono" style="color:#71717a">23:40</span></div>
+              <div style="padding:8px 10px; border-radius:9px; background:#18151b; border:1px solid rgba(255,255,255,0.06); display:flex; justify-content:space-between;"><span><b>101</b> &nbsp;Episode 101</span><span class="mono" style="color:#71717a">23:40</span></div>
+            </div>
+          </div>
+        `,
+        afterHtml: () => `
+          <div class="ep-frame" style="padding:14px; background:#0d0b10;">
+            <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px;">
+              <div style="font-size:10.5px; font-weight:800; color:var(--accent-300); letter-spacing:0.06em; text-transform:uppercase;">Arc: Search for Tsunade</div>
+              <button type="button" class="demo-btn on" data-demo="filler">Skip Fillers: ON</button>
+            </div>
+            <div style="display:flex; flex-direction:column; gap:5.5px; font-size:10px;">
+              <div style="padding:7px 9px; border-radius:9px; background:#18151b; border:1px solid rgba(52,211,153,0.25); display:flex; justify-content:space-between; align-items:center;"><span><b>098</b> &nbsp;Tsunade's Warning</span><span class="ep-pill green">CANON</span></div>
+              <div data-filler-row style="padding:7px 9px; border-radius:9px; background:#141117; border:1px solid rgba(251,113,133,0.2); display:flex; justify-content:space-between; align-items:center; opacity:0.42; transition:opacity 180ms ease;"><span><b>099</b> &nbsp;The Will of Fire Still Burns</span><span class="ep-pill rose">FILLER &bull; Skipped</span></div>
+              <div style="padding:7px 9px; border-radius:9px; background:#18151b; border:1px solid rgba(251,191,36,0.25); display:flex; justify-content:space-between; align-items:center;"><span><b>100</b> &nbsp;Sensei and Student</span><span class="ep-pill amber">MIXED</span></div>
+              <div data-filler-row style="padding:7px 9px; border-radius:9px; background:#141117; border:1px solid rgba(251,113,133,0.2); display:flex; justify-content:space-between; align-items:center; opacity:0.42; transition:opacity 180ms ease;"><span><b>101</b> &nbsp;Gotta See Kakashi's Face!</span><span class="ep-pill rose">FILLER &bull; Skipped</span></div>
+            </div>
+          </div>
+        `,
+      },
+      {
+        id: 'collections',
+        num: '11',
+        pillar: 'library',
+        pillarLabel: 'Smart Library & Sync',
+        title: 'Smart Collections & Cross-Series Watch Queue',
+        subtitle: 'Group franchises into watch-order shelves and queue mixed episodes for marathons.',
+        impact: 'High',
+        impactKey: 'high',
+        effort: 'Quick Win',
+        effortKey: 'quick',
+        tech: 'Dynamic Rule Collections + Persistent Play Queue • Hot-Delta Ready',
+        beforeText: 'Your library is a flat list of Series plus one Favorites tab — movies, OVAs, and sequels scatter alphabetically and you can only auto-play within one series.',
+        afterText: 'Create custom Franchise Collections (e.g. "Fate Watch Order", "Ghibli Nights"), auto-filtered Smart Shelves, and a drag-to-reorder Up-Next Queue across shows.',
+        beforeHtml: () => `
+          <div class="ep-frame" style="padding:14px; background:#0d0b10;">
+            <div style="font-size:11px; font-weight:700; margin-bottom:8px;">All Library (Flat Grid)</div>
+            <div style="display:grid; grid-template-columns:repeat(3,1fr); gap:8px; flex:1;">
+              <div style="border-radius:10px; background:#18151b; border:1px solid rgba(255,255,255,0.07); padding:8px; display:flex; flex-direction:column; justify-content:flex-end;">
+                <div style="font-size:10px; font-weight:700;">Fate/stay night</div><div style="font-size:9px; color:#71717a;">24 eps</div>
+              </div>
+              <div style="border-radius:10px; background:#18151b; border:1px solid rgba(255,255,255,0.07); padding:8px; display:flex; flex-direction:column; justify-content:flex-end;">
+                <div style="font-size:10px; font-weight:700;">Fate/Zero</div><div style="font-size:9px; color:#71717a;">25 eps</div>
+              </div>
+              <div style="border-radius:10px; background:#18151b; border:1px solid rgba(255,255,255,0.07); padding:8px; display:flex; flex-direction:column; justify-content:flex-end;">
+                <div style="font-size:10px; font-weight:700;">Heaven's Feel</div><div style="font-size:9px; color:#71717a;">3 movies</div>
+              </div>
+            </div>
+          </div>
+        `,
+        afterHtml: () => `
+          <div class="ep-frame" style="padding:14px; background:#0d0b10; gap:9px;">
+            <div style="display:flex; justify-content:space-between; align-items:center;">
+              <span style="font-size:11px; font-weight:800;">Collections &amp; Marathon Queue</span>
+              <span class="ep-pill ember">3 Smart Shelves</span>
+            </div>
+            <div style="display:grid; grid-template-columns:1.15fr 0.85fr; gap:8px; flex:1;">
+              <div style="border-radius:12px; background:linear-gradient(135deg,rgba(var(--accent-rgb),0.22),#17131e); border:1px solid rgba(var(--accent-rgb),0.4); padding:10px; display:flex; flex-direction:column; justify-content:space-between;">
+                <span class="ep-pill ember" style="align-self:flex-start;">Franchise Order</span>
+                <div>
+                  <div style="font-size:12.5px; font-weight:800;">Fate Saga Box Set</div>
+                  <div style="font-size:9.5px; color:#d4d0db; margin-top:2px;">1. Zero &rarr; 2. UBW &rarr; 3. Heaven's Feel</div>
+                </div>
+              </div>
+              <div class="ep-glass" style="padding:8px 9px; font-size:9.5px; display:flex; flex-direction:column; gap:5px;">
+                <div style="font-weight:700; color:var(--accent-300);">Up-Next Queue (3)</div>
+                <div style="padding:4px 6px; border-radius:6px; background:rgba(255,255,255,0.06);">1. Dandadan Ep 07</div>
+                <div style="padding:4px 6px; border-radius:6px; background:rgba(255,255,255,0.04);">2. Solo Leveling Ep 12</div>
+                <div style="padding:4px 6px; border-radius:6px; background:rgba(255,255,255,0.04);">3. Spirited Away (4K)</div>
+              </div>
+            </div>
+          </div>
+        `,
+      },
+      {
+        id: 'ep-metadata',
+        num: '12',
+        pillar: 'library',
+        pillarLabel: 'Smart Library & Sync',
+        title: 'Spoiler-Safe Episode Synopses & Franchise Timeline',
+        subtitle: 'Official episode titles, ratings, and spoiler-blurred summaries for unwatched episodes.',
+        impact: 'High',
+        impactKey: 'high',
+        effort: 'Quick Win',
+        effortKey: 'quick',
+        tech: 'TVMaze / Jikan Episode API + Anti-Spoiler Blur • Hot-Delta Ready',
+        beforeText: 'Episode cards only display the parsed file name (`S02E17 - 1080p.mkv`) with zero episode description, air date, or sequel relation links.',
+        afterText: 'Fetches official Episode Titles, ratings, and synopses — automatically blurring summaries and thumbnails of unwatched episodes so twists are never spoiled!',
+        beforeHtml: () => `
+          <div class="ep-frame" style="padding:14px; background:#0d0b10;">
+            <div style="font-size:10.5px; color:#a8a2b0; margin-bottom:8px;">Series Detail &bull; Episode Row</div>
+            <div style="display:flex; gap:10px; padding:10px; border-radius:12px; background:#18151b; border:1px solid rgba(255,255,255,0.07); align-items:center;">
+              <div style="width:92px; height:54px; border-radius:8px; overflow:hidden; flex-shrink:0;">${animeSceneSvg({})}</div>
+              <div>
+                <div style="font-size:11.5px; font-weight:700;">Ep 17 &bull; [SubsPlease] JJK - 41 (1080p)</div>
+                <div class="mono" style="font-size:9.5px; color:#71717a; margin-top:4px;">23:42 &bull; 1080p &bull; Unwatched</div>
+              </div>
+            </div>
+          </div>
+        `,
+        afterHtml: () => `
+          <div class="ep-frame" style="padding:14px; background:#0d0b10;">
+            <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px;">
+              <span style="font-size:10.5px; color:var(--accent-300); font-weight:700;">Anti-Spoiler Shield Active</span>
+              <button type="button" class="demo-btn" data-demo="spoiler">Peek Synopsis</button>
+            </div>
+            <div style="display:flex; gap:10px; padding:10px; border-radius:12px; background:#18151b; border:1px solid rgba(var(--accent-rgb),0.3); align-items:center;">
+              <div style="width:96px; height:58px; border-radius:8px; overflow:hidden; flex-shrink:0; position:relative;">
+                <div data-spoiler-el style="width:100%; height:100%; filter:blur(5px); transition:filter 200ms ease;">${animeSceneSvg({})}</div>
+                <span data-spoiler-badge style="position:absolute; inset:0; display:grid; place-items:center; font-size:8.5px; font-weight:800; background:rgba(0,0,0,0.45); color:#fde68a;">UNWATCHED</span>
+              </div>
+              <div style="min-width:0;">
+                <div style="display:flex; align-items:center; gap:6px;">
+                  <span style="font-size:11.5px; font-weight:800;">17. Thunderclap, Part 2</span>
+                  <span class="ep-pill amber">&#9733; 9.6</span>
+                </div>
+                <div data-spoiler-el style="font-size:9.5px; color:#b7b1c2; margin-top:3px; filter:blur(4px); transition:filter 200ms ease;">
+                  Sukuna unleashes Malevolent Shrine across Shibuya against Mahoraga...
+                </div>
+              </div>
+            </div>
+          </div>
+        `,
+      },
+
+      // ==================== PILLAR 4: SOCIAL, MOBILE & TV ====================
+      {
+        id: 'watch-together',
+        num: '13',
+        pillar: 'social',
+        pillarLabel: 'Social, Mobile & TV',
+        title: 'Watch Together Sync Rooms (Local-File SyncPlay)',
+        subtitle: 'Watch your full-quality local MKVs millisecond-synced with friends + floating reactions.',
+        impact: 'Game Changer',
+        impactKey: 'game',
+        effort: 'Ambitious',
+        effortKey: 'high',
+        tech: 'WebSocket Sync Protocol • Shared Intro-Skip • Emoji Overlay',
+        beforeText: 'Watching with friends requires counting "3-2-1 Play!" on voice chat and constantly re-syncing after pauses, buffering, or intro skips.',
+        afterText: 'Share room code EMBR-4829 — play, pause, seek, and OP/ED skips stay millisecond-locked across everyone, with floating emoji reactions (click them below!).',
+        beforeHtml: () => `
+          <div class="ep-frame">
+            <div class="ep-stage">
+              ${animeSceneSvg({})}
+              <div class="ep-glass" style="position:absolute; bottom:58px; left:12px; padding:7px 10px; font-size:10px; color:#a8a2b0;">
+                Solo Playback &mdash; "Wait what timestamp are you at? 11:42 or 11:48?"
+              </div>
+            </div>
+            <div class="ep-dock">
+              <div class="ep-bar"><div class="ep-bar-fill" style="width:49%"></div></div>
+              <div class="ep-controls"><span class="mono">11:42 / 23:40</span><span>Local Only</span></div>
+            </div>
+          </div>
+        `,
+        afterHtml: () => `
+          <div class="ep-frame">
+            <div class="ep-stage" data-rx-stage>
+              ${animeSceneSvg({})}
+              <div class="ep-glass" style="position:absolute; top:40px; right:12px; padding:8px 10px; width:190px; z-index:10;">
+                <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:6px;">
+                  <span class="mono" style="font-size:10px; font-weight:700; color:var(--accent-300);">ROOM EMBR-4829</span>
+                  <span class="ep-pill green">3 Synced</span>
+                </div>
+                <div style="font-size:9.5px; color:#d4d0db; display:flex; flex-direction:column; gap:2px; margin-bottom:7px;">
+                  <div>&#9679; You <span class="mono" style="color:#6ee7b7; float:right;">Host</span></div>
+                  <div>&#9679; Alex <span class="mono" style="color:#a8a2b0; float:right;">&plusmn;14ms</span></div>
+                  <div>&#9679; Sara <span class="mono" style="color:#a8a2b0; float:right;">&plusmn;22ms</span></div>
+                </div>
+                <div style="display:flex; gap:4px;">
+                  <button type="button" class="demo-btn" data-demo="rx" data-emoji="🔥">🔥</button>
+                  <button type="button" class="demo-btn" data-demo="rx" data-emoji="🤯">🤯</button>
+                  <button type="button" class="demo-btn" data-demo="rx" data-emoji="😭">😭</button>
+                  <button type="button" class="demo-btn" data-demo="rx" data-emoji="👏">👏</button>
+                </div>
+              </div>
+            </div>
+            <div class="ep-dock">
+              <div class="ep-bar"><div class="ep-bar-fill" style="width:49%"></div></div>
+              <div class="ep-controls"><span class="mono">11:42 &bull; Synced</span><span class="ep-pill green">Tap emojis to test!</span></div>
+            </div>
+          </div>
+        `,
+      },
+      {
+        id: 'mobile-remote',
+        num: '14',
+        pillar: 'social',
+        pillarLabel: 'Social, Mobile & TV',
+        title: 'Phone Couch Remote & Wi-Fi Companion Stream',
+        subtitle: 'Scan a QR code to control Ember from bed — or stream your PC library to your phone.',
+        impact: 'Game Changer',
+        impactKey: 'game',
+        effort: 'Medium',
+        effortKey: 'med',
+        tech: 'Built-in Local HTTP MediaServer + Mobile PWA • Zero App Install',
+        beforeText: 'Watching from your couch or bed means walking back to your desk keyboard/mouse every time you want to pause, adjust volume, or skip credits.',
+        afterText: 'Ember already runs a local HTTP media server! Scan a QR code on your phone for an instant zero-install Couch Remote (try tapping the phone buttons!).',
+        beforeHtml: () => `
+          <div class="ep-frame">
+            <div class="ep-stage" style="background:#0d0b10; flex-direction:column; gap:8px; padding:18px; text-align:center;">
+              <div style="font-size:26px; opacity:0.45;">&#9000;</div>
+              <div style="font-size:12px; font-weight:700; color:#d4d0db;">Desktop Keyboard &amp; Mouse Only</div>
+              <div style="font-size:10px; color:#71717a; max-width:240px;">MediaServer is locked to 127.0.0.1 &mdash; unreachable from your phone on the same Wi-Fi.</div>
+            </div>
+          </div>
+        `,
+        afterHtml: () => `
+          <div class="ep-frame" style="background:#0b090e; padding:12px; display:grid; grid-template-columns:1.2fr 0.8fr; gap:10px; align-items:center;">
+            <!-- Paired PC Monitor -->
+            <div style="height:100%; border-radius:11px; overflow:hidden; border:1px solid rgba(255,255,255,0.12); position:relative;">
+              ${animeSceneSvg({})}
+              <div data-remote-status class="ep-glass" style="position:absolute; bottom:10px; left:10px; right:10px; padding:6px 9px; font-size:9.5px; display:flex; justify-content:space-between;">
+                <span data-remote-state style="color:#6ee7b7; font-weight:700;">&#9654; Playing on PC</span>
+                <span data-remote-time class="mono">01:30</span>
+              </div>
+            </div>
+            <!-- Phone Remote Mockup -->
+            <div style="background:#15121a; border:2px solid rgba(255,255,255,0.18); border-radius:18px; padding:10px 9px; display:flex; flex-direction:column; gap:7px; box-shadow:0 16px 32px rgba(0,0,0,0.8); z-index:10;">
+              <div style="display:flex; justify-content:space-between; align-items:center; font-size:8.5px; color:#a8a2b0;">
+                <span class="mono">192.168.1.42</span><span style="color:#34d399">&#9679; Wi-Fi</span>
+              </div>
+              <div style="font-size:10px; font-weight:800; line-height:1.2;">Ember Remote</div>
+              <div style="display:grid; grid-template-columns:1fr 1fr; gap:4px;">
+                <button type="button" class="demo-btn on" data-demo="remote-play">&#9646;&#9646; Pause</button>
+                <button type="button" class="demo-btn" data-demo="remote-skip">Skip OP &raquo;</button>
+              </div>
+              <button type="button" class="demo-btn" data-demo="toast" data-msg="Streaming direct 1080p to Phone over LAN!" style="background:rgba(34,211,238,0.15); border-color:rgba(34,211,238,0.4); color:#a5f3fc;">Stream to Phone</button>
+            </div>
+          </div>
+        `,
+      },
+      {
+        id: 'clip-gif',
+        num: '15',
+        pillar: 'social',
+        pillarLabel: 'Social, Mobile & TV',
+        title: 'Smart Clip & Discord-Ready GIF / MP4 Exporter',
+        subtitle: 'Turn any A–B Loop into a crisp <10 MB Discord clip or GIF with burned-in subtitles.',
+        impact: 'High',
+        impactKey: 'high',
+        effort: 'Quick Win',
+        effortKey: 'quick',
+        tech: 'FFmpeg 2-Pass Auto-Bitrate + Subtitle Burn • Hot-Delta Ready',
+        beforeText: 'You can pin an A–B Loop or snap a single PNG screenshot, but sharing a 10-second fight clip requires opening a separate video editor.',
+        afterText: 'Press C from your A–B Loop to export a sharp MP4 (auto-sized for Discord <10 MB) or smooth WebP/GIF — optionally burning in subtitles & removing watermarks!',
+        beforeHtml: () => `
+          <div class="ep-frame">
+            <div class="ep-stage">
+              ${animeSceneSvg({})}
+              <div class="ep-glass" style="position:absolute; top:42px; left:12px; padding:6px 10px; font-size:9.5px; color:#6ee7b7;">
+                Loop A–B: 14:10 &rarr; 14:22 (playback repeat only)
+              </div>
+            </div>
+            <div class="ep-dock">
+              <div class="ep-bar">
+                <div style="position:absolute; inset:0 auto 0 58%; width:12%; background:#34d399; border-radius:99px;"></div>
+              </div>
+              <div class="ep-controls"><span class="mono">14:16 / 23:40</span><span>PNG Screenshot Only</span></div>
+            </div>
+          </div>
+        `,
+        afterHtml: () => `
+          <div class="ep-frame">
+            <div class="ep-stage">
+              ${animeSceneSvg({})}
+              <div class="ep-glass" style="position:absolute; top:40px; right:12px; width:222px; padding:10px 11px; font-size:9.5px; z-index:10;">
+                <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:6px;">
+                  <strong style="font-size:10.5px;">Clip Exporter (12.0s)</strong>
+                  <span class="ep-pill ember">7.8 MB</span>
+                </div>
+                <div style="display:flex; gap:4px; margin-bottom:6px;">
+                  <span class="ep-pill green">Discord &lt;10MB</span>
+                  <span class="ep-pill violet">Burn Subs</span>
+                </div>
+                <button type="button" class="demo-btn on" style="width:100%; padding:6px;" data-demo="toast" data-msg="Exported 12s MP4 (7.8 MB) & copied file to clipboard!">Export &amp; Copy to Clipboard</button>
+              </div>
+            </div>
+            <div class="ep-dock">
+              <div class="ep-bar">
+                <div style="position:absolute; inset:-2px auto -2px 58%; width:12%; background:rgba(var(--accent-rgb),0.55); border:1.5px solid var(--accent-400); border-radius:4px;"></div>
+              </div>
+              <div class="ep-controls"><span class="mono">Clip: 14:10 &ndash; 14:22</span><span class="ep-pill ember">Press C to Clip</span></div>
+            </div>
+          </div>
+        `,
+      },
+      {
+        id: 'heatmap-tv',
+        num: '16',
+        pillar: 'social',
+        pillarLabel: 'Social, Mobile & TV',
+        title: '365-Day Watch Heatmap + Gamepad TV Mode',
+        subtitle: 'Year-in-review watch heatmap, studio stats, and instant Xbox/PS5 controller support.',
+        impact: 'High',
+        impactKey: 'high',
+        effort: 'Medium',
+        effortKey: 'med',
+        tech: 'HTML5 Gamepad API + Annual Analytics • Hot-Delta Ready',
+        beforeText: 'Watch Stats only displays the last 14 days of bars, and plugging in a controller on a living-room TV gives zero navigation support.',
+        afterText: 'Adds a 365-day glowing Ember Watch Heatmap, Yearly Wrapped card, and automatic 10-Foot Controller Mode (D-pad browse, bumpers skip OP/ED) on gamepad input!',
+        beforeHtml: () => `
+          <div class="ep-frame" style="padding:14px; background:#0d0b10;">
+            <div style="font-size:11px; font-weight:700; margin-bottom:10px; color:#d4d0db;">Last 14 Days Activity</div>
+            <div style="display:flex; align-items:flex-end; gap:5px; height:90px; padding:8px; background:#151219; border-radius:10px;">
+              ${[18,35,12,62,48,20,75,40,15,52,85,30,60,44].map(h => `<div style="flex:1; height:${h}%; background:rgba(249,93,22,0.55); border-radius:3px 3px 0 0;"></div>`).join('')}
+            </div>
+            <div style="font-size:9.5px; color:#71717a; margin-top:8px;">14-day window only &bull; Mouse/Keyboard navigation only</div>
+          </div>
+        `,
+        afterHtml: () => `
+          <div class="ep-frame" style="padding:13px; background:#0d0b10; justify-content:space-between;">
+            <div>
+              <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:6px;">
+                <span style="font-size:10.5px; font-weight:800;">365-Day Cinema Heatmap</span>
+                <span class="ep-pill ember">418 hrs &bull; 21d Streak</span>
+              </div>
+              <div class="hm-grid">
+                ${Array.from({length: 110}, (_, i) => {
+                  const v = (i * 37 + (i % 7) * 13) % 11;
+                  const cls = v > 8 ? 'hm-4' : v > 6 ? 'hm-3' : v > 4 ? 'hm-2' : v > 2 ? 'hm-1' : '';
+                  return `<div class="hm-cell ${cls}"></div>`;
+                }).join('')}
+              </div>
+            </div>
+            <div class="ep-glass" style="padding:7px 10px; display:flex; align-items:center; justify-content:space-between; border-color:rgba(var(--accent-rgb),0.45);">
+              <span style="font-size:10px; font-weight:700;">&#127918; Gamepad TV Mode Detected</span>
+              <span class="mono" style="font-size:9px; color:var(--accent-300);">A Play &bull; RB Skip OP &bull; B Back</span>
+            </div>
+          </div>
+        `,
+      },
+    ];
+
+    /* =========================================================================
+       STATE MANAGEMENT & PERSISTENCE
+       ========================================================================= */
+    const STORAGE_KEY = 'ember_roadmap_picks_v1';
+    let selectedIds = new Set();
+    try {
+      const saved = JSON.parse(localStorage.getItem(STORAGE_KEY) || '[]');
+      if (Array.isArray(saved)) saved.forEach(id => selectedIds.add(id));
+    } catch {}
+
+    let globalMode = 'wipe'; // 'wipe' | 'toggle' | 'split'
+    let activePillar = 'all';
+    let onlyGameChangers = false;
+    let onlyPicked = false;
+    let searchQuery = '';
+    const cardModes = {}; // per-card override
+    const cardSplits = {}; // per-card wipe %
+
+    const gridEl = document.getElementById('showcaseGrid');
+    const planCountEl = document.getElementById('planCount');
+    const heroSelectedStat = document.getElementById('heroSelectedStat');
+    const planDialog = document.getElementById('planDialog');
+    const zoomDialog = document.getElementById('zoomDialog');
+    const toastEl = document.getElementById('toast');
+    let toastTimer = null;
+
+    function showToast(msg) {
+      toastEl.textContent = msg;
+      toastEl.classList.add('show');
+      clearTimeout(toastTimer);
+      toastTimer = setTimeout(() => toastEl.classList.remove('show'), 2600);
+    }
+
+    function savePicks() {
+      try {
+        localStorage.setItem(STORAGE_KEY, JSON.stringify([...selectedIds]));
+      } catch {}
+      planCountEl.textContent = String(selectedIds.size);
+      heroSelectedStat.textContent = String(selectedIds.size);
+    }
+
+    function togglePick(id) {
+      if (selectedIds.has(id)) {
+        selectedIds.delete(id);
+      } else {
+        selectedIds.add(id);
+      }
+      savePicks();
+      const card = document.querySelector(`.feature-card[data-id="${id}"]`);
+      if (card) {
+        const isOn = selectedIds.has(id);
+        card.classList.toggle('selected', isOn);
+        const btn = card.querySelector('.pick-btn');
+        if (btn) {
+          btn.setAttribute('aria-pressed', String(isOn));
+          btn.innerHTML = isOn ? '&#10003; Picked' : '+ Pick';
+        }
+      }
+      if (onlyPicked) renderGrid();
+    }
+
+    function buildCompareStageHtml(feat, mode, splitPct) {
+      return `
+        <div class="compare-stage" data-feat="${feat.id}" data-mode="${mode}" data-showing="after" style="--split:${splitPct}%">
+          <div class="layer-after">
+            <span class="state-tag after">AFTER &bull; NEW</span>
+            ${feat.afterHtml()}
+          </div>
+          <div class="layer-before">
+            <span class="state-tag before">BEFORE &bull; v2.5.0</span>
+            ${feat.beforeHtml()}
+          </div>
+          <div class="toggle-switch" role="group" aria-label="Switch Before or After">
+            <button type="button" data-show="before">Before (v2.5.0)</button>
+            <button type="button" data-show="after" class="active-after">After (New)</button>
+          </div>
+          <div class="wipe-handle" role="slider" tabindex="0" aria-label="Comparison wipe position for ${feat.title}" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${Math.round(splitPct)}">
+            <div class="wipe-hit"></div>
+            <div class="wipe-knob" aria-hidden="true">&#9664;&#9654;</div>
+          </div>
+        </div>
+      `;
+    }
+
+    function renderGrid() {
+      const q = searchQuery.trim().toLowerCase();
+      const list = FEATURES.filter(f => {
+        if (activePillar !== 'all' && f.pillar !== activePillar) return false;
+        if (onlyGameChangers && f.impactKey !== 'game') return false;
+        if (onlyPicked && !selectedIds.has(f.id)) return false;
+        if (q) {
+          const hay = `${f.num} ${f.title} ${f.subtitle} ${f.pillarLabel} ${f.tech} ${f.beforeText} ${f.afterText}`.toLowerCase();
+          if (!hay.includes(q)) return false;
+        }
+        return true;
+      });
+
+      gridEl.classList.toggle('mode-split', globalMode === 'split');
+
+      if (list.length === 0) {
+        gridEl.innerHTML = `<div class="empty-msg">No concepts match your current filters. Clear search or switch category tabs.</div>`;
+        return;
+      }
+
+      gridEl.innerHTML = list.map(f => {
+        const picked = selectedIds.has(f.id);
+        const mode = cardModes[f.id] || globalMode;
+        const splitPct = cardSplits[f.id] ?? 46;
+        return `
+          <article class="feature-card ${picked ? 'selected' : ''}" data-id="${f.id}">
+            <div class="card-head">
+              <div>
+                <div class="card-meta">
+                  <span class="num-pill">#${f.num}</span>
+                  <span class="tag-pill">${f.pillarLabel}</span>
+                  <span class="tag-pill impact-${f.impactKey}">${f.impact}</span>
+                  ${f.effortKey === 'quick' ? `<span class="tag-pill effort-quick">${f.effort}</span>` : `<span class="tag-pill">${f.effort}</span>`}
+                </div>
+                <h2 class="card-title">${f.title}</h2>
+                <p class="card-sub">${f.subtitle}</p>
+              </div>
+              <div class="card-head-actions">
+                <button type="button" class="pick-btn" data-pick="${f.id}" aria-pressed="${picked}">
+                  ${picked ? '&#10003; Picked' : '+ Pick'}
+                </button>
+                <button type="button" class="icon-btn" data-zoom="${f.id}" title="Expand Theater Comparison" aria-label="Expand ${f.title} comparison">
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7"/></svg>
+                </button>
+              </div>
+            </div>
+
+            <div class="stage-wrap">
+              <div class="stage-toolbar">
+                <span class="stage-hint">
+                  ${mode === 'wipe' ? '&#8596; Drag divider to compare' : mode === 'toggle' ? '&#8644; Flip Before / After' : '&#9703; Side-by-Side view'}
+                </span>
+                <div class="stage-mini-modes" role="group" aria-label="Card comparison mode">
+                  <button type="button" class="mini-mode-btn" data-card-mode="wipe" data-target="${f.id}" aria-pressed="${mode === 'wipe'}">Wipe</button>
+                  <button type="button" class="mini-mode-btn" data-card-mode="toggle" data-target="${f.id}" aria-pressed="${mode === 'toggle'}">Toggle</button>
+                  <button type="button" class="mini-mode-btn" data-card-mode="split" data-target="${f.id}" aria-pressed="${mode === 'split'}">Split</button>
+                </div>
+              </div>
+              ${buildCompareStageHtml(f, mode, splitPct)}
+            </div>
+
+            <div class="ba-summary">
+              <div class="ba-box before-box">
+                <div class="ba-box-lbl"><span>&#9675;</span> Before (v2.5.0)</div>
+                <div>${f.beforeText}</div>
+              </div>
+              <div class="ba-box after-box">
+                <div class="ba-box-lbl"><span>&#10022;</span> After Feature</div>
+                <div>${f.afterText}</div>
+              </div>
+            </div>
+
+            <div class="tech-foot">
+              <span>${f.tech}</span>
+            </div>
+          </article>
+        `;
+      }).join('');
+
+      wireAllStages(gridEl);
+    }
+
+    /* =========================================================================
+       WIPE SLIDER + TOGGLE + LIVE MINI-DEMOS INTERACTION ENGINE
+       ========================================================================= */
+    function wireAllStages(root) {
+      root.querySelectorAll('.compare-stage').forEach(stage => {
+        const featId = stage.dataset.feat;
+        const handle = stage.querySelector('.wipe-handle');
+
+        const setSplit = (pct) => {
+          const clamped = Math.max(4, Math.min(96, pct));
+          stage.style.setProperty('--split', `${clamped}%`);
+          if (featId) cardSplits[featId] = clamped;
+          if (handle) handle.setAttribute('aria-valuenow', String(Math.round(clamped)));
+        };
+
+        const pointerMoveTo = (clientX) => {
+          const rect = stage.getBoundingClientRect();
+          const pct = ((clientX - rect.left) / rect.width) * 100;
+          setSplit(pct);
+        };
+
+        const startDrag = (e) => {
+          if (stage.dataset.mode !== 'wipe') return;
+          if (e.target.closest('.demo-btn, .dict-word, .toggle-switch')) return;
+          stage.classList.add('dragging');
+          pointerMoveTo(e.clientX);
+          const onMove = (ev) => pointerMoveTo(ev.clientX);
+          const onUp = () => {
+            stage.classList.remove('dragging');
+            window.removeEventListener('pointermove', onMove);
+            window.removeEventListener('pointerup', onUp);
+          };
+          window.addEventListener('pointermove', onMove);
+          window.addEventListener('pointerup', onUp);
+        };
+
+        stage.addEventListener('pointerdown', startDrag);
+
+        if (handle) {
+          handle.addEventListener('keydown', (e) => {
+            const cur = parseFloat(stage.style.getPropertyValue('--split')) || 46;
+            if (e.key === 'ArrowLeft') { e.preventDefault(); setSplit(cur - 5); }
+            if (e.key === 'ArrowRight') { e.preventDefault(); setSplit(cur + 5); }
+          });
+        }
+
+        // Toggle Before / After buttons
+        stage.querySelectorAll('.toggle-switch button').forEach(btn => {
+          btn.addEventListener('click', (e) => {
+            e.stopPropagation();
+            const show = btn.dataset.show;
+            stage.dataset.showing = show;
+            stage.querySelectorAll('.toggle-switch button').forEach(b => {
+              b.className = '';
+              if (b.dataset.show === show) {
+                b.className = show === 'before' ? 'active-before' : 'active-after';
+              }
+            });
+          });
+        });
+
+        // Interactive Mini-Demos INSIDE the After Screens!
+        // 1) Anime4K mode buttons
+        stage.querySelectorAll('[data-demo="a4k"]').forEach(btn => {
+          btn.addEventListener('click', (e) => {
+            e.stopPropagation();
+            stage.querySelectorAll('[data-demo="a4k"]').forEach(b => b.classList.remove('on'));
+            btn.classList.add('on');
+            const out = stage.querySelector('[data-a4k-readout]');
+            if (out) {
+              out.textContent = btn.dataset.val === 'fast'
+                ? 'Mode: Fast Restore • Edge Gain +1.2 • GPU 0.6ms'
+                : 'Mode: HQ 4K • Edge Gain +1.8 • GPU 1.4ms';
+            }
+          });
+        });
+
+        // 2) Interactive Dictionary Words (#06)
+        stage.querySelectorAll('[data-demo="word"]').forEach(w => {
+          w.addEventListener('click', (e) => {
+            e.stopPropagation();
+            stage.querySelectorAll('[data-demo="word"]').forEach(x => x.classList.remove('active'));
+            w.classList.add('active');
+            const t = stage.querySelector('[data-dict-term]');
+            const r = stage.querySelector('[data-dict-read]');
+            const d = stage.querySelector('[data-dict-def]');
+            if (t) t.textContent = w.dataset.term;
+            if (r) r.textContent = w.dataset.read;
+            if (d) d.textContent = w.dataset.def;
+          });
+        });
+
+        stage.querySelectorAll('[data-demo="anki"]').forEach(btn => {
+          btn.addEventListener('click', (e) => {
+            e.stopPropagation();
+            const term = stage.querySelector('[data-dict-term]')?.textContent || 'Word';
+            btn.textContent = 'Saved ✓';
+            showToast(`Added "${term}" + screenshot to Anki flashcard deck!`);
+          });
+        });
+
+        // 3) Online Sub Download buttons (#07)
+        stage.querySelectorAll('[data-demo="subdl"]').forEach(btn => {
+          btn.addEventListener('click', (e) => {
+            e.stopPropagation();
+            stage.querySelectorAll('[data-demo="subdl"]').forEach(b => { b.classList.remove('on'); b.textContent = 'Load'; });
+            btn.classList.add('on');
+            btn.textContent = 'Applied ✓';
+            showToast('Downloaded & synced subtitle file right beside the episode!');
+          });
+        });
+
+        // 4) Dialogue Search Jump (#08)
+        stage.querySelectorAll('[data-demo="jump"]').forEach(btn => {
+          btn.addEventListener('click', (e) => {
+            e.stopPropagation();
+            stage.querySelectorAll('[data-demo="jump"]').forEach(b => b.classList.remove('on'));
+            btn.classList.add('on');
+            const pct = btn.dataset.pct;
+            const fill = stage.querySelector('[data-jump-fill]');
+            const tm = stage.querySelector('[data-jump-time]');
+            if (fill) fill.style.width = `${pct}%`;
+            if (tm) tm.textContent = pct === '24' ? '05:44 / 23:40' : '15:52 / 23:40';
+          });
+        });
+
+        // 5) Filler-Skip Toggle (#10)
+        stage.querySelectorAll('[data-demo="filler"]').forEach(btn => {
+          btn.addEventListener('click', (e) => {
+            e.stopPropagation();
+            const isOn = btn.classList.toggle('on');
+            btn.textContent = isOn ? 'Skip Fillers: ON' : 'Skip Fillers: OFF';
+            stage.querySelectorAll('[data-filler-row]').forEach(row => {
+              row.style.opacity = isOn ? '0.42' : '1';
+              const pill = row.querySelector('.ep-pill');
+              if (pill) pill.textContent = isOn ? 'FILLER • Skipped' : 'FILLER';
+            });
+          });
+        });
+
+        // 6) Anti-Spoiler Peek (#12)
+        stage.querySelectorAll('[data-demo="spoiler"]').forEach(btn => {
+          btn.addEventListener('click', (e) => {
+            e.stopPropagation();
+            const peeked = btn.classList.toggle('on');
+            btn.textContent = peeked ? 'Hide Spoilers' : 'Peek Synopsis';
+            stage.querySelectorAll('[data-spoiler-el]').forEach(el => {
+              el.style.filter = peeked ? 'none' : 'blur(4.5px)';
+            });
+            const badge = stage.querySelector('[data-spoiler-badge]');
+            if (badge) badge.style.display = peeked ? 'none' : 'grid';
+          });
+        });
+
+        // 7) Watch Together Floating Emoji Reactions (#13)
+        stage.querySelectorAll('[data-demo="rx"]').forEach(btn => {
+          btn.addEventListener('click', (e) => {
+            e.stopPropagation();
+            const rxStage = stage.querySelector('[data-rx-stage]');
+            if (!rxStage) return;
+            const el = document.createElement('span');
+            el.className = 'rx-float';
+            el.textContent = btn.dataset.emoji;
+            el.style.left = `${22 + Math.random() * 44}%`;
+            el.style.bottom = '54px';
+            rxStage.appendChild(el);
+            setTimeout(() => el.remove(), 1250);
+          });
+        });
+
+        // 8) Phone Remote Controls (#14)
+        stage.querySelectorAll('[data-demo="remote-play"]').forEach(btn => {
+          btn.addEventListener('click', (e) => {
+            e.stopPropagation();
+            const paused = btn.dataset.paused === '1';
+            btn.dataset.paused = paused ? '0' : '1';
+            btn.innerHTML = paused ? '&#9646;&#9646; Pause' : '&#9654; Play';
+            const st = stage.querySelector('[data-remote-state]');
+            if (st) {
+              st.textContent = paused ? '▶ Playing on PC' : '❚❚ Paused from Phone';
+              st.style.color = paused ? '#6ee7b7' : '#fde68a';
+            }
+          });
+        });
+        stage.querySelectorAll('[data-demo="remote-skip"]').forEach(btn => {
+          btn.addEventListener('click', (e) => {
+            e.stopPropagation();
+            const tm = stage.querySelector('[data-remote-time]');
+            if (tm) tm.textContent = '03:00 (OP Skipped)';
+            showToast('Skipped OP on PC remotely from phone!');
+          });
+        });
+
+        // Generic Demo Toast
+        stage.querySelectorAll('[data-demo="toast"]').forEach(btn => {
+          btn.addEventListener('click', (e) => {
+            e.stopPropagation();
+            showToast(btn.dataset.msg || 'Action triggered!');
+          });
+        });
+      });
+    }
+
+    /* =========================================================================
+       GLOBAL EVENT WIRING
+       ========================================================================= */
+    // Delegate Pick, Card-Mode, and Zoom clicks on Grid
+    gridEl.addEventListener('click', (e) => {
+      const pickBtn = e.target.closest('[data-pick]');
+      if (pickBtn) {
+        togglePick(pickBtn.dataset.pick);
+        return;
+      }
+
+      const modeBtn = e.target.closest('[data-card-mode]');
+      if (modeBtn) {
+        const id = modeBtn.dataset.target;
+        const m = modeBtn.dataset.cardMode;
+        cardModes[id] = m;
+        const card = gridEl.querySelector(`.feature-card[data-id="${id}"]`);
+        if (card) {
+          const stage = card.querySelector('.compare-stage');
+          stage.dataset.mode = m;
+          card.querySelectorAll('[data-card-mode]').forEach(b =>
+            b.setAttribute('aria-pressed', String(b.dataset.cardMode === m))
+          );
+          const hint = card.querySelector('.stage-hint');
+          if (hint) {
+            hint.innerHTML = m === 'wipe'
+              ? '&#8596; Drag divider to compare'
+              : m === 'toggle'
+              ? '&#8644; Flip Before / After'
+              : '&#9703; Side-by-Side view';
+          }
+        }
+        return;
+      }
+
+      const zoomBtn = e.target.closest('[data-zoom]');
+      if (zoomBtn) {
+        openZoomModal(zoomBtn.dataset.zoom);
+      }
+    });
+
+    // Global Mode Buttons
+    document.querySelectorAll('[data-global-mode]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        globalMode = btn.dataset.globalMode;
+        for (const k of Object.keys(cardModes)) delete cardModes[k];
+        document.querySelectorAll('[data-global-mode]').forEach(b =>
+          b.setAttribute('aria-pressed', String(b === btn))
+        );
+        renderGrid();
+      });
+    });
+
+    // Theme Swatches
+    document.querySelectorAll('[data-set-theme]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        document.documentElement.dataset.theme = btn.dataset.setTheme;
+        document.querySelectorAll('[data-set-theme]').forEach(b =>
+          b.setAttribute('aria-pressed', String(b === btn))
+        );
+      });
+    });
+
+    // Accessible Pillar Tabs
+    const pillarTabs = [...document.querySelectorAll('.pillar-tab')];
+    pillarTabs.forEach((tab, idx) => {
+      tab.addEventListener('click', () => {
+        activePillar = tab.dataset.pillar;
+        pillarTabs.forEach(t => t.setAttribute('aria-selected', String(t === tab)));
+        renderGrid();
+      });
+      tab.addEventListener('keydown', (e) => {
+        if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') {
+          e.preventDefault();
+          const next = pillarTabs[(idx + (e.key === 'ArrowRight' ? 1 : -1) + pillarTabs.length) % pillarTabs.length];
+          next.focus();
+          next.click();
+        }
+      });
+    });
+
+    // Chips & Search
+    document.getElementById('filterGameChangers').addEventListener('click', (e) => {
+      onlyGameChangers = !onlyGameChangers;
+      e.currentTarget.setAttribute('aria-pressed', String(onlyGameChangers));
+      renderGrid();
+    });
+    document.getElementById('filterPicked').addEventListener('click', (e) => {
+      onlyPicked = !onlyPicked;
+      e.currentTarget.setAttribute('aria-pressed', String(onlyPicked));
+      renderGrid();
+    });
+    const searchInput = document.getElementById('searchInput');
+    searchInput.addEventListener('input', () => {
+      searchQuery = searchInput.value;
+      renderGrid();
+    });
+    window.addEventListener('keydown', (e) => {
+      if (e.key === '/' && document.activeElement !== searchInput && !planDialog.open && !zoomDialog.open) {
+        e.preventDefault();
+        searchInput.focus();
+      }
+    });
+
+    // Quick Presets
+    document.querySelectorAll('[data-preset]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const p = btn.dataset.preset;
+        if (p === 'clear') {
+          selectedIds.clear();
+          showToast('Cleared all picks.');
+        } else if (p === 'anime-god') {
+          ['anime4k', 'libass', 'filler-arcs', 'anilist-sync', 'online-subs'].forEach(id => selectedIds.add(id));
+          showToast('Added 5 Anime God-Tier picks to your shortlist!');
+        } else if (p === 'quick-wins') {
+          ['dual-subs', 'online-subs', 'sub-search', 'filler-arcs', 'clip-gif'].forEach(id => selectedIds.add(id));
+          showToast('Added 5 Fast Hot-Patch wins to your shortlist!');
+        }
+        savePicks();
+        renderGrid();
+      });
+    });
+
+    /* =========================================================================
+       SHORTLIST BUILD PLAN MODAL & THEATER ZOOM MODAL
+       ========================================================================= */
+    function buildPromptText() {
+      const picks = FEATURES.filter(f => selectedIds.has(f.id));
+      if (picks.length === 0) return '';
+      const lines = [
+        `Let's build these ${picks.length} features for Ember Player's next release (shipped with Hot-Delta patch):`,
+        '',
+        ...picks.map(f => `- #${f.num} ${f.title} (${f.pillarLabel})`),
+      ];
+      return lines.join('\n');
+    }
+
+    function renderPlanModal() {
+      const body = document.getElementById('planDialogBody');
+      const picks = FEATURES.filter(f => selectedIds.has(f.id));
+      if (picks.length === 0) {
+        body.innerHTML = `
+          <div style="text-align:center; padding:32px 12px; color:var(--ink-2);">
+            <div style="font-size:15px; font-weight:700; color:#fff; margin-bottom:6px;">No features picked yet</div>
+            <div style="font-size:13px;">Click <strong>+ Pick</strong> on any Before / After card to assemble your dream next release.</div>
+          </div>
+        `;
+        return;
+      }
+
+      body.innerHTML = `
+        <div style="display:flex; flex-direction:column; gap:8px;">
+          ${picks.map(f => `
+            <div style="display:flex; align-items:center; justify-content:space-between; gap:12px; padding:10px 14px; border-radius:12px; background:var(--s850); border:1px solid var(--border);">
+              <div>
+                <div style="display:flex; align-items:center; gap:7px;">
+                  <span class="num-pill">#${f.num}</span>
+                  <strong style="font-size:13.5px;">${f.title}</strong>
+                  <span class="tag-pill">${f.effort}</span>
+                </div>
+                <div style="font-size:11.5px; color:var(--ink-2); margin-top:3px;">${f.subtitle}</div>
+              </div>
+              <button type="button" class="icon-btn" data-remove-pick="${f.id}" aria-label="Remove ${f.title}">&#10005;</button>
+            </div>
+          `).join('')}
+        </div>
+        <div style="margin-top:16px; font-size:11.5px; font-weight:700; color:var(--ink-2); text-transform:uppercase; letter-spacing:0.08em;">Ready-to-Send Build Prompt</div>
+        <pre class="prompt-pre" id="promptPreview">${buildPromptText().replace(/</g, '&lt;')}</pre>
+      `;
+
+      body.querySelectorAll('[data-remove-pick]').forEach(btn => {
+        btn.addEventListener('click', () => {
+          togglePick(btn.dataset.removePick);
+          renderPlanModal();
+        });
+      });
+    }
+
+    document.getElementById('openPlanBtn').addEventListener('click', () => {
+      renderPlanModal();
+      planDialog.showModal();
+    });
+    document.getElementById('closePlanBtn').addEventListener('click', () => planDialog.close());
+    document.getElementById('closePlanFootBtn').addEventListener('click', () => planDialog.close());
+    document.getElementById('clearPlanModalBtn').addEventListener('click', () => {
+      selectedIds.clear();
+      savePicks();
+      renderGrid();
+      renderPlanModal();
+    });
+    document.getElementById('copyPromptBtn').addEventListener('click', async () => {
+      const txt = buildPromptText();
+      if (!txt) {
+        showToast('Pick at least one feature first!');
+        return;
+      }
+      try {
+        await navigator.clipboard.writeText(txt);
+        showToast('Copied build prompt! Paste it in chat to start building.');
+      } catch {
+        showToast('Select and copy the prompt box above.');
+      }
+    });
+
+    // Backdrop click light-dismiss fallback for browsers without closedby="any"
+    [planDialog, zoomDialog].forEach(dlg => {
+      dlg.addEventListener('click', (e) => {
+        if (e.target === dlg) dlg.close();
+      });
+    });
+
+    let zoomedFeatId = null;
+    function openZoomModal(id) {
+      const feat = FEATURES.find(f => f.id === id);
+      if (!feat) return;
+      zoomedFeatId = id;
+      document.getElementById('zoomDialogTitle').textContent = `#${feat.num} ${feat.title}`;
+      document.getElementById('zoomDialogSub').textContent = feat.subtitle;
+      const zPick = document.getElementById('zoomPickBtn');
+      const syncZoomPick = () => {
+        const isOn = selectedIds.has(id);
+        zPick.setAttribute('aria-pressed', String(isOn));
+        zPick.innerHTML = isOn ? '&#10003; Picked for Next Update' : '+ Add to Next Update';
+      };
+      syncZoomPick();
+      zPick.onclick = () => {
+        togglePick(id);
+        syncZoomPick();
+      };
+
+      const body = document.getElementById('zoomDialogBody');
+      body.innerHTML = `
+        ${buildCompareStageHtml(feat, 'split', 50)}
+        <div class="ba-summary" style="padding:16px 0 0;">
+          <div class="ba-box before-box">
+            <div class="ba-box-lbl"><span>&#9675;</span> Before (v2.5.0)</div>
+            <div>${feat.beforeText}</div>
+          </div>
+          <div class="ba-box after-box">
+            <div class="ba-box-lbl"><span>&#10022;</span> After Feature</div>
+            <div>${feat.afterText}</div>
+          </div>
+        </div>
+        <div class="mono" style="margin-top:12px; font-size:11.5px; color:var(--ink-3);">Technical Architecture: ${feat.tech}</div>
+      `;
+      wireAllStages(body);
+      zoomDialog.showModal();
+    }
+    document.getElementById('closeZoomBtn').addEventListener('click', () => zoomDialog.close());
+
+    // Initial Boot
+    savePicks();
+    renderGrid();
+  </script>
+</body>
+</html>
