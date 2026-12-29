@@ -51,6 +51,7 @@ const FALLBACK_SETTINGS: AppSettings = {
   },
   audioPreset: 'flat',
   audioEq: [0, 0, 0, 0, 0, 0],
+  dialogueBoost: false,
   videoPreset: 'original',
   videoFilters: {
     brightness: 100,
@@ -64,7 +65,7 @@ const FALLBACK_SETTINGS: AppSettings = {
 
 export const App: React.FC = () => {
   const [serverPort, setServerPort] = useState(0);
-  const [appVersion, setAppVersion] = useState('2.4.0');
+  const [appVersion, setAppVersion] = useState('2.5.0');
   const [seriesList, setSeriesList] = useState<Series[]>([]);
   const [watchHistory, setWatchHistory] = useState<WatchHistoryDay[]>([]);
   const [fileHealth, setFileHealth] = useState<Record<string, SeriesFileHealth>>({});

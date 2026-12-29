@@ -132,6 +132,18 @@ if (target.liveVersion) {
 
 if (target.root !== BUNDLED_ROOT) {
   try {
+    // Allow hot-patched code in app-live to resolve both unpacked and asar-bundled modules
+    // eslint-disable-next-line @typescript-eslint/no-var-requires
+    const NodeModule = require('module');
+    const extraPaths = [
+      path.join(BUNDLED_ROOT, 'node_modules'),
+      bundledNodeModules,
+    ].filter(Boolean);
+    for (const p of extraPaths) {
+      if (Array.isArray(NodeModule.globalPaths) && !NodeModule.globalPaths.includes(p)) {
+        NodeModule.globalPaths.push(p);
+      }
+    }
     // eslint-disable-next-line @typescript-eslint/no-var-requires
     require(path.join(target.root, 'dist-electron', 'main.js'));
   } catch (err) {

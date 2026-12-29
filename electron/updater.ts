@@ -398,7 +398,20 @@ export async function downloadAndInstallUpdate(
   // =========================================================================
   if (tryHotDelta && options?.patchUrl && options?.manifestUrl) {
     const patchName = 'ember-player-hot-patch.zip';
-    const patchPart = path.join(app.getPath('temp'), `${patchName}.${Date.now()}.part`);
+    const patchZipPath = path.join(
+      app.getPath('temp'),
+      `ember-player-hot-patch-${Date.now()}.zip`
+    );
+    const patchPart = `${patchZipPath}.part`;
+    const cleanupPatchFiles = () => {
+      for (const p of [patchPart, patchZipPath]) {
+        try {
+          if (fs.existsSync(p)) fs.unlinkSync(p);
+        } catch {
+          // ignore
+        }
+      }
+    };
     try {
       onProgress?.(
         5,
@@ -423,6 +436,9 @@ export async function downloadAndInstallUpdate(
         options.controller
       );
 
+      // Rename atomically to .zip so both tar.exe and PowerShell Expand-Archive accept it
+      fs.renameSync(patchPart, patchZipPath);
+
       onProgress?.(
         82,
         'Verifying SHA-256 checksums & patching changed files...',
@@ -433,18 +449,14 @@ export async function downloadAndInstallUpdate(
       );
 
       const applied = await applyHotDeltaPatch({
-        zipPath: patchPart,
+        zipPath: patchZipPath,
         remoteManifest,
         currentRootDir: getActiveAppRoot(),
         bundledNodeModulesDir: process.env.EMBER_BUNDLED_NODE_MODULES || '',
         liveDir: resolveHotLiveDir(),
       });
 
-      try {
-        if (fs.existsSync(patchPart)) fs.unlinkSync(patchPart);
-      } catch {
-        // ignore
-      }
+      cleanupPatchFiles();
 
       onProgress?.(
         100,
@@ -466,11 +478,7 @@ export async function downloadAndInstallUpdate(
       }, 900);
       return;
     } catch (err: any) {
-      try {
-        if (fs.existsSync(patchPart)) fs.unlinkSync(patchPart);
-      } catch {
-        // ignore
-      }
+      cleanupPatchFiles();
       if (err instanceof UpdateCancelledError || options.controller?.cancelled) {
         throw new UpdateCancelledError();
       }

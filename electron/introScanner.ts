@@ -701,8 +701,9 @@ function evaluateFineDiagonal(
   const finalizeRun = () => {
     if (runStart === -1 || lastHit === -1) return;
 
-    // Adaptive boundary sharpening using the 80th-percentile similarity of this run
-    // (immune to weak post-OP dialogue tails dragging down a median!)
+    // Adaptive boundary sharpening via 85th-percentile threshold + Kadane maximum subarray:
+    // cleanly strips pre/post dialogue tails (even with lucky 2s blips!) while bridging
+    // real mid-OP voiceovers or quiet breaks.
     const rawLen = lastHit - runStart + 1;
     let edgeThresh = frameThresh;
     if (rawLen >= 40) {
@@ -712,30 +713,40 @@ function evaluateFineDiagonal(
       }
       if (coreSims.length >= 15) {
         coreSims.sort((a, b) => a - b);
-        const coreP80 = coreSims[Math.floor(coreSims.length * 0.8)];
-        edgeThresh = Math.max(frameThresh, bg.mean + (coreP80 - bg.mean) * 0.56);
+        const coreP85 = coreSims[Math.floor(coreSims.length * 0.85)];
+        edgeThresh = Math.max(frameThresh, bg.mean + (coreP85 - bg.mean) * 0.58);
       }
     }
 
     const isEdgeHit = (k: number): number => (actives[k] && sims[k] >= edgeThresh ? 1 : 0);
 
-    let trimmedStart = runStart;
-    let trimmedEnd = lastHit;
-    const edgeWindow = 20; // 2.0s window
+    // Kadane maximum-sum contiguous sub-interval over (sim - edgeThresh)
+    let bestSubSum = -Infinity;
+    let bestSubStart = runStart;
+    let bestSubEnd = lastHit;
+    let curSubSum = 0;
+    let curSubStart = runStart;
 
-    while (trimmedEnd - trimmedStart + 1 >= edgeWindow) {
-      let edgeHits = 0;
-      for (let k = trimmedStart; k < trimmedStart + edgeWindow; k++) edgeHits += isEdgeHit(k);
-      if (edgeHits >= 10) break;
-      trimmedStart++;
-    }
-    while (trimmedEnd - trimmedStart + 1 >= edgeWindow) {
-      let edgeHits = 0;
-      for (let k = trimmedEnd - edgeWindow + 1; k <= trimmedEnd; k++) edgeHits += isEdgeHit(k);
-      if (edgeHits >= 10) break;
-      trimmedEnd--;
+    for (let k = runStart; k <= lastHit; k++) {
+      // Inactive/silent frames get a tiny penalty so short dramatic silences bridge cleanly
+      const w = actives[k] ? sims[k] - edgeThresh : -0.04;
+      if (curSubSum <= 0) {
+        curSubSum = w;
+        curSubStart = k;
+      } else {
+        curSubSum += w;
+      }
+      if (curSubSum > bestSubSum) {
+        bestSubSum = curSubSum;
+        bestSubStart = curSubStart;
+        bestSubEnd = k;
+      }
     }
 
+    let trimmedStart = bestSubSum > 0 ? bestSubStart : runStart;
+    let trimmedEnd = bestSubSum > 0 ? bestSubEnd : lastHit;
+
+    // Fine 0.5s edge snap so start/end land right on the first/last strong music frames
     while (trimmedStart + 4 <= trimmedEnd) {
       const wHits =
         isEdgeHit(trimmedStart) +
