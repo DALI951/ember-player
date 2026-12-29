@@ -1,6 +1,6 @@
 {
   "name": "ember-player",
-  "version": "2.6.0",
+  "version": "2.6.1",
   "description": "Ember Player — Ultimate cinema-grade Windows anime & media player with GPU watermark removal, auto intro skip, Ambilight, Audio EQ, Subtitle Studio, and Command Palette",
   "main": "dist-electron/boot.js",
   "author": "DALI951",

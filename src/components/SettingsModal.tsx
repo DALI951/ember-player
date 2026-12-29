@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   X,
   FastForward,
@@ -19,6 +19,8 @@ import {
   Link2,
   ExternalLink,
   Gamepad2,
+  ChevronLeft,
+  ChevronRight,
 } from 'lucide-react';
 import { AppSettings, SubtitleStyle, ThemePreset, UpdateInfo, WatermarkMode } from '../types';
 import { THEME_PRESETS } from '../utils/format';
@@ -100,6 +102,48 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [updateMsg, setUpdateMsg] = useState<string | null>(null);
   const [backupMsg, setBackupMsg] = useState<string | null>(null);
+
+  const tabsScrollRef = useRef<HTMLDivElement | null>(null);
+  const [canScrollTabsLeft, setCanScrollTabsLeft] = useState(false);
+  const [canScrollTabsRight, setCanScrollTabsRight] = useState(false);
+
+  const updateTabsScrollState = useCallback(() => {
+    const el = tabsScrollRef.current;
+    if (!el) return;
+    setCanScrollTabsLeft(el.scrollLeft > 4);
+    setCanScrollTabsRight(el.scrollLeft + el.clientWidth < el.scrollWidth - 4);
+  }, []);
+
+  useEffect(() => {
+    updateTabsScrollState();
+    const el = tabsScrollRef.current;
+    if (!el) return;
+
+    const handleWheel = (e: WheelEvent) => {
+      if (el.scrollWidth <= el.clientWidth) return;
+      if (Math.abs(e.deltaY) > Math.abs(e.deltaX)) {
+        e.preventDefault();
+        el.scrollLeft += e.deltaY;
+      }
+    };
+    el.addEventListener('wheel', handleWheel, { passive: false });
+
+    let ro: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== 'undefined') {
+      ro = new ResizeObserver(updateTabsScrollState);
+      ro.observe(el);
+    }
+    return () => {
+      el.removeEventListener('wheel', handleWheel);
+      ro?.disconnect();
+    };
+  }, [updateTabsScrollState]);
+
+  const scrollTabsBy = (delta: number) => {
+    const el = tabsScrollRef.current;
+    if (!el) return;
+    el.scrollBy({ left: delta, behavior: 'smooth' });
+  };
 
   const handleExportBackup = async () => {
     try {
@@ -251,27 +295,64 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           </button>
         </div>
 
-        {/* Tab Bar */}
-        <div className="px-6 pt-3 pb-2 border-b border-white/[0.06] flex items-center gap-1.5 overflow-x-auto no-scrollbar">
-          {tabs.map((t) => {
-            const Icon = t.icon;
-            const active = tab === t.id;
-            return (
-              <button
-                key={t.id}
-                type="button"
-                onClick={() => setTab(t.id)}
-                className={`tactile inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-medium whitespace-nowrap ${
-                  active
-                    ? 'bg-ember-500/20 text-ember-200 border border-ember-500/35'
-                    : 'text-zinc-400 hover:text-zinc-100 hover:bg-white/[0.05] border border-transparent'
-                }`}
-              >
-                <Icon className="w-3.5 h-3.5" />
-                {t.label}
-              </button>
-            );
-          })}
+        {/* Horizontally Scrollable Tab Bar (wheel, drag/scrollbar, and arrow buttons) */}
+        <div className="relative border-b border-white/[0.06] flex items-center">
+          {canScrollTabsLeft && (
+            <button
+              type="button"
+              onClick={() => scrollTabsBy(-180)}
+              aria-label="Scroll tabs left"
+              className="absolute left-1.5 z-10 w-7 h-7 rounded-lg bg-surface-900/95 hover:bg-surface-800 border border-white/15 text-zinc-200 hover:text-white flex items-center justify-center shadow-lg transition-colors"
+            >
+              <ChevronLeft className="w-4 h-4" />
+            </button>
+          )}
+
+          <div
+            ref={tabsScrollRef}
+            onScroll={updateTabsScrollState}
+            className={`px-6 pt-3 pb-2.5 flex items-center gap-1.5 overflow-x-auto scroll-smooth w-full ${
+              canScrollTabsLeft ? 'pl-10' : ''
+            } ${canScrollTabsRight ? 'pr-10' : ''}`}
+          >
+            {tabs.map((t) => {
+              const Icon = t.icon;
+              const active = tab === t.id;
+              return (
+                <button
+                  key={t.id}
+                  type="button"
+                  onClick={(e) => {
+                    setTab(t.id);
+                    e.currentTarget.scrollIntoView({
+                      behavior: 'smooth',
+                      inline: 'nearest',
+                      block: 'nearest',
+                    });
+                  }}
+                  className={`tactile shrink-0 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-medium whitespace-nowrap ${
+                    active
+                      ? 'bg-ember-500/20 text-ember-200 border border-ember-500/35'
+                      : 'text-zinc-400 hover:text-zinc-100 hover:bg-white/[0.05] border border-transparent'
+                  }`}
+                >
+                  <Icon className="w-3.5 h-3.5 shrink-0" />
+                  {t.label}
+                </button>
+              );
+            })}
+          </div>
+
+          {canScrollTabsRight && (
+            <button
+              type="button"
+              onClick={() => scrollTabsBy(180)}
+              aria-label="Scroll tabs right"
+              className="absolute right-1.5 z-10 w-7 h-7 rounded-lg bg-surface-900/95 hover:bg-surface-800 border border-white/15 text-zinc-200 hover:text-white flex items-center justify-center shadow-lg transition-colors"
+            >
+              <ChevronRight className="w-4 h-4" />
+            </button>
+          )}
         </div>
 
         {/* Body */}
