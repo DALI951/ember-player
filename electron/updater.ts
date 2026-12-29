@@ -5,9 +5,27 @@ import path from 'path';
 import { app } from 'electron';
 import { spawn } from 'child_process';
 import { UpdateDownloadDetails, UpdateInfo } from './types';
+import {
+  applyHotDeltaPatch,
+  compareSemver,
+  computeManifestDiff,
+  DeltaManifest,
+  pickHotDeltaAssets,
+  readLocalDepsHash,
+  resolveHotLiveDir,
+} from './hotUpdater';
 
 const REPO_OWNER = 'DALI951';
 const REPO_NAME = 'ember-player';
+
+export function getEffectiveAppVersion(): string {
+  const liveVer = process.env.EMBER_LIVE_VERSION?.trim();
+  return liveVer || app.getVersion();
+}
+
+export function getActiveAppRoot(): string {
+  return process.env.EMBER_ACTIVE_ROOT || path.resolve(__dirname, '..');
+}
 
 export class UpdateCancelledError extends Error {
   constructor() {
@@ -50,24 +68,15 @@ export function createUpdateDownloadController(): UpdateDownloadController {
   return ctrl;
 }
 
-function compareSemver(a: string, b: string): number {
-  const pa = a.replace(/^v/i, '').split('.').map((n) => parseInt(n, 10) || 0);
-  const pb = b.replace(/^v/i, '').split('.').map((n) => parseInt(n, 10) || 0);
-  for (let i = 0; i < 3; i++) {
-    const diff = (pa[i] || 0) - (pb[i] || 0);
-    if (diff !== 0) return diff;
-  }
-  return 0;
-}
-
 function fetchJson(url: string): Promise<any> {
   return new Promise((resolve, reject) => {
-    const req = https.get(
+    const client = url.startsWith('http://') ? http : https;
+    const req = client.get(
       url,
       {
         headers: {
           'User-Agent': 'EmberPlayer-Updater',
-          Accept: 'application/vnd.github+json',
+          Accept: 'application/vnd.github+json, application/json',
         },
       },
       (res) => {
@@ -77,10 +86,12 @@ function fetchJson(url: string): Promise<any> {
           res.statusCode < 400 &&
           res.headers.location
         ) {
+          res.resume();
           return fetchJson(res.headers.location).then(resolve, reject);
         }
         if (res.statusCode !== 200) {
-          return reject(new Error(`GitHub API returned HTTP ${res.statusCode}`));
+          res.resume();
+          return reject(new Error(`HTTP ${res.statusCode} fetching ${url}`));
         }
         let body = '';
         res.on('data', (chunk) => (body += chunk.toString()));
@@ -93,12 +104,15 @@ function fetchJson(url: string): Promise<any> {
         });
       }
     );
+    req.setTimeout(15000, () => {
+      req.destroy(new Error('Request timed out'));
+    });
     req.on('error', reject);
   });
 }
 
 export async function checkForUpdates(): Promise<UpdateInfo> {
-  const currentVersion = app.getVersion();
+  const currentVersion = getEffectiveAppVersion();
   const data = await fetchJson(
     `https://api.github.com/repos/${REPO_OWNER}/${REPO_NAME}/releases/latest`
   );
@@ -107,10 +121,39 @@ export async function checkForUpdates(): Promise<UpdateInfo> {
   const latestVersion = latestTag.replace(/^v/i, '');
   const hasUpdate = compareSemver(latestVersion, currentVersion) > 0;
 
-  const assets: any[] = Array.isArray(data.assets) ? data.assets : [];
-  const exeAsset = assets.find((a) =>
-    String(a.name || '').toLowerCase().endsWith('.exe')
-  );
+  const { manifestAsset, patchZipAsset, exeAsset } = pickHotDeltaAssets(data.assets);
+  const activeRoot = getActiveAppRoot();
+  const localDepsHash = readLocalDepsHash(activeRoot);
+
+  let updateMode: 'hot-delta' | 'full-installer' = 'full-installer';
+  let changedFilesCount: number | undefined;
+  let changedBytes: number | undefined;
+
+  // Prefer LyricStage-style Zero-UAC Hot-Delta Patch whenever runtime deps match!
+  if (
+    hasUpdate &&
+    manifestAsset?.browser_download_url &&
+    patchZipAsset?.browser_download_url
+  ) {
+    try {
+      const remoteManifest = (await fetchJson(
+        manifestAsset.browser_download_url
+      )) as DeltaManifest;
+      const depsCompatible =
+        !localDepsHash ||
+        !remoteManifest?.depsHash ||
+        localDepsHash === remoteManifest.depsHash;
+
+      if (depsCompatible && remoteManifest?.files) {
+        updateMode = 'hot-delta';
+        const diff = computeManifestDiff(remoteManifest, activeRoot);
+        changedFilesCount = diff.changedCount;
+        changedBytes = diff.changedBytes;
+      }
+    } catch {
+      updateMode = 'full-installer';
+    }
+  }
 
   return {
     currentVersion,
@@ -119,8 +162,17 @@ export async function checkForUpdates(): Promise<UpdateInfo> {
     releaseUrl:
       data.html_url || `https://github.com/${REPO_OWNER}/${REPO_NAME}/releases`,
     downloadUrl: exeAsset?.browser_download_url,
-    assetName: exeAsset?.name || 'EmberPlayer-setup.exe',
+    assetName:
+      updateMode === 'hot-delta'
+        ? patchZipAsset?.name || 'ember-player-hot-patch.zip'
+        : exeAsset?.name || 'EmberPlayer-setup.exe',
     releaseNotes: data.body || '',
+    updateMode,
+    patchUrl: patchZipAsset?.browser_download_url,
+    manifestUrl: manifestAsset?.browser_download_url,
+    patchSizeBytes: Number(patchZipAsset?.size) || undefined,
+    changedFilesCount,
+    changedBytes,
   };
 }
 
@@ -131,6 +183,7 @@ function downloadFileAtomicWithRedirects(
     currentVersion: string;
     latestVersion: string;
     assetName: string;
+    updateMode: 'hot-delta' | 'full-installer';
     releaseNotes?: string;
     startedAt: number;
   },
@@ -208,7 +261,7 @@ function downloadFileAtomicWithRedirects(
           windowBytes += chunk.length;
           const now = Date.now();
           const elapsedWindow = (now - windowStart) / 1000;
-          if (elapsedWindow >= 0.4) {
+          if (elapsedWindow >= 0.35) {
             const instSpeed = windowBytes / elapsedWindow;
             smoothedSpeed =
               smoothedSpeed > 0 ? smoothedSpeed * 0.65 + instSpeed * 0.35 : instSpeed;
@@ -216,13 +269,19 @@ function downloadFileAtomicWithRedirects(
             windowStart = now;
           }
 
-          if (now - lastEmitTs >= 180) {
+          if (now - lastEmitTs >= 120 || (totalBytes > 0 && received >= totalBytes)) {
             lastEmitTs = now;
+            const maxDownloadPct = meta.updateMode === 'hot-delta' ? 75 : 97;
             const pct =
-              totalBytes > 0 ? Math.min(98, Math.round((received / totalBytes) * 100)) : 10;
-            const mbDone = (received / (1024 * 1024)).toFixed(1);
-            const mbTotal = totalBytes > 0 ? (totalBytes / (1024 * 1024)).toFixed(1) : '?';
-            const speedMb = (smoothedSpeed / (1024 * 1024)).toFixed(1);
+              totalBytes > 0
+                ? Math.min(maxDownloadPct, Math.round((received / totalBytes) * maxDownloadPct))
+                : 15;
+            const sizeLabel =
+              totalBytes > 0 && totalBytes < 5 * 1024 * 1024
+                ? `${(received / 1024).toFixed(0)}/${(totalBytes / 1024).toFixed(0)} KB`
+                : `${(received / (1024 * 1024)).toFixed(1)}/${
+                    totalBytes > 0 ? (totalBytes / (1024 * 1024)).toFixed(1) : '?'
+                  } MB`;
             const eta =
               totalBytes > 0 && smoothedSpeed > 1024
                 ? Math.max(1, Math.round((totalBytes - received) / smoothedSpeed))
@@ -230,13 +289,14 @@ function downloadFileAtomicWithRedirects(
 
             onProgress?.(
               pct,
-              `Downloading v${meta.latestVersion} (${mbDone}/${mbTotal} MB${
-                smoothedSpeed > 1024 ? ` • ${speedMb} MB/s` : ''
-              })`,
+              meta.updateMode === 'hot-delta'
+                ? `Downloading Instant Patch v${meta.latestVersion} (${sizeLabel})`
+                : `Downloading v${meta.latestVersion} (${sizeLabel})`,
               {
                 currentVersion: meta.currentVersion,
                 latestVersion: meta.latestVersion,
                 assetName: meta.assetName,
+                updateMode: meta.updateMode,
                 bytesDone: received,
                 totalBytes,
                 speedBytesPerSec: Math.round(smoothedSpeed),
@@ -298,22 +358,31 @@ export async function downloadAndInstallUpdate(
   options?: {
     latestVersion?: string;
     releaseNotes?: string;
+    updateMode?: 'hot-delta' | 'full-installer';
+    patchUrl?: string;
+    manifestUrl?: string;
     controller?: UpdateDownloadController;
   }
 ): Promise<void> {
-  const currentVersion = app.getVersion();
+  const currentVersion = getEffectiveAppVersion();
   const latestVersion = options?.latestVersion || 'latest';
   const startedAt = Date.now();
-  const destPath = path.join(app.getPath('temp'), assetName);
-  const partPath = `${destPath}.part`;
+  const tryHotDelta =
+    options?.updateMode === 'hot-delta' &&
+    Boolean(options?.patchUrl) &&
+    Boolean(options?.manifestUrl) &&
+    app.isPackaged;
 
   const baseDetails = (
     stage: UpdateDownloadDetails['stage'],
+    updateMode: 'hot-delta' | 'full-installer',
+    name: string,
     extra: Partial<UpdateDownloadDetails> = {}
   ): UpdateDownloadDetails => ({
     currentVersion,
     latestVersion,
-    assetName,
+    assetName: name,
+    updateMode,
     bytesDone: 0,
     totalBytes: 0,
     speedBytesPerSec: 0,
@@ -324,7 +393,107 @@ export async function downloadAndInstallUpdate(
     ...extra,
   });
 
-  onProgress?.(1, `Connecting to GitHub Release v${latestVersion}...`, baseDetails('connecting'));
+  // =========================================================================
+  // PATH A: Zero-UAC Hot-Delta Patch (only changed files, <2s, no reinstall!)
+  // =========================================================================
+  if (tryHotDelta && options?.patchUrl && options?.manifestUrl) {
+    const patchName = 'ember-player-hot-patch.zip';
+    const patchPart = path.join(app.getPath('temp'), `${patchName}.${Date.now()}.part`);
+    try {
+      onProgress?.(
+        5,
+        `Fetching delta manifest for v${latestVersion}...`,
+        baseDetails('connecting', 'hot-delta', patchName)
+      );
+      const remoteManifest = (await fetchJson(options.manifestUrl)) as DeltaManifest;
+      if (options.controller?.cancelled) throw new UpdateCancelledError();
+
+      const bytesDownloaded = await downloadFileAtomicWithRedirects(
+        options.patchUrl,
+        patchPart,
+        {
+          currentVersion,
+          latestVersion,
+          assetName: patchName,
+          updateMode: 'hot-delta',
+          releaseNotes: options.releaseNotes,
+          startedAt,
+        },
+        onProgress,
+        options.controller
+      );
+
+      onProgress?.(
+        82,
+        'Verifying SHA-256 checksums & patching changed files...',
+        baseDetails('applying', 'hot-delta', patchName, {
+          bytesDone: bytesDownloaded,
+          totalBytes: bytesDownloaded,
+        })
+      );
+
+      const applied = await applyHotDeltaPatch({
+        zipPath: patchPart,
+        remoteManifest,
+        currentRootDir: getActiveAppRoot(),
+        bundledNodeModulesDir: process.env.EMBER_BUNDLED_NODE_MODULES || '',
+        liveDir: resolveHotLiveDir(),
+      });
+
+      try {
+        if (fs.existsSync(patchPart)) fs.unlinkSync(patchPart);
+      } catch {
+        // ignore
+      }
+
+      onProgress?.(
+        100,
+        `Patched ${applied.changedCount} changed file${applied.changedCount === 1 ? '' : 's'} (${(
+          applied.changedBytes / 1024
+        ).toFixed(0)} KB) — relaunching v${applied.version}...`,
+        baseDetails('launching', 'hot-delta', patchName, {
+          bytesDone: bytesDownloaded,
+          totalBytes: bytesDownloaded,
+          changedFilesCount: applied.changedCount,
+          unchangedFilesCount: applied.unchangedCount,
+          changedBytes: applied.changedBytes,
+        })
+      );
+
+      setTimeout(() => {
+        app.relaunch();
+        app.exit(0);
+      }, 900);
+      return;
+    } catch (err: any) {
+      try {
+        if (fs.existsSync(patchPart)) fs.unlinkSync(patchPart);
+      } catch {
+        // ignore
+      }
+      if (err instanceof UpdateCancelledError || options.controller?.cancelled) {
+        throw new UpdateCancelledError();
+      }
+      // If hot-delta failed (e.g. deps changed), seamlessly fall back to full installer!
+      console.warn('[Updater] Hot-delta patch unavailable, falling back to full installer:', err);
+      if (!downloadUrl) throw err;
+    }
+  }
+
+  // =========================================================================
+  // PATH B: Full Installer Fallback (EmberPlayer-setup.exe — atomic .part -> .exe)
+  // =========================================================================
+  const exeName = assetName.toLowerCase().endsWith('.exe')
+    ? assetName
+    : 'EmberPlayer-setup.exe';
+  const destPath = path.join(app.getPath('temp'), exeName);
+  const partPath = `${destPath}.part`;
+
+  onProgress?.(
+    1,
+    `Connecting to GitHub Release v${latestVersion}...`,
+    baseDetails('connecting', 'full-installer', exeName)
+  );
 
   const bytesDownloaded = await downloadFileAtomicWithRedirects(
     downloadUrl,
@@ -332,7 +501,8 @@ export async function downloadAndInstallUpdate(
     {
       currentVersion,
       latestVersion,
-      assetName,
+      assetName: exeName,
+      updateMode: 'full-installer',
       releaseNotes: options?.releaseNotes,
       startedAt,
     },
@@ -343,7 +513,10 @@ export async function downloadAndInstallUpdate(
   onProgress?.(
     99,
     'Verifying downloaded installer...',
-    baseDetails('verifying', { bytesDone: bytesDownloaded, totalBytes: bytesDownloaded })
+    baseDetails('verifying', 'full-installer', exeName, {
+      bytesDone: bytesDownloaded,
+      totalBytes: bytesDownloaded,
+    })
   );
 
   if (!fs.existsSync(partPath) || fs.statSync(partPath).size < 1024 * 1024) {
@@ -355,7 +528,6 @@ export async function downloadAndInstallUpdate(
     throw new Error('Downloaded installer appears incomplete or corrupted.');
   }
 
-  // Atomic swap .part -> .exe
   try {
     if (fs.existsSync(destPath)) fs.unlinkSync(destPath);
   } catch {
@@ -366,7 +538,10 @@ export async function downloadAndInstallUpdate(
   onProgress?.(
     100,
     'Update ready! Launching Ember Player installer...',
-    baseDetails('launching', { bytesDone: bytesDownloaded, totalBytes: bytesDownloaded })
+    baseDetails('launching', 'full-installer', exeName, {
+      bytesDone: bytesDownloaded,
+      totalBytes: bytesDownloaded,
+    })
   );
 
   const child = spawn(destPath, [], {

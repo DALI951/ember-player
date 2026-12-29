@@ -52,6 +52,13 @@ export interface SidecarSubtitle {
   ext: string;
 }
 
+export interface MediaChapter {
+  index: number;
+  start: number;
+  end: number;
+  title: string;
+}
+
 export interface MediaInfo {
   duration: number;
   width: number;
@@ -62,6 +69,7 @@ export interface MediaInfo {
   fps?: number;
   audioTracks: AudioTrack[];
   subtitleTracks: SubtitleTrack[];
+  chapters: MediaChapter[];
   needsRemux: boolean;
   needsVideoTranscode: boolean;
 }
@@ -88,6 +96,7 @@ export interface Episode {
   watermarkOverride?: WatermarkRegion[];
   watermarkCleaned?: boolean;
   originalFilePath?: string;
+  addedAt?: number;
 }
 
 export type WatermarkMode = 'inpaint' | 'blur' | 'patch';
@@ -119,10 +128,18 @@ export interface Series {
   rootFolder?: string;
   coverPath?: string;
   customCoverPath?: string;
+  bannerPath?: string;
+  synopsis?: string;
+  year?: number;
+  studio?: string;
   favorite?: boolean;
   rating?: number;
   tags?: string[];
   notes?: string;
+  preferredAudioLang?: string;
+  preferredAudioTitle?: string;
+  preferredSubLang?: string;
+  preferredSubTitle?: string;
   totalWatchSeconds?: number;
   lastWatchedAt?: number;
   createdAt: number;
@@ -133,6 +150,22 @@ export interface Series {
   watermarkRemovalEnabled: boolean;
   watermarkMode: WatermarkMode;
   introScannedAt?: number;
+  outroScannedAt?: number;
+}
+
+export interface MetadataSearchResult {
+  id: string;
+  source: 'anilist' | 'tvmaze';
+  title: string;
+  subtitle?: string;
+  year?: number;
+  studio?: string;
+  episodesCount?: number;
+  score?: number;
+  genres: string[];
+  synopsis?: string;
+  coverUrl?: string;
+  bannerUrl?: string;
 }
 
 export interface SeriesFileHealth {
@@ -181,6 +214,7 @@ export interface AppSettings {
   subtitleStyle: SubtitleStyle;
   audioPreset: AudioPreset;
   audioEq: number[];
+  dialogueBoost?: boolean;
   videoPreset: VideoPreset;
   videoFilters: VideoFilters;
 }
@@ -199,6 +233,12 @@ export interface UpdateInfo {
   downloadUrl?: string;
   assetName?: string;
   releaseNotes?: string;
+  updateMode?: 'hot-delta' | 'full-installer';
+  patchUrl?: string;
+  manifestUrl?: string;
+  patchSizeBytes?: number;
+  changedFilesCount?: number;
+  changedBytes?: number;
 }
 
 export interface IntroBlueprintInfo {
@@ -227,6 +267,7 @@ export interface IntroEpisodeScanStatus {
 export interface IntroScanDetails {
   seriesId: string;
   seriesTitle: string;
+  scanKind?: 'intro' | 'outro';
   scopeSeason?: string;
   activeSeason?: string;
   seasonIndex: number;
@@ -246,18 +287,22 @@ export interface UpdateDownloadDetails {
   currentVersion: string;
   latestVersion: string;
   assetName: string;
+  updateMode?: 'hot-delta' | 'full-installer';
   bytesDone: number;
   totalBytes: number;
   speedBytesPerSec: number;
   etaSeconds: number | null;
-  stage: 'connecting' | 'downloading' | 'verifying' | 'launching' | 'cancelled' | 'error';
+  changedFilesCount?: number;
+  unchangedFilesCount?: number;
+  changedBytes?: number;
+  stage: 'connecting' | 'downloading' | 'verifying' | 'applying' | 'launching' | 'cancelled' | 'error';
   releaseNotes?: string;
   startedAt: number;
 }
 
 export interface TaskProgress {
   taskId: string;
-  type: 'watermark-detect' | 'intro-scan' | 'export' | 'update-download' | 'batch-clean';
+  type: 'watermark-detect' | 'intro-scan' | 'outro-scan' | 'export' | 'update-download' | 'batch-clean';
   status: 'running' | 'done' | 'error';
   progress: number;
   message: string;

@@ -1,6 +1,7 @@
 import { ChildProcess, spawn } from 'child_process';
 import os from 'os';
 import { getFfmpegPath, getFfprobePath } from './binaries';
+import { probeMedia } from './probe';
 import {
   Episode,
   IntroBlueprintInfo,
@@ -82,6 +83,8 @@ export interface AudioFingerprint {
   coarseFrames: number;
   coarseVectors: Float32Array; // flat [coarseFrames * NUM_BANDS]
   coarseActive: Uint8Array;
+  /** Absolute timeline offset in seconds (0 for intro; epDuration - tailLen for outro) */
+  offsetSec?: number;
 }
 
 interface BackgroundStats {
@@ -128,20 +131,23 @@ export interface IntroScanSummary {
 export interface ScanSeriesOptions {
   seriesId?: string;
   seriesTitle?: string;
+  scanKind?: 'intro' | 'outro';
   scopeSeason?: string;
-  /** Optional mutable map populated incrementally as intros are found (preserved even if cancelled) */
+  /** Optional mutable map populated incrementally as segments are found (preserved even if cancelled) */
   partialIntros?: Record<string, IntroSegment | undefined>;
 }
 
 /**
- * Extracts mono 8 kHz PCM audio for the first `maxSeconds` of an episode.
+ * Extracts mono 8 kHz PCM audio for either the first `maxSeconds` (intro) or the
+ * last `maxSeconds` via `-sseof` (outro).
  * - Drains stderr so Windows OS pipe buffers can NEVER deadlock.
  * - Enforces a hard per-file timeout and max byte cap so corrupt streams never hang.
  */
 function extractAudioPcm(
   filePath: string,
   maxSeconds: number,
-  cancelToken?: CancelToken
+  cancelToken?: CancelToken,
+  fromTail = false
 ): Promise<Float32Array> {
   return new Promise((resolve, reject) => {
     if (cancelToken?.cancelled) return reject(new CancelledError());
@@ -151,10 +157,10 @@ function extractAudioPcm(
       '-loglevel',
       'error',
       '-nostdin',
+      ...(fromTail ? ['-sseof', `-${maxSeconds}`] : []),
       '-i',
       filePath,
-      '-t',
-      String(maxSeconds),
+      ...(fromTail ? [] : ['-t', String(maxSeconds)]),
       '-map',
       '0:a:0?',
       '-vn',
@@ -242,6 +248,12 @@ const INTRO_CHAPTER_PATTERNS = [
   /^theme\s*song$/i,
 ];
 
+const OUTRO_CHAPTER_PATTERNS = [
+  /^(?:ed|ending|outro|closing)(?:\s*#?\d+)?$/i,
+  /^(?:ending|closing|end)\s*(?:theme|song|credits|sequence|title|animation|movie)(?:\s*#?\d+)?$/i,
+  /^(?:end\s*)?credits$/i,
+];
+
 function isIntroChapterTitle(rawTitle: string): boolean {
   const cleaned = rawTitle
     .replace(/[\[\]()]/g, ' ')
@@ -252,9 +264,21 @@ function isIntroChapterTitle(rawTitle: string): boolean {
   return INTRO_CHAPTER_PATTERNS.some((re) => re.test(cleaned));
 }
 
-function probeIntroChapter(
+function isOutroChapterTitle(rawTitle: string): boolean {
+  const cleaned = rawTitle
+    .replace(/[\[\]()]/g, ' ')
+    .replace(/[._-]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!cleaned || cleaned.length > 40) return false;
+  return OUTRO_CHAPTER_PATTERNS.some((re) => re.test(cleaned));
+}
+
+function probeSegmentChapter(
   filePath: string,
   maxSeconds: number,
+  scanKind: 'intro' | 'outro',
+  episodeDuration = 0,
   cancelToken?: CancelToken
 ): Promise<IntroSegment | undefined> {
   return new Promise((resolve) => {
@@ -295,12 +319,15 @@ function probeIntroChapter(
         const chapters: any[] = Array.isArray(parsed?.chapters) ? parsed.chapters : [];
         for (const ch of chapters) {
           const title = String(ch?.tags?.title || ch?.tags?.TITLE || '').trim();
-          if (!isIntroChapterTitle(title)) continue;
+          const matchedTitle =
+            scanKind === 'outro' ? isOutroChapterTitle(title) : isIntroChapterTitle(title);
+          if (!matchedTitle) continue;
           const start = parseFloat(ch.start_time);
           const end = parseFloat(ch.end_time);
           if (!Number.isFinite(start) || !Number.isFinite(end)) continue;
           const dur = end - start;
-          if (start >= 0 && start < maxSeconds && dur >= 15 && dur <= 180) {
+          if (dur < 15 || dur > 200) continue;
+          if (scanKind === 'intro' && start >= 0 && start < maxSeconds) {
             return finish({
               start: Math.round(start * 10) / 10,
               end: Math.round(end * 10) / 10,
@@ -308,6 +335,19 @@ function probeIntroChapter(
               source: 'auto',
               label: 'Chapter',
             });
+          }
+          if (scanKind === 'outro') {
+            const minOutroStart =
+              episodeDuration > maxSeconds + 60 ? episodeDuration - maxSeconds - 60 : 0;
+            if (start >= minOutroStart) {
+              return finish({
+                start: Math.round(start * 10) / 10,
+                end: Math.round(end * 10) / 10,
+                confidence: 0.9,
+                source: 'auto',
+                label: 'Chapter',
+              });
+            }
           }
         }
       } catch {
@@ -1277,6 +1317,7 @@ class UnionFind {
 async function extractBatchParallel(
   batch: Episode[],
   maxSeconds: number,
+  scanKind: 'intro' | 'outro',
   onStart: (ep: Episode) => void,
   onSuccess: (ep: Episode, fp: AudioFingerprint) => void,
   onError: (ep: Episode, reason: string) => void,
@@ -1291,6 +1332,7 @@ async function extractBatchParallel(
     batch.length
   );
   let cursor = 0;
+  const fromTail = scanKind === 'outro';
 
   const worker = async () => {
     while (true) {
@@ -1300,10 +1342,21 @@ async function extractBatchParallel(
       const ep = batch[idx];
       onStart(ep);
       try {
-        const pcm = await extractAudioPcm(ep.filePath, maxSeconds, cancelToken);
+        let epDuration = ep.duration || 0;
+        if (fromTail && epDuration <= 0) {
+          try {
+            const info = await probeMedia(ep.filePath);
+            epDuration = info.duration || 0;
+          } catch {
+            epDuration = 0;
+          }
+        }
+        const pcm = await extractAudioPcm(ep.filePath, maxSeconds, cancelToken, fromTail);
         if (cancelToken?.cancelled) throw new CancelledError();
         await yieldToEventLoop();
         const fp = computeFingerprint(pcm);
+        const extractedSec = pcm.length / SAMPLE_RATE;
+        fp.offsetSec = fromTail && epDuration > 0 ? Math.max(0, epDuration - extractedSec) : 0;
         if (fp.fineFrames < Math.round(MIN_RESCUE_SECONDS * FINE_FPS)) {
           onError(ep, 'Audio track too short or empty');
         } else {
@@ -1392,6 +1445,7 @@ async function scanSingleSeasonStreaming(params: {
   seasonName: string;
   seasonBadge: string;
   maxSeconds: number;
+  scanKind: 'intro' | 'outro';
   globalOrderByEpId: Map<string, number>;
   epStatusMap: Map<string, IntroEpisodeScanStatus>;
   allBlueprints: SeasonBlueprint[];
@@ -1412,6 +1466,7 @@ async function scanSingleSeasonStreaming(params: {
     seasonName,
     seasonBadge,
     maxSeconds,
+    scanKind,
     globalOrderByEpId,
     epStatusMap,
     allBlueprints,
@@ -1421,6 +1476,10 @@ async function scanSingleSeasonStreaming(params: {
     cancelToken,
   } = params;
 
+  const isOutro = scanKind === 'outro';
+  const tagPrefix = isOutro ? 'ED' : 'OP';
+  const noun = isOutro ? 'outro' : 'intro';
+
   const intros: Record<string, IntroSegment | undefined> = {};
   const seasonBlueprints: SeasonBlueprint[] = [];
   const prefix = seasonBadge ? `[${seasonBadge}] ` : '';
@@ -1429,16 +1488,17 @@ async function scanSingleSeasonStreaming(params: {
     return { intros, distinctGroups: 0 };
   }
 
-  // Respect existing user-set manual intro markers
+  // Respect existing user-set manual markers
   const toScan: Episode[] = [];
   for (const ep of episodes) {
-    if (ep.intro?.source === 'manual') {
-      intros[ep.id] = ep.intro;
-      partialIntros[ep.id] = ep.intro;
+    const existingManual = isOutro ? ep.outro : ep.intro;
+    if (existingManual?.source === 'manual') {
+      intros[ep.id] = existingManual;
+      partialIntros[ep.id] = existingManual;
       const st = epStatusMap.get(ep.id);
       if (st) {
         st.status = 'matched';
-        st.intro = ep.intro;
+        st.intro = existingManual;
         st.method = 'manual';
         st.note = 'Manual marker preserved';
       }
@@ -1449,7 +1509,7 @@ async function scanSingleSeasonStreaming(params: {
   }
 
   if (toScan.length === 0) {
-    emitUpdate('done', 100, `${prefix}All episodes use manual intro markers`);
+    emitUpdate('done', 100, `${prefix}All episodes use manual ${noun} markers`);
     return { intros, distinctGroups: 0 };
   }
 
@@ -1459,7 +1519,7 @@ async function scanSingleSeasonStreaming(params: {
     const st = epStatusMap.get(ep.id);
     if (st) st.status = 'matching';
     emitUpdate('chapters', 40, `${prefix}Checking chapter markers for Ep ${ep.episodeNumber}...`);
-    const ch = await probeIntroChapter(ep.filePath, maxSeconds, cancelToken);
+    const ch = await probeSegmentChapter(ep.filePath, maxSeconds, scanKind, ep.duration, cancelToken);
     if (ch) {
       intros[ep.id] = ch;
       partialIntros[ep.id] = ch;
@@ -1471,7 +1531,7 @@ async function scanSingleSeasonStreaming(params: {
       }
     } else if (st) {
       st.status = 'no-intro';
-      st.note = 'Single episode (no OP chapter found)';
+      st.note = `Single episode (no ${tagPrefix} chapter found)`;
     }
     emitUpdate('done', 100, `${prefix}Season check complete`);
     return { intros, distinctGroups: ch ? 1 : 0 };
@@ -1481,13 +1541,16 @@ async function scanSingleSeasonStreaming(params: {
     bp: SeasonBlueprint,
     ep: Episode,
     fp: AudioFingerprint | null,
-    start: number,
-    end: number,
+    relStart: number,
+    relEnd: number,
     avgSim: number,
-    method: 'blueprint' | 'discovery'
+    method: 'blueprint' | 'discovery',
+    offsetSec = 0
   ) => {
-    const roundedStart = Math.round(start * 10) / 10;
-    const roundedEnd = Math.round(end * 10) / 10;
+    const absStart = Math.max(0, offsetSec + relStart);
+    const absEnd = Math.max(absStart + 1, offsetSec + relEnd);
+    const roundedStart = Math.round(absStart * 10) / 10;
+    const roundedEnd = Math.round(absEnd * 10) / 10;
     const dur = roundedEnd - roundedStart;
     const conf = Math.round(Math.min(0.99, Math.max(0.68, avgSim * 1.12)) * 100) / 100;
 
@@ -1511,9 +1574,9 @@ async function scanSingleSeasonStreaming(params: {
       bp.locked = true;
     }
 
-    // Store up to 3 diverse medoid templates per blueprint (slice copies only ~90s, freeing full fp!)
+    // Store up to 3 diverse medoid templates per blueprint (slice in window-relative coords!)
     if (fp && bp.templates.length < 3 && avgSim >= 0.52) {
-      bp.templates.push(sliceFingerprint(fp, roundedStart, roundedEnd));
+      bp.templates.push(sliceFingerprint(fp, relStart, relEnd));
     }
 
     const st = epStatusMap.get(ep.id);
@@ -1540,7 +1603,7 @@ async function scanSingleSeasonStreaming(params: {
     const bpIndex = seasonBlueprints.length + 1;
     const bp: SeasonBlueprint = {
       id: nextBlueprintIdRef.current++,
-      label: `OP ${bpIndex}`,
+      label: `${tagPrefix} ${bpIndex}`,
       season: seasonName || undefined,
       templates: [
         sliceFingerprint(fpA, startA, endA),
@@ -1559,8 +1622,8 @@ async function scanSingleSeasonStreaming(params: {
     };
     seasonBlueprints.push(bp);
     allBlueprints.push(bp);
-    recordBlueprintMatch(bp, epA, null, startA, endA, avgSim, 'discovery');
-    recordBlueprintMatch(bp, epB, null, startB, endB, avgSim, 'discovery');
+    recordBlueprintMatch(bp, epA, null, startA, endA, avgSim, 'discovery', fpA.offsetSec || 0);
+    recordBlueprintMatch(bp, epB, null, startB, endB, avgSim, 'discovery', fpB.offsetSec || 0);
     return bp;
   };
 
@@ -1582,6 +1645,7 @@ async function scanSingleSeasonStreaming(params: {
   const seedFingerprints = await extractBatchParallel(
     seedEpisodes,
     maxSeconds,
+    scanKind,
     (ep) => {
       const st = epStatusMap.get(ep.id);
       if (st) st.status = 'fingerprinting';
@@ -1790,7 +1854,7 @@ async function scanSingleSeasonStreaming(params: {
       const earliestEp = seedFingerprints[Math.min(...ownedEntries.map(([idx]) => idx))].ep;
       const bp: SeasonBlueprint = {
         id: nextBlueprintIdRef.current++,
-        label: `OP ${bpIndex}`,
+        label: `${tagPrefix} ${bpIndex}`,
         season: seasonName || undefined,
         templates,
         matchedEpIds: new Set<string>(),
@@ -1812,7 +1876,8 @@ async function scanSingleSeasonStreaming(params: {
           info.start,
           info.end,
           info.avgSim,
-          'discovery'
+          'discovery',
+          seedFingerprints[idx].fp.offsetSec || 0
         );
       }
     }
@@ -1853,6 +1918,7 @@ async function scanSingleSeasonStreaming(params: {
     const extracted = await extractBatchParallel(
       chunk,
       maxSeconds,
+      scanKind,
       (ep) => {
         const st = epStatusMap.get(ep.id);
         if (st) st.status = 'fingerprinting';
@@ -1885,7 +1951,7 @@ async function scanSingleSeasonStreaming(params: {
       if (cancelToken?.cancelled) throw new CancelledError();
       const { ep, fp } = item;
 
-      // 1) Try instant Blueprint Match against ALL discovered OPs in this season
+      // 1) Try instant Blueprint Match against ALL discovered OPs/EDs in this season
       const bpHit = await matchAgainstBlueprints(fp, seasonBlueprints, cancelToken);
       if (bpHit) {
         recordBlueprintMatch(
@@ -1895,7 +1961,8 @@ async function scanSingleSeasonStreaming(params: {
           bpHit.match.start,
           bpHit.match.end,
           bpHit.match.avgSim,
-          'blueprint'
+          'blueprint',
+          fp.offsetSec || 0
         );
         completedEpisodes++;
         const pct = Math.min(93, Math.round((completedEpisodes / toScan.length) * 88));
@@ -1946,7 +2013,8 @@ async function scanSingleSeasonStreaming(params: {
               backHit.match.start,
               backHit.match.end,
               backHit.match.avgSim,
-              'blueprint'
+              'blueprint',
+              candidate.fp.offsetSec || 0
             );
             unmatchedPool.splice(u, 1);
           }
@@ -1974,7 +2042,13 @@ async function scanSingleSeasonStreaming(params: {
       // Evict oldest unmatched item if pool grows large (check chapter before releasing RAM)
       if (unmatchedPool.length > MAX_UNMATCHED_POOL) {
         const evicted = unmatchedPool.shift()!;
-        const ch = await probeIntroChapter(evicted.ep.filePath, maxSeconds, cancelToken);
+        const ch = await probeSegmentChapter(
+          evicted.ep.filePath,
+          maxSeconds,
+          scanKind,
+          evicted.ep.duration,
+          cancelToken
+        );
         const st = epStatusMap.get(evicted.ep.id);
         if (ch) {
           intros[evicted.ep.id] = ch;
@@ -1987,7 +2061,7 @@ async function scanSingleSeasonStreaming(params: {
           }
         } else if (st) {
           st.status = 'no-intro';
-          st.note = 'No matching intro found';
+          st.note = `No matching ${noun} found`;
         }
       }
     }
@@ -2004,7 +2078,6 @@ async function scanSingleSeasonStreaming(params: {
     );
     for (const item of unmatchedPool) {
       if (cancelToken?.cancelled) throw new CancelledError();
-      // Final rescue against ALL discovered blueprints (e.g., if Ep 1 missed before Blueprint #1 gained full medoids)
       if (seasonBlueprints.length > 0) {
         const rescue = await matchAgainstBlueprints(item.fp, seasonBlueprints, cancelToken);
         if (rescue) {
@@ -2015,13 +2088,20 @@ async function scanSingleSeasonStreaming(params: {
             rescue.match.start,
             rescue.match.end,
             rescue.match.avgSim,
-            'blueprint'
+            'blueprint',
+            item.fp.offsetSec || 0
           );
           continue;
         }
       }
       // Fallback: embedded MKV/MP4 chapter markers
-      const ch = await probeIntroChapter(item.ep.filePath, maxSeconds, cancelToken);
+      const ch = await probeSegmentChapter(
+        item.ep.filePath,
+        maxSeconds,
+        scanKind,
+        item.ep.duration,
+        cancelToken
+      );
       const st = epStatusMap.get(item.ep.id);
       if (ch) {
         intros[item.ep.id] = ch;
@@ -2034,16 +2114,16 @@ async function scanSingleSeasonStreaming(params: {
         }
       } else if (st) {
         st.status = 'no-intro';
-        st.note = 'No repeated intro detected';
+        st.note = `No repeated ${noun} detected`;
       }
     }
   }
 
-  // Chronologically order this season's blueprints (`OP 1`, `OP 2`, ...)
+  // Chronologically order this season's blueprints (`OP 1`, `OP 2` or `ED 1`, `ED 2`)
   seasonBlueprints.sort((a, b) => a.earliestOrderIndex - b.earliestOrderIndex);
   const multiIntroSeason = seasonBlueprints.length >= 2;
   seasonBlueprints.forEach((bp, idx) => {
-    bp.label = `OP ${idx + 1}`;
+    bp.label = `${tagPrefix} ${idx + 1}`;
     for (const epId of bp.matchedEpIds) {
       const seg = intros[epId];
       if (seg && seg.source === 'auto') {
@@ -2143,6 +2223,7 @@ export async function scanSeriesIntrosDetailed(
     return {
       seriesId: options.seriesId || '',
       seriesTitle: options.seriesTitle || 'Series',
+      scanKind: options.scanKind || 'intro',
       scopeSeason: options.scopeSeason,
       activeSeason,
       seasonIndex,
@@ -2172,7 +2253,11 @@ export async function scanSeriesIntrosDetailed(
     };
   }
 
-  const maxSeconds = Math.max(180, Math.min(900, maxMinutes * 60));
+  const scanKind = options.scanKind || 'intro';
+  const maxSeconds =
+    scanKind === 'outro'
+      ? Math.max(180, Math.min(480, maxMinutes * 60))
+      : Math.max(180, Math.min(900, maxMinutes * 60));
   const totalEpisodes = episodes.length;
   let processedEpisodes = 0;
   let totalDistinctGroups = 0;
@@ -2194,6 +2279,7 @@ export async function scanSeriesIntrosDetailed(
       seasonName: bucket.name,
       seasonBadge: seasonLabel,
       maxSeconds,
+      scanKind,
       globalOrderByEpId,
       epStatusMap,
       allBlueprints,
@@ -2216,22 +2302,24 @@ export async function scanSeriesIntrosDetailed(
   }
 
   const foundCount = Object.values(intros).filter(Boolean).length;
+  const pluralNoun = scanKind === 'outro' ? 'outros' : 'intros';
+  const singleNoun = scanKind === 'outro' ? 'outro' : 'intro';
   let finalMsg: string;
   if (foundCount > 0) {
     if (buckets.length > 1) {
-      finalMsg = `Detected intros in ${foundCount}/${totalEpisodes} episodes across ${buckets.length} seasons${
+      finalMsg = `Detected ${pluralNoun} in ${foundCount}/${totalEpisodes} episodes across ${buckets.length} seasons${
         totalDistinctGroups > 1 ? ` (${totalDistinctGroups} blueprints)` : ''
       }`;
     } else if (totalDistinctGroups >= 2) {
-      finalMsg = `Detected ${totalDistinctGroups} distinct intros across ${foundCount} of ${totalEpisodes} episodes`;
+      finalMsg = `Detected ${totalDistinctGroups} distinct ${pluralNoun} across ${foundCount} of ${totalEpisodes} episodes`;
     } else {
-      finalMsg = `Detected intro in ${foundCount} of ${totalEpisodes} episodes`;
+      finalMsg = `Detected ${singleNoun} in ${foundCount} of ${totalEpisodes} episodes`;
     }
   } else {
     finalMsg =
       episodes.length < 2
-        ? 'No intro chapter found (need at least 2 episodes to audio-match repeated intros)'
-        : 'No repeated intro detected (skipping disabled to protect episodes)';
+        ? `No ${singleNoun} chapter found (need at least 2 episodes to audio-match repeated ${pluralNoun})`
+        : `No repeated ${singleNoun} detected (skipping disabled to protect episodes)`;
   }
 
   const finalDetails = buildDetails('done', undefined, buckets.length);
@@ -2245,4 +2333,87 @@ export async function scanSeriesIntrosDetailed(
     totalEpisodes,
     details: finalDetails,
   };
+}
+
+export async function scanSeriesOutrosDetailed(
+  episodes: Episode[],
+  outroWindowMinutes = 4,
+  onProgress?: (pct: number, msg: string, details?: IntroScanDetails) => void,
+  cancelToken?: CancelToken,
+  options: ScanSeriesOptions = {}
+): Promise<IntroScanSummary> {
+  return scanSeriesIntrosDetailed(episodes, outroWindowMinutes, onProgress, cancelToken, {
+    ...options,
+    scanKind: 'outro',
+  });
+}
+
+/**
+ * Lightning-fast (~1s) Blueprint check for newly auto-imported episodes:
+ * extracts intro templates from up to 2 already-matched episodes in the same season
+ * and matches ONLY the newly added episode(s), with chapter fallback.
+ */
+export async function scanNewEpisodesAgainstBlueprint(
+  newEpisodes: Episode[],
+  existingSeasonEpisodes: Episode[],
+  maxMinutes = 6,
+  cancelToken?: CancelToken
+): Promise<Record<string, IntroSegment | undefined>> {
+  const results: Record<string, IntroSegment | undefined> = {};
+  if (newEpisodes.length === 0) return results;
+
+  const maxSeconds = Math.max(180, Math.min(900, maxMinutes * 60));
+  const refs = existingSeasonEpisodes
+    .filter((e) => e.intro && e.intro.end - e.intro.start >= MIN_RESCUE_SECONDS)
+    .slice(-2); // Most recent 2 matched episodes in that season (reflects the latest OP!)
+
+  const templates: Array<{ fp: AudioFingerprint; label?: string }> = [];
+  for (const ref of refs) {
+    if (cancelToken?.cancelled) break;
+    try {
+      const pcm = await extractAudioPcm(ref.filePath, maxSeconds, cancelToken, false);
+      const fp = computeFingerprint(pcm);
+      if (ref.intro && fp.fineFrames > 0) {
+        templates.push({
+          fp: sliceFingerprint(fp, ref.intro.start, ref.intro.end),
+          label: ref.intro.label,
+        });
+      }
+    } catch {
+      // ignore failed reference
+    }
+  }
+
+  for (const ep of newEpisodes) {
+    if (cancelToken?.cancelled) break;
+    try {
+      if (templates.length > 0) {
+        const pcm = await extractAudioPcm(ep.filePath, maxSeconds, cancelToken, false);
+        const fp = computeFingerprint(pcm);
+        let bestMatch: { match: TemplateMatch; label?: string } | null = null;
+        for (const t of templates) {
+          const m = matchTemplateInEpisode(t.fp, fp);
+          if (m && (!bestMatch || m.score > bestMatch.match.score)) {
+            bestMatch = { match: m, label: t.label };
+          }
+        }
+        if (bestMatch) {
+          results[ep.id] = {
+            start: Math.round(bestMatch.match.start * 10) / 10,
+            end: Math.round(bestMatch.match.end * 10) / 10,
+            confidence: Math.round(Math.min(0.99, Math.max(0.68, bestMatch.match.avgSim * 1.12)) * 100) / 100,
+            source: 'auto',
+            ...(bestMatch.label ? { label: bestMatch.label } : {}),
+          };
+          continue;
+        }
+      }
+      const ch = await probeSegmentChapter(ep.filePath, maxSeconds, 'intro', ep.duration, cancelToken);
+      if (ch) results[ep.id] = ch;
+    } catch {
+      // skip gracefully
+    }
+  }
+
+  return results;
 }

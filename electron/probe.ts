@@ -3,7 +3,7 @@ import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
 import { getFfmpegPath, getFfprobePath, getThumbnailsDir } from './binaries';
-import { AudioTrack, Episode, MediaInfo, SubtitleTrack } from './types';
+import { AudioTrack, Episode, MediaChapter, MediaInfo, SubtitleTrack } from './types';
 
 const BROWSER_DIRECT_EXTS = new Set(['.mp4', '.m4v', '.webm', '.mov']);
 const BROWSER_SAFE_VIDEO_CODECS = new Set(['h264', 'vp8', 'vp9', 'av1']);
@@ -42,22 +42,38 @@ export function probeMedia(filePath: string): Promise<MediaInfo> {
       'json',
       '-show_format',
       '-show_streams',
+      '-show_chapters',
       filePath,
     ];
 
-    const proc = spawn(ffprobe, args, { windowsHide: true });
+    const proc = spawn(ffprobe, args, {
+      windowsHide: true,
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
     let stdout = '';
     let stderr = '';
+    const timer = setTimeout(() => {
+      try {
+        proc.kill('SIGKILL');
+      } catch {
+        // ignore
+      }
+      reject(new Error('ffprobe timed out'));
+    }, 15000);
 
-    proc.stdout.on('data', (chunk) => {
+    proc.stdout?.on('data', (chunk) => {
       stdout += chunk.toString();
     });
-    proc.stderr.on('data', (chunk) => {
-      stderr += chunk.toString();
+    proc.stderr?.on('data', (chunk) => {
+      if (stderr.length < 1024) stderr += chunk.toString();
     });
 
-    proc.on('error', (err) => reject(err));
+    proc.on('error', (err) => {
+      clearTimeout(timer);
+      reject(err);
+    });
     proc.on('close', (code) => {
+      clearTimeout(timer);
       if (code !== 0 || !stdout.trim()) {
         return reject(new Error(`ffprobe failed (${code}): ${stderr}`));
       }
@@ -65,6 +81,7 @@ export function probeMedia(filePath: string): Promise<MediaInfo> {
         const json = JSON.parse(stdout);
         const streams: any[] = json.streams || [];
         const format = json.format || {};
+        const rawChapters: any[] = Array.isArray(json.chapters) ? json.chapters : [];
 
         const videoStream = streams.find(
           (s) => s.codec_type === 'video' && s.disposition?.attached_pic !== 1
@@ -107,6 +124,24 @@ export function probeMedia(filePath: string): Promise<MediaInfo> {
           };
         });
 
+        const chapters: MediaChapter[] = rawChapters
+          .map((ch, idx) => {
+            const start = parseFloat(ch?.start_time);
+            const end = parseFloat(ch?.end_time);
+            const title = String(
+              ch?.tags?.title || ch?.tags?.TITLE || `Chapter ${idx + 1}`
+            ).trim();
+            if (!Number.isFinite(start) || !Number.isFinite(end) || end <= start) return null;
+            return {
+              index: idx,
+              start: Math.round(start * 10) / 10,
+              end: Math.round(end * 10) / 10,
+              title: title || `Chapter ${idx + 1}`,
+            };
+          })
+          .filter((c): c is MediaChapter => Boolean(c))
+          .sort((a, b) => a.start - b.start);
+
         const ext = path.extname(filePath).toLowerCase();
         const defaultAudioCodec = audioTracks[0]?.codec || 'aac';
         const isContainerDirect = BROWSER_DIRECT_EXTS.has(ext);
@@ -126,6 +161,7 @@ export function probeMedia(filePath: string): Promise<MediaInfo> {
           fps,
           audioTracks,
           subtitleTracks,
+          chapters,
           needsRemux,
           needsVideoTranscode,
         });
