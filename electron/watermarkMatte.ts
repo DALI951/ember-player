@@ -372,6 +372,8 @@ export interface DecomposedMatte {
   coverageRatio: number;
   translucentRatio: number;
   opaqueRatio: number;
+  meanActiveAlpha: number;
+  strongEdgeCount: number;
   /** Bounding box of active logo pixels inside the crop (pixel coords) */
   tightBox: { x: number; y: number; w: number; h: number } | null;
   sigPoints: WatermarkMatteSignaturePoint[];
@@ -409,6 +411,8 @@ export function decomposeWatermarkMatteFromFrames(
       coverageRatio: 0,
       translucentRatio: 0,
       opaqueRatio: 0,
+      meanActiveAlpha: 0,
+      strongEdgeCount: 0,
       tightBox: null,
       sigPoints: [],
     };
@@ -526,15 +530,15 @@ export function decomposeWatermarkMatteFromFrames(
     return arr[Math.min(arr.length - 1, Math.max(0, Math.floor(arr.length * q)))];
   };
 
-  const bgLR = medArr(borderLR, 0.03, 0.35);
-  const bgLG = medArr(borderLG, 0.03, 0.35);
-  const bgLB = medArr(borderLB, 0.03, 0.35);
-  const bgHR = medArr(borderHR, 0.94, 0.65);
-  const bgHG = medArr(borderHG, 0.94, 0.65);
-  const bgHB = medArr(borderHB, 0.94, 0.65);
-  const bgSpanR = Math.max(0.32, bgHR - bgLR);
-  const bgSpanG = Math.max(0.32, bgHG - bgLG);
-  const bgSpanB = Math.max(0.32, bgHB - bgLB);
+  const bgLR = medArr(borderLR, 0.03, 0.5);
+  const bgLG = medArr(borderLG, 0.03, 0.5);
+  const bgLB = medArr(borderLB, 0.03, 0.5);
+  const bgHR = medArr(borderHR, 0.94, 0.5);
+  const bgHG = medArr(borderHG, 0.94, 0.5);
+  const bgHB = medArr(borderHB, 0.94, 0.5);
+  const bgSpanR = Math.max(0.28, bgHR - bgLR);
+  const bgSpanG = Math.max(0.28, bgHG - bgLG);
+  const bgSpanB = Math.max(0.28, bgHB - bgLB);
   const bgStdRef = Math.max(0.08, medArr(borderStd, 0.2, 0.5));
 
   // 3. Solve per-pixel alpha(x,y) and additive floor W_add(x,y) = alpha(x,y) * W(x,y)
@@ -572,11 +576,11 @@ export function decomposeWatermarkMatteFromFrames(
       bgHG - highG[p],
       bgHB - highB[p]
     );
-    const hasGrad = persistentGrad[p] >= 0.018;
+    const hasGrad = persistentGrad[p] >= 0.032;
     const hasStrongEvidence =
-      a >= 0.09 ||
-      (a >= 0.045 && (floorShift >= 0.025 || ceilingDrop >= 0.035 || hasGrad)) ||
-      (hasGrad && (floorShift >= 0.02 || ceilingDrop >= 0.025));
+      a >= 0.16 ||
+      (a >= 0.065 && (floorShift >= 0.04 || ceilingDrop >= 0.045 || hasGrad)) ||
+      (hasGrad && (floorShift >= 0.025 || ceilingDrop >= 0.03));
 
     if (!hasStrongEvidence) {
       rawAlpha[p] = 0;
@@ -637,6 +641,8 @@ export function decomposeWatermarkMatteFromFrames(
   let activeCount = 0;
   let translucentCount = 0;
   let opaqueCount = 0;
+  let alphaSum = 0;
+  let strongEdgeCount = 0;
   let minX = width;
   let minY = height;
   let maxX = -1;
@@ -647,18 +653,25 @@ export function decomposeWatermarkMatteFromFrames(
   for (let y = 0; y < height; y++) {
     for (let x = 0; x < width; x++) {
       const p = y * width + x;
+      if (persistentGrad[p] >= 0.045 && x >= 1 && x < width - 1 && y >= 1 && y < height - 1) {
+        strongEdgeCount++;
+      }
       if (!cleanMask[p]) continue;
       const a = rawAlpha[p];
       if (a < 0.03) continue;
 
       activeCount++;
+      alphaSum += a;
       if (a >= 0.84) opaqueCount++;
       else translucentCount++;
 
-      if (x < minX) minX = x;
-      if (x > maxX) maxX = x;
-      if (y < minY) minY = y;
-      if (y > maxY) maxY = y;
+      // Only let high-confidence logo pixels expand the tight bounding box
+      if (a >= 0.22 || persistentGrad[p] >= 0.045) {
+        if (x < minX) minX = x;
+        if (x > maxX) maxX = x;
+        if (y < minY) minY = y;
+        if (y > maxY) maxY = y;
+      }
 
       const p4 = p * 4;
       rgba[p4] = Math.max(0, Math.min(255, Math.round(rawAddR[p] * 255)));
@@ -722,6 +735,8 @@ export function decomposeWatermarkMatteFromFrames(
     coverageRatio: activeCount / numPx,
     translucentRatio: activeCount > 0 ? translucentCount / activeCount : 0,
     opaqueRatio: activeCount > 0 ? opaqueCount / activeCount : 0,
+    meanActiveAlpha: activeCount > 0 ? alphaSum / activeCount : 0,
+    strongEdgeCount,
     tightBox,
     sigPoints,
   };
@@ -1017,8 +1032,14 @@ export async function autoDetectAndCalibrateWatermarks(params: {
       return sub;
     });
     const res = decomposeWatermarkMatteFromFrames(subFrames, corner.w, corner.h);
-    // Reject full-corner dark letterbox or empty corners; accept clean logo coverage (0.8%..65%)
-    if (res.tightBox && res.coverageRatio >= 0.008 && res.coverageRatio <= 0.65) {
+    // Reject empty corners or clean moving video; require genuine persistent logo silhouette edges + meaningful alpha
+    if (
+      res.tightBox &&
+      res.coverageRatio >= 0.008 &&
+      res.coverageRatio <= 0.60 &&
+      res.strongEdgeCount >= 12 &&
+      res.meanActiveAlpha >= 0.20
+    ) {
       const padX = Math.max(4, Math.round(res.tightBox.w * 0.14));
       const padY = Math.max(4, Math.round(res.tightBox.h * 0.18));
       const gx = Math.max(0, corner.x + res.tightBox.x - padX);
